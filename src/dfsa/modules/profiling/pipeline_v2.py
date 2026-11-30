@@ -71,6 +71,9 @@ class DocumentIdentity:
     review_units: int = 0
     document_links: Counter = field(default_factory=Counter)
     named_document_links: Counter = field(default_factory=Counter)
+    linked_candidate_anchors: int = 0
+    linked_bilingual_anchors: int = 0
+    linked_review_sources: int = 0
     reasons: Counter = field(default_factory=Counter)
 
 
@@ -97,9 +100,17 @@ class Outcome:
 @dataclass(frozen=True)
 class Job:
     source_ids: tuple[str, ...]
-    scopes: tuple[Region, ...]
     refs: tuple[Reference, ...]
     payload: dict
+
+
+@dataclass(frozen=True)
+class IdentityCandidate:
+    job: Job
+    region: Region | None = None
+    local: tuple[identity.Link, ...] = ()
+    context: tuple[identity.Link, ...] = ()
+    linked_anchor: identity.CandidateAnchor | None = None
 
 
 def _safe(reference, other_names=(), *, extraction=False):
@@ -119,7 +130,7 @@ def _scope(region):
     return {"document_id": region.document_id, "block_id": region.root}
 
 
-def _payload(subject, docs, scopes, refs, *, task):
+def _payload(subject, docs, scopes, refs, *, focus=None):
     grouped = {}
     for ref in refs:
         grouped.setdefault(ref.document_id, {})[ref.location] = ref
@@ -130,22 +141,23 @@ def _payload(subject, docs, scopes, refs, *, task):
         documents.append({
             "document_id": source_id,
             "blocks": [{"block_id": bid, "parent_id": tree.blocks[bid].parent_id,
-                        "tag": tree.blocks[bid].tag} for bid in sorted(ids)],
+                        "tag": identity.safe_structure_tag(tree.blocks[bid].tag)} for bid in sorted(ids)],
             "texts": [{"text_id": ref.text_id, "block_id": ref.block_id, "text": ref.quote}
                       for ref in sorted(citations.values(), key=lambda r: r.text_id)],
         })
     return {
         "subject": {"name": subject.name, "organization": subject.organization},
         "documents": documents,
-        **({"focus": {"document_id": scopes[0].document_id, "block_id": scopes[0].anchor}}
-           if task == "identity"
+        **({"focus": {"document_id": focus[0], "block_id": focus[1]}}
+           if focus is not None
            else {"confirmed_scopes": [_scope(region) for region in scopes]}),
     }
 
 
-def _job(subject, docs, scopes, refs, task):
-    return Job(tuple(dict.fromkeys(region.document_id for region in scopes)), scopes, refs,
-               _payload(subject, docs, scopes, refs, task=task))
+def _job(subject, docs, scopes, refs, *, focus=None):
+    sources = ((focus[0],) if focus is not None
+               else tuple(dict.fromkeys(region.document_id for region in scopes)))
+    return Job(sources, refs, _payload(subject, docs, scopes, refs, focus=focus))
 
 
 def _refs(trees, locations):
@@ -174,11 +186,12 @@ def _prepare(request, trees, diagnostics):
     subject = request.subject
     initial = [link for tree in trees.values() for link in identity.context_links(tree)]
     names = identity.aliases(subject, initial)
-    document_urls = defaultdict(list)
-    acquired_urls = {tree.document.final_url for tree in trees.values()}
+    document_urls, final_documents = defaultdict(list), defaultdict(list)
     for sid, tree in trees.items():
+        final_documents[tree.document.final_url].append(sid)
         for url in {tree.document.original_url, tree.document.final_url}:
             document_urls[url].append(sid)
+    acquired_urls = final_documents.keys()
     discovered = {sid: identity.discover(tree, subject, names, acquired_urls=acquired_urls)
                   for sid, tree in trees.items()}
     context = initial + [
@@ -187,13 +200,27 @@ def _prepare(request, trees, diagnostics):
     ]
     names = identity.aliases(subject, context)
     diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
+    incoming = defaultdict(list)
+    primary_name = identity.aliases(subject, ())
+    for sid, tree in trees.items():
+        for anchor in identity.candidate_anchors(tree, primary_name, final_documents):
+            trace = diagnostics.document_identity[sid]
+            trace.linked_candidate_anchors += 1
+            if anchor.alias:
+                trace.linked_bilingual_anchors += 1
+            incoming[anchor.destination_id].append(anchor)
+    linked_aliases = {
+        sid: (anchors[0].alias,) for sid, anchors in incoming.items()
+        if len(anchors) == 1 and anchors[0].alias
+    }
+    local_names = {sid: names | identity.aliases(subject, linked_aliases.get(sid, ())) for sid in trees}
     discovered = {
-        sid: identity.discover(tree, subject, names, diagnostics.document_identity[sid].discovery,
+        sid: identity.discover(tree, subject, local_names[sid], diagnostics.document_identity[sid].discovery,
                                acquired_urls=acquired_urls)
         for sid, tree in trees.items()
     }
-    other_names = {region.name for regions in discovered.values() for region in regions
-                   if region.name not in names}
+    other_names = {region.name for sid, regions in discovered.items() for region in regions
+                   if region.name not in local_names[sid]}
     outcomes, pending = {}, []
     for sid, tree in trees.items():
         regions = discovered[sid]
@@ -202,7 +229,7 @@ def _prepare(request, trees, diagnostics):
             tree.document, names, document_urls,
         )
         outcome = outcomes[sid] = Outcome(tree.document, IdentityStatus.UNCERTAIN)
-        candidates = [region for region in regions if region.name in names]
+        candidates = [region for region in regions if region.name in local_names[sid]]
         trace.candidate_regions = len(candidates)
         if not candidates:
             if not trace.discovery.name_present:
@@ -213,7 +240,7 @@ def _prepare(request, trees, diagnostics):
                 trace.reasons["target_anchor_not_found"] += 1
             if regions:
                 trace.reasons["candidate_name_mismatch"] += 1
-                if len(names) == 1:
+                if len(local_names[sid]) == 1:
                     trace.reasons["explicit_alias_not_found"] += 1
             if len(regions) == 1 and _person(tree.blocks[regions[0].root]) and subject.email:
                 links = identity.region_links(tree.document, regions[0])
@@ -221,6 +248,21 @@ def _prepare(request, trees, diagnostics):
                 if len(addresses) == 1 and _normalize(str(subject.email)) not in addresses:
                     outcome.status = IdentityStatus.REJECTED
                     trace.reasons["rule_rejected"] += 1
+            anchors = incoming[sid]
+            if outcome.status == IdentityStatus.UNCERTAIN and anchors:
+                if len(anchors) != 1 or regions:
+                    trace.reasons["linked_context_ambiguous"] += 1
+                elif (review := _linked_identity_candidate(
+                    subject, trees, sid, anchors[0], other_names,
+                )) is not None:
+                    pending.append(review)
+                    trace.linked_review_sources = 1
+                    trace.review_units += len(review.job.refs)
+                    trace.reasons["llm_review_without_region"] += 1
+                    trace.reasons["llm_review_eligible"] += 1
+                    continue
+                else:
+                    trace.reasons["linked_context_unavailable"] += 1
             trace.reasons["llm_review_ineligible"] += 1
             diagnostics.identity["rule"] += 1
             continue
@@ -262,7 +304,7 @@ def _prepare(request, trees, diagnostics):
                 continue
             # Keep only identity links relevant to this focus and its possible lab.
             labs = {link.right for link in local if link.kind == "person_lab"}
-            relevant = [link for link in context
+            relevant = [link for link in (*context, *linked_aliases.get(sid, ()))
                         if (link.kind == "lab_org" and link.left in labs)
                         or (link.kind == "alias" and region.name in (link.left, link.right)
                             and _normalize(subject.name) in (link.left, link.right))]
@@ -285,8 +327,8 @@ def _prepare(request, trees, diagnostics):
             has_safe_context = prose or any(link.kind != "alias" for link in links)
             if has_safe_context and anchor and all(_safe(ref, other_names) for ref in anchor):
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
-                pending.append((len(cited), _job(subject, trees, (region,), _refs(trees, cited), "identity"),
-                                local, relevant))
+                job = _job(subject, trees, (), _refs(trees, cited), focus=(sid, region.anchor))
+                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant)))
                 trace.review_units += len(cited)
                 trace.reasons["llm_review_eligible"] += 1
                 outcome.status = None
@@ -304,7 +346,7 @@ def _prepare(request, trees, diagnostics):
         outcome = outcomes[sid]
         if outcome.confirmed or outcome.status == IdentityStatus.REJECTED:
             continue
-        candidates = [region for region in regions if region.name in names]
+        candidates = [region for region in regions if region.name in local_names[sid]]
         if len(candidates) != 1:
             continue
         region = candidates[0]
@@ -320,9 +362,26 @@ def _prepare(request, trees, diagnostics):
             outcome.confirmed.append(region)
             diagnostics.document_identity[sid].reasons["rule_confirmed_by_profile_link"] += 1
     return outcomes, other_names, sorted(
-        (entry for entry in pending if not outcomes[entry[1].source_ids[0]].confirmed),
-        key=lambda entry: (entry[0], entry[1].source_ids),
+        (entry for entry in pending if not outcomes[entry.job.source_ids[0]].confirmed),
+        key=lambda entry: (entry.region is None, len(entry.job.refs), entry.job.source_ids),
     )
+
+
+def _linked_identity_candidate(subject, trees, sid, anchor, other_names):
+    names = identity.aliases(subject, (anchor.alias,) if anchor.alias else ())
+    sentence = identity.unscoped_review(trees[sid], names, subject.organization)
+    if sentence is None or not check_reference({sid: trees[sid].document}, sentence).quote_matches:
+        return None
+    refs = (*anchor.refs, sentence)
+    if not all(_safe(ref, other_names) and not extraction._PRIVATE.search(ref.quote) for ref in refs):
+        return None
+    job = _job(subject, trees, (), refs, focus=(sid, sentence.block_id))
+    job.payload["named_link"] = {
+        "from_document_id": anchor.refs[0].document_id,
+        "text_ids": [ref.text_id for ref in anchor.refs],
+        "to_document_id": sid,
+    }
+    return IdentityCandidate(job, linked_anchor=anchor)
 
 
 def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other_names):
@@ -344,17 +403,17 @@ def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other
                 bundle = {ref.location: ref for ref in context.refs}
                 next_scopes = {**scopes, key: region}
                 next_refs = {**refs, **bundle}
-                proposed = _job(subject, trees, tuple(next_scopes.values()), tuple(next_refs.values()), "extraction")
+                proposed = _job(subject, trees, tuple(next_scopes.values()), tuple(next_refs.values()))
                 if scopes and len(encode_request(
                     _PROFILE_EXTRACTION_PROMPT, proposed.payload, ExtractionAnswer, model, tokens,
                 )) > MAX_REQUEST_BYTES:
-                    jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values()), "extraction"))
+                    jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values())))
                     scopes, refs = {key: region}, bundle
                 else:
                     scopes, refs = next_scopes, next_refs
                 contexts[location] = context
     if scopes:
-        jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values()), "extraction"))
+        jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values())))
     return facts, contexts, jobs
 
 
@@ -414,20 +473,36 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             return None
         return result.value
 
-    for _, job, local, context in pending:
+    for candidate in pending:
+        job = candidate.job
         answer = await call(job, "identity", IDENTITY_PROMPT, IdentityAnswer, IDENTITY_CALLS,
                             start + IDENTITY_SECONDS)
         if answer is None:
             continue
         diagnostics.identity["llm"] += 1
-        region = job.scopes[0]
-        outcome = outcomes[region.document_id]
+        sid = job.source_ids[0]
+        outcome = outcomes[sid]
         allowed = {ref.location for ref in job.refs}
         cited = {ref.location for ref in answer.identity_evidence}
         valid = cited <= allowed and all(check_reference(documents, ref).quote_matches
                                          for ref in answer.identity_evidence)
         outcome.status = IdentityStatus.UNCERTAIN
-        trace = diagnostics.document_identity[region.document_id]
+        trace = diagnostics.document_identity[sid]
+        region = candidate.region
+        if region is None:
+            sentence = job.refs[-1]
+            names = identity.aliases(request.subject, (candidate.linked_anchor.alias,)
+                                     if candidate.linked_anchor.alias else ())
+            if (valid and cited == allowed and answer.identity == IdentityStatus.CONFIRMED
+                    and identity.supports_unscoped_affiliation(sentence, names, request.subject.organization)):
+                trace.reasons["llm_review_scope_unverified"] += 1
+            elif valid and answer.identity == IdentityStatus.UNCERTAIN:
+                trace.reasons["llm_uncertain"] += 1
+            else:
+                trace.reasons["llm_proof_unverified"] += 1
+                diagnostics.omitted["unverified_identity"] += 1
+            continue
+        local, context = list(candidate.local), candidate.context
         standalone = identity.standalone_profile(trees[region.document_id], region)
         focus_prose = tuple(ref for ref in identity.review_context(outcome.document, region, standalone=standalone)
                             if ref.location in allowed)
@@ -494,8 +569,9 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
     preview = _IDENTITY_PREVIEW.get()
     if preview is not None:
         planned = 0
-        for _, job, _, _ in pending:
-            sid = job.scopes[0].document_id
+        for candidate in pending:
+            job = candidate.job
+            sid = job.source_ids[0]
             outcomes[sid].status = IdentityStatus.UNCERTAIN
             reasons = diagnostics.document_identity[sid].reasons
             reasons["gateway_disabled_for_diagnostics"] += 1

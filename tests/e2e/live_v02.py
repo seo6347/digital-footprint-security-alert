@@ -227,6 +227,9 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
                  "reasons": dict(trace.reasons),
                  "structure": {
                      "name_units": trace.discovery.name_units,
+                     "linked_candidate_anchors": trace.linked_candidate_anchors,
+                     "linked_bilingual_anchors": trace.linked_bilingual_anchors,
+                     "linked_review_sources": trace.linked_review_sources,
                      "name_layouts": [
                          {"text_tags": text_tags, "block_path": path, "joined_inline": joined,
                           "has_name_link": linked, "bilingual_display": bilingual,

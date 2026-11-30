@@ -118,6 +118,13 @@ class Link:
         return self.right == value or value in self.variants
 
 
+@dataclass(frozen=True)
+class CandidateAnchor:
+    destination_id: str
+    refs: tuple[Reference, ...]
+    alias: Link | None
+
+
 def references(doc, indices):
     return tuple(Reference(document_id=doc.source_id, block_id=doc.texts[i].block_id,
                            text_id=i, quote=doc.texts[i].raw_text)
@@ -169,10 +176,13 @@ _DIAGNOSTIC_TAGS = _INLINE | _HEADINGS | {
 }
 
 
+def safe_structure_tag(tag):
+    return tag if tag in _DIAGNOSTIC_TAGS else "other"
+
+
 def _record_name_unit(trace, tree, unit, *, code, linked, bilingual):
     def safe_tag(bid):
-        tag = tree.blocks[bid].tag
-        return tag if tag in _DIAGNOSTIC_TAGS else "other"
+        return safe_structure_tag(tree.blocks[bid].tag)
 
     tags = tuple(safe_tag(bid) for bid in tree.paths[unit.block_id][:8])
     text_tags = tuple(sorted({safe_tag(tree.document.texts[i].block_id) for i in unit.indices
@@ -476,11 +486,70 @@ def _link_destination(doc, link):
     return None
 
 
-def _named_link(doc, link, names):
+def _named_link_label(doc, link, names):
     refs = references(doc, link.text_indices)
-    if not refs or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs):
-        return False
-    return any(_known_display_name(value, names) for value in (link.text, " ".join(ref.quote for ref in refs)))
+    raw = "".join(doc.texts[i].raw_text for i in link.text_indices)
+    if (not refs or link.text != raw
+            or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs)):
+        return None
+    return next((value for value in (raw, " ".join(ref.quote for ref in refs))
+                 if _known_display_name(value, names)), None)
+
+
+def _named_link(doc, link, names):
+    return _named_link_label(doc, link, names) is not None
+
+
+def candidate_anchors(tree, names, destinations):
+    doc = tree.document
+    visible = {i for unit in tree.units for i in unit.indices}
+    for link in doc.links:
+        matches = destinations.get(_link_destination(doc, link), ())
+        if (len(matches) != 1 or matches[0] == doc.source_id
+                or not set(link.text_indices) <= visible
+                or any(not tree.inside(doc.texts[i].block_id, link.block_id) for i in link.text_indices)):
+            continue
+        if (label := _named_link_label(doc, link, names)) is not None:
+            pair = _name_pair(label)
+            alias = None
+            if pair:
+                alternative = next((name for name in pair if name not in names), None)
+                if (alternative is None or len(alternative.split()) > 3 or "," in alternative
+                        or {"and", "or", "with"}.intersection(alternative.split())):
+                    continue
+                alias = _link(doc, "alias", *pair, link.text_indices)
+            yield CandidateAnchor(matches[0], references(doc, link.text_indices), alias)
+
+
+# An unowned block can supply a named education sentence with the supplied
+# organization and ordinary education words. Proof accepts fewer phrases.
+_EDUCATION_WORDS = frozenset(
+    "a an as at currently degree doctoral enrolled further graduate in is phd postgraduate "
+    "program programme pursuing student studies study undergraduate".split()
+)
+
+
+def unscoped_review(tree, names, organization):
+    """Find individually attributable Identity sentences, without opening a region."""
+    org = _normalize(organization)
+    named_units = [unit for unit in tree.units if contains_name(unit.value, names)]
+    if len(named_units) != 1:
+        return None
+    refs = references(tree.document, named_units[0].indices)
+    if len(refs) != 1:
+        return None
+    text = _normalize(refs[0].quote.strip().removesuffix("."))
+    match = _REVIEW_PROSE.fullmatch(text)
+    if not match or match["owner"] not in names or not text.endswith(" at " + org):
+        return None
+    phrase = text[len(match["owner"]) + 1:-len(org)].split()
+    return refs[0] if set(phrase) <= _EDUCATION_WORDS else None
+
+
+def supports_unscoped_affiliation(reference, names, organization):
+    match = _STUDENT_AFFILIATION.fullmatch(reference.quote.strip())
+    return bool(match and _normalize(match["owner"]) in names
+                and _normalize(match["org"]) == _normalize(organization))
 
 
 def document_link_counts(doc, names, document_urls):

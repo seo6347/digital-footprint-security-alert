@@ -614,3 +614,132 @@ def test_unacquired_destination_does_not_supply_a_list_anchor(gateway):
     trace = diagnostics.document_identity["src_people"]
     assert not trace.document_links and not trace.candidate_regions
     assert next(iter(trace.discovery.layouts))[-1] == "linked_destination_not_acquired"
+
+
+
+def linked_div_directory(label):
+    return document(f"""
+        <main><div><div><div><div>
+        Visiting members <a class="name" href="/src_profile">{label}</a>
+        <span>Directory information</span>
+        <a href="/src_profile">View profile</a>
+        </div></div></div></div></main>
+    """, "src_directory")
+
+
+@pytest.mark.parametrize(("sentence", "tamper", "reason"), [
+    ("Example Person is a doctoral student at Example University.", None, "llm_review_scope_unverified"),
+    ("Example Person is pursuing further studies at Example University.", None, "llm_proof_unverified"),
+    ("Example Person is a doctoral student at Example University.", "changed", "llm_proof_unverified"),
+    ("Example Person is a doctoral student at Example University.", "incomplete", "llm_proof_unverified"),
+])
+def test_linked_div_reviews_only_exact_identity_text_without_an_extraction_region(gateway, sentence, tamper, reason):
+    directory = linked_div_directory('<span class="first">Example</span> Person')
+    profile = document(f"<main><p>{sentence}</p><p>Project: Private Project</p></main>", "src_profile")
+
+    def answer(data):
+        assert data["focus"]["document_id"] == "src_profile"
+        assert data["named_link"]["from_document_id"] == "src_directory"
+        assert data["named_link"]["to_document_id"] == "src_profile"
+        assert "confirmed_scopes" not in data
+        refs = citations(data)
+        assert {r["quote"].strip() for r in refs} == {"Example", "Person", sentence}
+        if tamper == "changed":
+            refs[-1]["quote"] += " altered"
+        elif tamper == "incomplete":
+            refs = refs[-1:]
+        return completion({"identity": "confirmed", "identity_evidence": refs})
+
+    result, calls, diagnostics = gateway(request_for(directory, profile), answer)
+    assert len(calls) == 1
+    assert [source.identity_status for source in result.sources] == ["uncertain", "uncertain"]
+    assert not result.exposures
+    origin = diagnostics.document_identity["src_directory"]
+    assert origin.discovery.name_units == origin.linked_candidate_anchors == 1
+    assert next(iter(origin.discovery.layouts))[-3:] == (True, False, "mention_only")
+    assert origin.named_document_links == {"src_profile": 1}
+    assert not origin.candidate_regions
+    dest = diagnostics.document_identity["src_profile"]
+    assert not dest.candidate_regions and dest.review_units == 3
+    assert dest.reasons["llm_review_without_region"] == dest.reasons[reason] == 1
+
+
+@pytest.mark.parametrize("profile_html", [
+    "<p>A doctoral student at Example University.</p>",
+    "<p>Different Person is a doctoral student at Example University.</p>",
+    "<p>Example Person is a doctoral student at Example University with Other Person.</p>",
+    "<p>Example Person is a colleague of Other Person at Example University.</p>",
+    "<p>Example Person is a doctoral student at Example University.</p>"
+    "<p>Example Person is pursuing a PhD at Other University.</p>",
+])
+def test_linked_review_cannot_send_a_nameless_mixed_or_conflicting_statement(gateway, profile_html):
+    directory = linked_div_directory('<span class="first">Example</span> Person')
+    profile = document(f"<main>{profile_html}</main>", "src_profile")
+    result, calls, diagnostics = gateway(
+        request_for(directory, profile), lambda _: pytest.fail("unsafe identity material sent"),
+    )
+    assert not calls and not result.exposures
+    assert all(source.identity_status == "uncertain" for source in result.sources)
+    assert diagnostics.document_identity["src_profile"].reasons["linked_context_unavailable"] == 1
+
+
+def test_bilingual_div_link_alias_applies_only_to_the_actual_destination(gateway):
+    subject = SUBJECT.model_copy(update={"name": "예시인"})
+    directory = linked_div_directory('<span class="label">예시인</span> (Example Person)')
+    html = '<article class="profile"><h1>Example Person</h1><p>University: Example University</p></article>'
+    profile = document(html, "src_profile")
+    unrelated = document(html, "src_unrelated")
+
+    def answer(data):
+        assert data["focus"]["document_id"] == "src_profile"
+        assert {item["document_id"] for item in data["documents"]} == {"src_directory", "src_profile"}
+        return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+
+    # The unrelated homonym is a privacy veto, so test destination locality in
+    # the report before running the independently verified case.
+    traces = []
+    with pipeline.local_identity_diagnostics(traces.append):
+        pipeline.run_profiling(request_for(directory, profile, unrelated, subject=subject))
+    assert traces[0].document_identity["src_profile"].discovery.name_present
+    assert not traces[0].document_identity["src_unrelated"].discovery.name_present
+
+    result, calls, diagnostics = gateway(request_for(directory, profile, subject=subject), answer)
+    assert len(calls) == 1
+    assert [source.identity_status for source in result.sources] == ["uncertain", "confirmed"]
+    origin = diagnostics.document_identity["src_directory"]
+    assert origin.linked_candidate_anchors == origin.linked_bilingual_anchors == 1
+    assert next(iter(origin.discovery.layouts))[-3:] == (True, False, "mention_only")
+    assert {ref.source_id for exposure in result.exposures for ref in exposure.sources} == {"src_profile"}
+
+
+def test_mixed_link_display_cannot_form_candidate_anchor(gateway):
+    directory = linked_div_directory('<span class="first">Example</span> Person and Other Person')
+    profile = document("<main><p>Example Person is a doctoral student at Example University.</p></main>", "src_profile")
+    result, calls, diagnostics = gateway(request_for(directory, profile), lambda _: pytest.fail("mixed link sent"))
+    assert not calls and not result.exposures
+    assert diagnostics.document_identity["src_directory"].linked_candidate_anchors == 0
+
+
+
+def test_linked_candidate_is_previewed_with_gateway_off(monkeypatch):
+    directory = linked_div_directory('<span class="first">Example</span> Person')
+    profile = document("<main><p>Example Person is a doctoral student at Example University.</p></main>", "src_profile")
+    observations = []
+    monkeypatch.setattr(pipeline.MindlogicSession, "from_env", lambda **kwargs: pytest.fail("Gateway initialized"))
+    with pipeline.local_identity_diagnostics(observations.append):
+        result = pipeline.run_profiling(request_for(directory, profile))
+    assert result.status == "success" and not result.exposures
+    assert not observations[0].calls
+    trace = observations[0].document_identity["src_profile"]
+    assert trace.reasons["llm_review_without_region"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+
+
+def test_link_must_match_the_original_href_to_create_unscoped_candidate(gateway):
+    directory = linked_div_directory('<span class="first">Example</span> Person')
+    named_link, *others = directory.links
+    forged = replace(named_link, attributes=(("href", "/different"),))
+    directory = replace(directory, links=(forged, *others))
+    profile = document("<main><p>Example Person is a doctoral student at Example University.</p></main>", "src_profile")
+    result, calls, diagnostics = gateway(request_for(directory, profile), lambda _: pytest.fail("forged link sent"))
+    assert not calls and not result.exposures
+    assert diagnostics.document_identity["src_directory"].linked_candidate_anchors == 0

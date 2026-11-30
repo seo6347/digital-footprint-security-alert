@@ -215,6 +215,10 @@ python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scop
 
 수집된 다른 문서로 향하는 이름 전용 링크가 목록 항목 또는 표 행의 첫 번째 텍스트일 때 해당 이름을 Anchor 후보로 평가합니다. 공용 영역이나 여러 사람이 섞인 항목은 계속 제한합니다. Gateway 검토에는 검증된 이름과 별도로 관련 소속 단서 등 안전한 Identity 문맥이 필요합니다. 후보가 검토에 사용되더라도 원문 인용과 독립적인 식별 근거를 검증하기 전에는 추출 영역이 열리지 않습니다.
 
+이름 링크의 표시문은 상위 블록 텍스트와 따로 검증합니다. `mention_only`는 상위 블록의 판정이며, 같은 위치에서도 `linked_candidate_anchors`가 집계될 수 있습니다. `linked_bilingual_anchors`는 링크 안의 명시적 한영 병기만 집계합니다. 여기서 검증한 별칭은 링크가 실제로 도착한 수집 문서에만 적용하며 주소나 도착 문서의 이름을 보고 별칭을 추정하지 않습니다.
+
+도착 문서에 Region이 없더라도 이름 링크가 하나로 특정되고, 알려진 이름과 입력 소속이 직접 연결된 안전한 학업 문장 하나가 있으면 Identity 검토 후보를 구성합니다. `llm_review_without_region`은 이 경로의 후보를, `linked_context_unavailable` 및 `linked_context_ambiguous`는 이름이 없거나 문장이 혼합되어 있거나 링크 또는 귀속이 모호해 검토에 사용할 수 없음을 나타냅니다. 이 경로가 보내는 원문은 이름 링크의 표시 조각과 해당 문장에 한정됩니다. 인용과 소속 관계가 검증되어도 개인 영역이 없는 문서는 `llm_review_scope_unverified`를 남기고 uncertain을 유지합니다.
+
 정상 승인 실행에서는 위 Gateway 승인 명령을 사용합니다. `llm_calls.identity`는 Identity 요청 수이고, `contributions`는 모델로 확정한 영역 수, Rule Exposure 수, LLM 후보·검증 통과 수 및 Rule 결과에 없던 고유 Exposure 수를 구분합니다. 동일인 판단은 원문에서 함께 표시된 한영 이름과 조직의 전체 명칭·약칭을 지원합니다. 이름만 일치하거나 약칭만 일치하거나 같은 사이트에 있다는 사유만으로 확정하지 않습니다.
 
 ## ST3 학교 LLM 합성 파일럿 v4
