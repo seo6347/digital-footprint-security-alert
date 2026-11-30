@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import date, datetime
 from urllib.parse import urldefrag, urljoin, urlsplit
 
@@ -27,6 +27,13 @@ _PERSON_STATEMENT = re.compile(
 )
 _ALIAS_STATEMENT = re.compile(r"(.+?) (?:is also known as|publishes as) (.+?)[.]?", re.I)
 _LAB_STATEMENT = re.compile(r"(.+?) (?:is part of|belongs to|is a laboratory at) (.+?)[.]?", re.I)
+_FOOTER_LAB_STATEMENT = re.compile(r"(.+?) at (.+?)[.]?", re.I)
+_UNIVERSITY_NAME = re.compile(r"(?:[^\W\d_]+(?:[ '-][^\W\d_]+)* (?:University|College)|[가-힣 ]+대학교)", re.I)
+_NON_ORGANIZATION = re.compile(
+    r"\b(?:and|at|with|for|not|never|without|is|are|runs?|leads?|works?|studies|join\w*|"
+    r"student|professor|director|contact|e-?mail|phone|tel|address|room|building|"
+    r"street|road|avenue|campus|pi)\b", re.I,
+)
 
 # Review eligibility is broader than the explicit statements accepted as proof.
 _REVIEW_PROSE = re.compile(r"(?P<owner>.+?) (?:is pursuing .+ at .+|is enrolled .+ at .+|is a .+? at .+|of .+ is not the .+ of .+)", re.I)
@@ -123,6 +130,7 @@ class Link:
     refs: frozenset[tuple[str, int, int]]
     variants: frozenset[str] = frozenset()
     lab_variants: frozenset[str] = frozenset()
+    footer: bool = False
 
     def matches_organization(self, organizations):
         return self.right in organizations or not self.variants.isdisjoint(organizations)
@@ -587,33 +595,117 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
     return tuple(regions)
 
 
-def _link(doc, kind, left, right, indices):
+def _lab_pair(value):
+    if not (pair := _PARENTHETICAL.fullmatch(value.strip())):
+        return None
+    long, short = (part.strip() for part in pair.groups())
+    if _ORG_CODE.fullmatch(long):
+        long, short = short, long
+    if _ORG_CODE.fullmatch(short) and organization_subtype("", long) == "laboratory":
+        return long, short
+    return None
+
+
+def _link(doc, kind, left, right, indices, *, footer=False):
     refs = references(doc, indices)
     if not refs or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs):
         return None
     variants = _organization_terms(right) if kind in {"person_org", "lab_org"} else frozenset()
     lab_variants = frozenset()
-    if kind == "lab_org" and (pair := _PARENTHETICAL.fullmatch(left.strip())):
-        long, short = (part.strip() for part in pair.groups())
-        if _ORG_CODE.fullmatch(long):
-            long, short = short, long
-        if _ORG_CODE.fullmatch(short) and organization_subtype("", long) == "laboratory":
-            lab_variants = frozenset((_normalize(long), _normalize(short)))
+    if kind == "lab_org" and (pair := _lab_pair(left)):
+        lab_variants = frozenset(_normalize(name) for name in pair)
+        if footer:
+            left = pair[0]
     return Link(kind, _normalize(left), _normalize(right), frozenset(ref.location for ref in refs),
-                variants, lab_variants)
+                variants, lab_variants, footer)
 
 
-def context_links(tree):
+def _named_laboratory(value):
+    return (_laboratory_value(value) and not _NON_ORGANIZATION.search(value)
+            and re.search(r"\s(?:lab|laboratory)$|[가-힣]연구실$", value, re.I))
+
+
+def context_links(tree, stages=None):
     """Only explicit relationships; context alone grants no extraction scope."""
     links = []
-    for unit in tree.units:
-        raw = "".join(tree.document.texts[i].raw_text for i in unit.indices).strip()
-        for kind, pattern in (("alias", _ALIAS_STATEMENT), ("lab_org", _LAB_STATEMENT)):
-            if (match := pattern.fullmatch(raw)) and (link := _link(
-                tree.document, kind, match[1], match[2], unit.indices,
-            )):
-                links.append(link)
+    footer_units = tree.footer_units()
+    if stages is not None:
+        stages["footer_texts"] = sum(len(unit.indices) for unit in footer_units)
+    for footer, units in ((False, tree.units), (True, footer_units)):
+        links.extend(_context_links(tree, units, footer, stages))
     return links
+
+
+def _context_links(tree, units, footer, stages):
+    for unit in units:
+        raw = "".join(tree.document.texts[i].raw_text for i in unit.indices).strip()
+        if not footer and (alias := _ALIAS_STATEMENT.fullmatch(raw)):
+            if link := _link(tree.document, "alias", *alias.groups(), unit.indices):
+                yield link
+        relation = _LAB_STATEMENT.fullmatch(raw)
+        if footer:
+            relation = relation or _FOOTER_LAB_STATEMENT.fullmatch(raw)
+            if relation:
+                lab, university = relation.groups()
+                pair = _lab_pair(lab)
+                university_names = _organization_terms(university) or {_normalize(university)}
+                if (not _named_laboratory(pair[0] if pair else lab)
+                        or not all(_UNIVERSITY_NAME.fullmatch(name) and not _NON_ORGANIZATION.search(name)
+                                   for name in university_names)):
+                    continue
+                if stages is not None:
+                    stages["footer_lab_org_statements"] += 1
+        if relation and (link := _link(tree.document, "lab_org", *relation.groups(), unit.indices, footer=footer)):
+            if stages is not None and footer:
+                stages["footer_lab_org_original_verified"] += 1
+                stages["explicit_lab_aliases"] += bool(link.lab_variants)
+            yield link
+        if (pair := _lab_pair(raw.removesuffix("."))) and _named_laboratory(pair[0]) and not any(
+            _person(tree.blocks[bid]) or tree.blocks[bid].tag in {"li", "tr"}
+            for bid in tree.paths[unit.block_id]
+        ):
+            if link := _link(tree.document, "lab_alias", *pair, unit.indices, footer=footer):
+                if stages is not None:
+                    stages["explicit_lab_aliases"] += 1
+                yield link
+
+
+def matching_footer_links(context, labs):
+    """Require a unique explicit expansion, carrying separate alias citations into the proof."""
+    relations = [link for link in context if link.kind == "lab_org" and link.footer]
+    aliases = [link for link in context if link.kind == "lab_alias"]
+    expansions = {}
+    for link in relations:
+        for short in link.lab_variants - {link.left}:
+            expansions.setdefault(short, set()).add(link.left)
+    for alias in aliases:
+        expansions.setdefault(alias.right, set()).add(alias.left)
+    unambiguous = {short for short in labs if len(expansions.get(short, ())) == 1}
+    for link in relations:
+        if link.matches_lab(unambiguous | (labs & {link.left})):
+            yield link
+        else:
+            for alias in aliases:
+                if alias.left == link.left and alias.right in unambiguous:
+                    yield replace(link, refs=link.refs | alias.refs,
+                                  lab_variants=link.lab_variants | {alias.right})
+
+
+def other_joining_names(tree, region):
+    """Keep peer names out of organization quotations for the focus item."""
+    parent = tree.blocks[region.anchor].parent_id
+    names = set()
+    for unit in tree.units:
+        block = tree.blocks[unit.block_id]
+        if block.parent_id != parent or block.tag != "li" or block.block_id == region.anchor:
+            continue
+        raw = "".join(tree.document.texts[i].raw_text for i in unit.indices).strip()
+        if (item := _JOIN_ITEM.fullmatch(raw)) and _ROLE_VALUE.fullmatch(item["role"]):
+            name = item["name"]
+            names.update(_name_pair(name) or (
+                (_normalize(name),) if _LATIN_NAME.fullmatch(name) or _HANGUL_NAME.fullmatch(name) else ()
+            ))
+    return names
 
 
 def region_links(doc, region):

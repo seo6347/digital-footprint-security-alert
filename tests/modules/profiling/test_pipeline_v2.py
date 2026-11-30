@@ -954,6 +954,168 @@ def test_joining_confirmation_requires_independent_organization_quote(gateway):
     assert not result.exposures
 
 
+FOOTER_RELATION = "Example Data Lab at Sample University"
+LAB_ALIAS = "Example Data Lab (EDL)"
+FOOTER_CONTACT = "<p>Address: 12 Fictional Street</p><p>Email: pi@sample.example.invalid</p><p>Phone: 010-5555-0100</p>"
+
+
+def footer_joining_request(*, footer=FOOTER_RELATION, alias=LAB_ALIAS, alias_url=None):
+    news = document(f"""
+        <main><article><p>The following new members joined EDL on 2026-04-10:</p><ul>
+        <li>Example Person joined as an Undergraduate Intern.</li>
+        <li>Other Person joined as a Graduate Student.</li></ul></article></main>
+        <footer><p>{footer}</p>{FOOTER_CONTACT}</footer>
+    """, "src_news")
+    related = document(f"<main><p>{alias}</p></main><footer><p>{footer}</p></footer>", "src_related")
+    if alias_url:
+        related = replace(related, final_url=alias_url)
+    return request_for(news, related)
+
+
+@pytest.mark.parametrize("inline_alias", [False, True])
+def test_footer_identity_evidence_is_not_shared_with_st5(
+    gateway, monkeypatch, offline_async_runner, inline_alias,
+):
+    monkeypatch.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+    relation = f"{LAB_ALIAS} at Sample University" if inline_alias else FOOTER_RELATION
+    request = footer_joining_request(footer=relation, alias="" if inline_alias else LAB_ALIAS)
+    news = request.documents[0]
+    originals = {text.raw_text.strip(): {"document_id": news.source_id, "text_id": idx,
+                                         "block_id": text.block_id, "quote": text.raw_text}
+                 for idx, text in enumerate(news.texts)}
+
+    def answer(data):
+        refs = citations(data)
+        quotes = {ref["quote"] for ref in refs}
+        assert not any(fragment in str(data) for fragment in (
+            "Other Person", "Fictional Street", "pi@sample.example.invalid", "010-5555-0100",
+        ))
+        if "focus" in data:
+            assert data["focus"]["document_id"] == "src_news"
+            assert data["subject"]["organization"] == SUBJECT.organization
+            assert relation in quotes
+            assert (LAB_ALIAS in quotes) is (not inline_alias)
+            assert sum(ref["quote"] == relation for ref in refs) == 1
+            assert all(ref["document_id"] == "src_news" for ref in refs if ref["quote"] == relation)
+            return completion({"identity": "confirmed", "identity_evidence": refs})
+        assert relation not in quotes and LAB_ALIAS not in quotes
+        assert {doc["document_id"] for doc in data["documents"]} == {"src_news"}
+        item_id, = data["joining_context"]["item_text_ids"]
+        assert data["confirmed_scopes"] == [{
+            "document_id": "src_news", "block_id": news.texts[item_id].block_id, "text_ids": [item_id],
+        }]
+
+        def fact(kind, subtype, value, evidence):
+            return {"type": kind, "subtype": subtype, "relation": None, "value": value, "evidence": evidence}
+
+        return completion({"exposures": [
+            fact("activity", None, "joined EDL on 2026-04-10", refs),
+            fact("temporal", None, "2026-04-10", refs),
+            fact("affiliation", "university", "Sample University", [originals[relation]]),
+            fact("contact", "email", "pi@sample.example.invalid",
+                 [originals["Email: pi@sample.example.invalid"]]),
+            fact("identity", "role", "Graduate Student",
+                 [originals["Other Person joined as a Graduate Student."]]),
+        ]})
+
+    previews = []
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        rule_only = pipeline.run_profiling(request)
+        with pipeline.local_identity_diagnostics(previews.append):
+            preview = pipeline.run_profiling(request)
+        hybrid, calls, diagnostics = gateway(request, answer)
+
+    for local in (rule_only, preview):
+        assert [source.identity_status for source in local.sources] == ["uncertain", "uncertain"]
+        assert not local.exposures
+    trace = previews[0].document_identity["src_news"]
+    assert (trace.candidate_regions, trace.discovery.target_anchors, trace.review_units) == (
+        1, 1, 3 if inline_alias else 4,
+    )
+    assert trace.reasons["llm_review_eligible"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+    assert trace.affiliation["person_lab"] == 1
+    assert trace.affiliation["organization_name_matches"] == 2
+    assert trace.affiliation["shareable_organization_links"] == trace.affiliation["shareable_proof"] == 1
+    assert not previews[0].calls
+    assert len(calls) == 2
+    assert [source.identity_status for source in hybrid.sources] == ["confirmed", "uncertain"]
+    assert {(item.type, item.value) for item in hybrid.exposures} == {
+        ("identity", "Undergraduate Intern"), ("activity", "joined EDL on 2026-04-10"),
+        ("temporal", "2026-04-10"),
+    }
+    assert all(ref.source_id == "src_news" and ref.evidence not in {relation, LAB_ALIAS}
+               for item in hybrid.exposures for ref in item.sources)
+    assert diagnostics.contributions == {
+        "llm_confirmed_regions": 1, "rule_exposures": 1, "llm_extraction_candidates": 5,
+        "llm_validated_candidates": 2, "llm_added_unique_exposures": 2,
+    }
+
+
+@pytest.mark.parametrize("omitted_or_forged", [LAB_ALIAS, FOOTER_RELATION, "tampered", "other_person"])
+def test_footer_identity_proof_requires_all_original_citations(gateway, omitted_or_forged):
+    request = footer_joining_request()
+
+    def answer(data):
+        assert "focus" in data
+        refs = citations(data)
+        if omitted_or_forged == "tampered":
+            refs = [dict(ref, quote="Example Data Lab at Other University") if ref["quote"] == FOOTER_RELATION
+                    else ref for ref in refs]
+        elif omitted_or_forged == "other_person":
+            news = request.documents[0]
+            idx = next(i for i, text in enumerate(news.texts) if "Other Person" in text.raw_text)
+            text = news.texts[idx]
+            refs.append({"document_id": news.source_id, "text_id": idx, "block_id": text.block_id,
+                         "quote": text.raw_text})
+        else:
+            refs = [ref for ref in refs if ref["quote"] != omitted_or_forged]
+        return completion({"identity": "confirmed", "identity_evidence": refs})
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(request, answer)
+    assert len(calls) == 1
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+    assert diagnostics.document_identity["src_news"].reasons["llm_proof_unverified"] == 1
+
+
+@pytest.mark.parametrize(("updates", "organization_alias", "reason"), [
+    ({"footer": "School of Computing, Sample University"}, True, "insufficient_independent_evidence"),
+    ({"alias": "Example Data Lab"}, True, "insufficient_independent_evidence"),
+    ({"alias_url": "https://other.example.invalid/lab"}, True, "insufficient_independent_evidence"),
+    ({}, False, "insufficient_independent_evidence"),
+    ({"footer": "Example Data Lab at Sample University</p><p>Example Data Lab at Other University"}, True,
+     "identity_evidence_conflict"),
+    ({"alias": "Example Data Lab (EDL)</p><p>Other Data Lab (EDL)"}, True, "insufficient_independent_evidence"),
+    ({"footer": "Example Data Lab (EDL) at Sample University <span>pi@sample.example.invalid</span>"}, True,
+     "insufficient_independent_evidence"),
+    ({"footer": "Other Person Lab (EDL) at Sample University", "alias": ""}, True, "unsafe_review_context"),
+    ({"footer": "<span class='split'>Other</span> Person Lab (EDL) at Sample University", "alias": ""}, True,
+     "unsafe_review_context"),
+])
+def test_footer_identity_preflight_blocks_incomplete_conflicting_or_unsafe_proof(
+    gateway, updates, organization_alias, reason,
+):
+    request = footer_joining_request(**updates)
+    with pipeline.verified_organization_aliases(["Sample University"] if organization_alias else []):
+        result, calls, diagnostics = gateway(request, lambda _: pytest.fail("Unexpected Gateway call"))
+    trace = diagnostics.document_identity["src_news"]
+    assert trace.candidate_regions == trace.affiliation["person_lab"] == 1
+    assert trace.review_units == 0 and not calls
+    assert trace.reasons[reason] == 1
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+def test_footer_context_does_not_open_a_non_joining_person_region(gateway):
+    request = request_for(document("""
+        <main><article class="person-card"><h2>Example Person</h2><p>Lab: Example Data Lab</p></article></main>
+        <footer><p>Example Data Lab at Example University</p><p>Email: pi@example.invalid</p></footer>
+    """))
+    result, calls, _ = gateway(request, lambda _: completion({"identity": "uncertain", "identity_evidence": []}))
+    for _, data in calls:
+        assert all("at Example University" not in ref["quote"] for ref in citations(data))
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
 @pytest.mark.parametrize("intro", [
     "The earlier group joined Signal Lab on 2026-04-10:",
     "The following members joined Signal Lab on 2026-02-31:",

@@ -228,6 +228,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                  "target_anchors": trace.discovery.target_anchors,
                  "candidate_regions": trace.candidate_regions, "review_units": trace.review_units,
                  "reasons": dict(trace.reasons),
+                 "affiliation": dict(trace.affiliation),
                  "structure": {
                      "name_units": trace.discovery.name_units,
                      "discovered_regions": trace.discovered_regions,

@@ -349,6 +349,7 @@ def inspect_identity_documents(output, selected, subject_name, secrets,
              "verified_name_links": edges[number], "unit_decisions": trace.discovery.unit_decisions,
              "linked_alias_applied": trace.linked_alias_applied, "linked_alias_matched": trace.linked_alias_matched,
              "review_units": trace.review_units, "reasons": dict(trace.reasons),
+             "affiliation": dict(trace.affiliation),
              "region_events": dict(trace.discovery.region_events)},
             organizations, secrets,
         ))

@@ -46,6 +46,10 @@ def _chrome(block: ParsedBlock) -> bool:
             or bool(markers & {"footer", "site-footer", "navigation", "navbar", "site-header"}))
 
 
+def _footer(block: ParsedBlock) -> bool:
+    return block.tag == "footer" or "contentinfo" in (dict(block.attributes).get("role") or "").casefold().split()
+
+
 def _property(block: ParsedBlock, name: str) -> bool:
     return name in (dict(block.attributes).get("itemprop") or "").split()
 
@@ -78,30 +82,8 @@ class _Document:
         for bid, path in self.paths.items():
             for parent in path:
                 self.descendants[parent].add(bid)
-        self.units = []
-        pending = []
-        owner = None
-
-        def flush():
-            if pending:
-                value = _normalize("".join(document.texts[i].raw_text for i in pending))
-                if value:
-                    self.units.append(_Unit(owner, value, tuple(pending)))
-                pending.clear()
-
-        for index, text in enumerate(document.texts):
-            path = self.paths[text.block_id]
-            if any(_chrome(self.blocks[bid]) for bid in path):
-                flush()
-                owner = None
-                continue
-            flow = next(bid for bid in path if self.blocks[bid].tag not in _INLINE
-                        or _property(self.blocks[bid], "name") or _person(self.blocks[bid]))
-            if flow != owner:
-                flush()
-                owner = flow
-            pending.append(index)
-        flush()
+        self.units = self._text_units({bid for bid, path in self.paths.items()
+                                      if not any(_chrome(self.blocks[parent]) for parent in path)})
         # A Name dt establishes a separate ownership boundary, including when
         # malformed. Never borrow its dd fields for an enclosing heading.
         self.definition_names = {}
@@ -145,6 +127,51 @@ class _Document:
                         self.ambiguous_lists.add(bid)
                         continue
                     self.definition_names[description.block_id] = values[0].value
+
+    def _text_units(self, allowed):
+        units, pending = [], []
+        owner = None
+
+        def flush():
+            if pending:
+                value = _normalize("".join(self.document.texts[i].raw_text for i in pending))
+                if value:
+                    units.append(_Unit(owner, value, tuple(pending)))
+                pending.clear()
+
+        for index, text in enumerate(self.document.texts):
+            if text.block_id not in allowed:
+                flush()
+                owner = None
+                continue
+            flow = next(bid for bid in self.paths[text.block_id] if self.blocks[bid].tag not in _INLINE
+                        or _property(self.blocks[bid], "name") or _person(self.blocks[bid]))
+            if flow != owner:
+                flush()
+                owner = flow
+            pending.append(index)
+        flush()
+        return units
+
+    def footer_units(self):
+        """Read site footer text separately from the person index."""
+        footer_ids = {bid for bid, block in self.blocks.items() if _footer(block)}
+        if not footer_ids:
+            return []
+        allowed = set()
+        for bid, path in self.paths.items():
+            footers = footer_ids.intersection(path)
+            if len(footers) != 1:
+                continue
+            footer, = footers
+            if any(_person(block) or block.tag == "address" or (_chrome(block) and block.block_id != footer)
+                   for block in (self.blocks[parent] for parent in path)):
+                continue
+            if any(self.blocks[parent].tag in {"article", "section", "header"}
+                   for parent in path[path.index(footer) + 1:]):
+                continue
+            allowed.add(bid)
+        return self._text_units(allowed)
 
     def inside(self, child: int, root: int) -> bool:
         return root in self.paths[child]

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from time import monotonic
+from urllib.parse import urlsplit
 
 from dfsa._documents import ParsedDocument
 from dfsa.contracts.common import ErrorDetail, IdentityStatus, ModuleStatus, ProcessingStatus
@@ -98,6 +99,7 @@ class DocumentIdentity:
     linked_candidate_anchors: int = 0
     linked_bilingual_anchors: int = 0
     linked_review_sources: int = 0
+    affiliation: Counter = field(default_factory=Counter)
     reasons: Counter = field(default_factory=Counter)
 
 
@@ -240,7 +242,18 @@ def _error(errors, source_ids, task, code):
 
 def _prepare(request, trees, diagnostics, organizations):
     subject = request.subject
-    initial = [link for tree in trees.values() for link in identity.context_links(tree)]
+    diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
+    initial = []
+    site_context = defaultdict(list)
+    origins = {}
+    for sid, tree in trees.items():
+        url = urlsplit(tree.document.final_url)
+        origins[sid] = (url.scheme, url.netloc.lower())
+        for link in identity.context_links(tree, diagnostics.document_identity[sid].affiliation):
+            if link.footer or link.kind == "lab_alias":
+                site_context[origins[sid]].append(link)
+            else:
+                initial.append(link)
     names = identity.aliases(subject, initial)
     document_urls, final_documents = defaultdict(list), defaultdict(list)
     for sid, tree in trees.items():
@@ -255,7 +268,6 @@ def _prepare(request, trees, diagnostics, organizations):
         for link in identity.region_links(trees[sid].document, region) if link.kind == "alias"
     ]
     names = identity.aliases(subject, context)
-    diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
     preview = _IDENTITY_PREVIEW.get()
     inspect_documents = preview[1] if preview else None
     if inspect_documents is not None:
@@ -340,6 +352,9 @@ def _prepare(request, trees, diagnostics, organizations):
             continue
         for region in candidates:
             local = identity.region_links(tree.document, region)
+            labs = {link.right for link in local if link.kind == "person_lab"}
+            if region.joining is not None:
+                trace.affiliation["person_lab"] += len(labs)
             status, conflict = identity.local_status(subject, region, local, organizations)
             email_match = subject.email and any(
                 link.kind == "email" and link.right == _normalize(str(subject.email)) for link in local
@@ -374,11 +389,21 @@ def _prepare(request, trees, diagnostics, organizations):
                 diagnostics.identity["rule"] += 1
                 continue
             # Keep only identity links relevant to this focus and its possible lab.
-            labs = {link.right for link in local if link.kind == "person_lab"}
             relevant = [link for link in (*context, *linked_aliases.get(sid, ()))
                         if (link.kind == "lab_org" and link.matches_lab(labs))
                         or (link.kind == "alias" and region.name in (link.left, link.right)
                             and _normalize(subject.name) in (link.left, link.right))]
+            if region.joining is not None and origins[sid][0] == "https" and origins[sid][1]:
+                site = site_context[origins[sid]]
+                relevant.extend(identity.matching_footer_links(site, labs))
+                trace.affiliation["footer_lab_org_available"] = sum(link.kind == "lab_org" for link in site)
+                trace.affiliation["explicit_lab_aliases_available"] = sum(
+                    link.kind == "lab_alias" or bool(link.lab_variants) for link in site
+                )
+                trace.affiliation["lab_name_matches"] = sum(link.kind == "lab_org" for link in relevant)
+                trace.affiliation["organization_name_matches"] = sum(
+                    link.kind == "lab_org" and link.matches_organization(organizations) for link in relevant
+                )
             expected_org = _normalize(subject.organization)
             context_organizations = {
                 expected_org if link.matches_organization(organizations) else link.right
@@ -395,7 +420,16 @@ def _prepare(request, trees, diagnostics, organizations):
                 continue
             local = [link for link in local if link.kind != "email"]
             links = [link for link in local + relevant
-                     if all(_region_shareable(ref, other_names, region) for ref in _refs(trees, link.refs))]
+                     if not link.footer and all(_region_shareable(ref, other_names, region)
+                            for ref in _refs(trees, link.refs))]
+            if region.joining is not None:
+                if not any(link.kind == "lab_org" and link.matches_organization(organizations) for link in links):
+                    footer = _shareable_footer(trees, region, relevant, organizations, other_names)
+                    if footer is not None:
+                        links.append(footer)
+                trace.affiliation["shareable_organization_links"] = sum(
+                    link.kind == "lab_org" and link.matches_organization(organizations) for link in links
+                )
             anchor = identity.references(tree.document, region.anchor_indices)
             cited = frozenset().union(*(link.refs for link in links))
             has_context = related_prose or any(link.kind != "alias" for link in local + relevant)
@@ -408,6 +442,9 @@ def _prepare(request, trees, diagnostics, organizations):
                 has_safe_context = has_context and identity.proof(
                     subject, region, local, relevant, cited, organizations,
                 )
+                if region.joining is not None:
+                    trace.affiliation["independent_proof"] = int(has_context)
+                    trace.affiliation["shareable_proof"] = int(has_safe_context)
             if has_safe_context and anchor and all(_safe(ref, other_names) for ref in anchor):
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
                 job = _job(subject, trees, (), _refs(trees, cited), focus=(sid, region.anchor))
@@ -456,6 +493,23 @@ def _prepare(request, trees, diagnostics, organizations):
         (entry for entry in pending if not outcomes[entry.job.source_ids[0]].confirmed),
         key=lambda entry: (entry.region is None, len(entry.job.refs), entry.job.source_ids),
     )
+
+
+def _shareable_footer(trees, region, context, organizations, other_names):
+    """Choose one original citation bundle for the explicitly matched relationship."""
+    footer = [link for link in context if link.footer and link.matches_organization(organizations)]
+    if not footer:
+        return None
+    names = other_names | identity.other_joining_names(trees[region.document_id], region)
+    for link in sorted(footer, key=lambda link: (
+        len(link.refs), sum(sid != region.document_id for sid, _, _ in link.refs), sorted(link.refs),
+    )):
+        if any(identity.contains_name(value, names) or extraction._PRIVATE.search(value)
+               for value in (link.left, link.right)):
+            continue
+        if all(_region_shareable(ref, names, region) for ref in _refs(trees, link.refs)):
+            return link
+    return None
 
 
 def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace):

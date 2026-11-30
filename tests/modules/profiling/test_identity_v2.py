@@ -3,8 +3,9 @@ from dfsa.contracts.common import IdentityStatus, Subject
 from dfsa.modules.explorer._types import FetchedHTML
 from dfsa.modules.explorer.parsing import parse_html
 from dfsa.modules.profiling.identity_v2 import (
-    aliases, context_links, discover, index_document, local_status, proof, region_links,
+    aliases, context_links, discover, index_document, local_status, matching_footer_links, proof, references, region_links,
 )
+from dfsa.modules.profiling.llm_tasks import check_reference
 
 SUBJECT = Subject(name="Example Person", organization="Example University")
 
@@ -12,6 +13,41 @@ SUBJECT = Subject(name="Example Person", organization="Example University")
 def document(html, source_id="src_1"):
     url = f"https://example.invalid/{source_id}"
     return parse_html(FetchedHTML(source_id, url, url, html.encode(), "text/html", "utf-8", 200))
+
+
+def test_footer_relationship_and_separate_lab_alias_require_both_original_citations():
+    doc = document("""
+      <main><article><p>Example Data &amp; Systems Lab (EDL)</p>
+      <p>The following new members joined EDL:</p><ul><li>Example Person joined as an intern.</li></ul>
+      <footer><p>Unrelated Lab at Other University</p></footer></article></main>
+      <div role="contentinfo"><p>Example Data &amp; Systems Lab at Example University</p>
+      <nav><p>Navigation Lab at Other University</p></nav>
+      <div class="person-card"><p>Embedded Lab at Other University</p></div>
+      <p>School of Computing, Example University</p><p>PI: private@example.invalid</p></div>
+    """)
+    tree = index_document(doc)
+    context = context_links(tree)
+    assert {link.kind for link in context} == {"lab_org", "lab_alias"}
+    relation = next(link for link in context if link.kind == "lab_org")
+    assert relation.footer and relation.left == "example data & systems lab"
+    assert all("at Example University" not in doc.texts[i].raw_text for unit in tree.units for i in unit.indices)
+    (region,) = discover(tree, SUBJECT, aliases(SUBJECT, context))
+    assert region.minimal and region.joining
+    local = region_links(doc, region)
+    assert [(link.kind, link.right) for link in local] == [("person_lab", "edl")]
+    (linked,) = matching_footer_links(context, {"edl"})
+    alias = next(link for link in context if link.kind == "lab_alias")
+    assert linked.lab_variants == {"edl"}
+    assert linked.refs == relation.refs | alias.refs
+    cited = linked.refs | local[0].refs
+    assert proof(SUBJECT, region, local, (linked,), cited)
+    for required in (relation.refs, alias.refs, local[0].refs):
+        assert not proof(SUBJECT, region, local, (linked,), cited - required)
+    for _, block_id, text_id in linked.refs:
+        (ref,) = references(doc, (text_id,))
+        text = doc.texts[text_id]
+        assert ref.block_id == block_id and check_reference({doc.source_id: doc}, ref).quote_matches
+        assert doc.html_text[text.start:text.end] == ("&amp;" if ref.quote == "&" else ref.quote)
 
 
 def test_person_anchor_expands_into_owned_sibling_sections_only():

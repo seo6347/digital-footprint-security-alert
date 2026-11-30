@@ -219,6 +219,10 @@ Explorer의 `link_diagnostics`는 문서 번호별 링크 판정과 탐색 결�
 
 예를 들어 1번 문서에서 2번 문서로 향하는 `named_links`가 있고 2번의 `name_units`가 0이면, 대상 이름을 표시한 실제 문서 연결은 확인됐지만 도착 문서에서 알려진 이름을 찾지 못한 상황입니다. 링크가 없는 경우 링크 미수집, 주소 불일치, 이름 표시 방식 등을 이 보고서만으로 구별할 수 없습니다. 보고서에는 표준 태그만 표시하며 비표준 태그는 `other`로 표기합니다.
 
+News 합류 항목은 개인 항목·공유 소개의 `person_lab`과 별도의 `lab_org`를 연결해 Identity 검토 자격을 판단합니다. 이미 수집한 같은 HTTPS 출처의 가시 Footer에 명시적인 연구실–대학 관계가 있으면 해당 인용을 검토에 사용할 수 있습니다. 약칭은 원문의 명시적 병기가 필요하며, 관계와 병기가 서로 다른 텍스트에 있으면 두 인용이 모두 필요합니다. Footer는 Identity 검증에만 쓰이며 개인 Confirmed Scope와 Exposure 근거에서 제외됩니다. 대학 이메일 도메인과 Footer의 주소·연락처는 이 검증에 사용하지 않습니다.
+
+진단의 `affiliation`은 문서별 Footer 텍스트 수(`footer_texts`), 관계 형식 일치(`footer_lab_org_statements`), 원문 위치 검증(`footer_lab_org_original_verified`), 명시적 약칭(`explicit_lab_aliases`)을 집계합니다. News 후보에서는 `person_lab`, 후보에 사용할 수 있는 Footer 관계와 약칭 수, 연구실명·대학명 일치(`lab_name_matches`, `organization_name_matches`), 전송 가능한 관계(`shareable_organization_links`), 전송 전후의 독립 근거 확인(`independent_proof`, `shareable_proof`)을 비교할 수 있습니다. 기록되지 않은 집계는 0건으로 해석합니다. 정적 응답이나 명시적 약칭 연결이 없으면 `uncertain`을 유지합니다. 검토 자격이 생겨도 사전 진단은 Gateway를 호출하거나 Exposure를 추출하지 않습니다.
+
 수집된 다른 문서로 향하는 이름 전용 링크가 목록 항목 또는 표 행의 첫 번째 텍스트일 때 해당 이름을 Anchor 후보로 평가합니다. 공용 영역이나 여러 사람이 섞인 항목은 계속 제한합니다. Gateway 검토에는 검증된 이름과 별도로 관련 소속 단서 등 안전한 Identity 문맥이 필요합니다. 후보가 검토에 사용되더라도 원문 인용과 독립적인 식별 근거를 검증하기 전에는 추출 영역이 열리지 않습니다.
 
 이름 링크의 표시문은 상위 블록 텍스트와 따로 검증합니다. `mention_only`는 상위 블록의 판정이며, 같은 위치에서도 `linked_candidate_anchors`가 집계될 수 있습니다. `linked_bilingual_anchors`는 링크 안의 명시적 한영 병기만 집계합니다. 여기서 검증한 별칭은 링크가 실제로 도착한 수집 문서에만 적용하며 주소나 도착 문서의 이름을 보고 별칭을 추정하지 않습니다.
@@ -239,6 +243,8 @@ python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scop
 - 출발 문서의 `verified_name_links`와 `target_units`에서 검증된 표시문, 명시적 별칭, 인라인 Parser 조각과 상위 Unit의 실제 판정 및 Region 관계를 확인합니다.
 - 도착 문서의 `heading_and_field_structure`에서 제목·이름·소속·역할의 블록 구조, 이어 붙인 텍스트 및 공백을 둔 인라인 텍스트의 이름 비교 결과, `unresolved_heading` Region과 `reasons`를 확인합니다. 알려진 이름으로 검증되지 않은 제목 원문은 표시하지 않습니다.
 - News의 `target_units`에서 목록 항목의 조각 및 좌표, `mention_only` 판정, 기존 명시적 귀속 패턴과 혼합 문맥 신호를 확인합니다. 패턴 불일치는 활동이 존재하지 않는다는 뜻이 아닙니다.
+
+Personal Profile의 이름이 정적 HTTP 응답에서 `script` 안에만 있고 가시 본문에는 없는 경우 v0.2의 정적 HTML 분석에서는 개인 Anchor를 생성할 수 없습니다. 브라우저에서 실행 후 보이는 DOM은 이 분석의 입력 범위 밖입니다.
 
 제한된 원문은 검증된 이름 링크와 대상 이름 조각에 한해 터미널에 표시됩니다. 그 밖의 본문, 제목 값, 연락처, URL, API 키는 이 진단에 포함되지 않습니다. 구조만으로 의미나 소유자를 구분할 수 없으면 사용자가 로컬 브라우저에서 해당 블록을 확인합니다. 집중 진단 출력은 파일로 저장하거나 공유하지 않습니다.
 

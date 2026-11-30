@@ -551,7 +551,7 @@ def test_identity_diagnostics_only_reports_safe_reasons_without_gateway(configur
     assert diagnostics["identity_documents"]
     doc = diagnostics["identity_documents"][0]
     assert set(doc) == {"document_number", "name_present", "target_anchors", "candidate_regions",
-                        "review_units", "reasons", "structure"}
+                        "review_units", "reasons", "affiliation", "structure"}
     assert doc["reasons"]
     assert SITE not in output and "example@example" not in output
 
@@ -679,6 +679,48 @@ def test_interactive_focused_inspection_prints_after_default_summary(configure, 
     report, inspection = capsys.readouterr().out.split("Local Identity inspection")
     assert "target_units" not in report and "target_units" in inspection
     assert json.loads(inspection)[-1] == {"document_number": 99, "status": "not_acquired"}
+
+
+def test_footer_affiliation_inspection_reports_counts_without_gateway_or_raw_context(monkeypatch):
+    from functools import partial
+
+    from dfsa.contracts import ProfilingRequest, Subject
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling import pipeline_v2
+    from live_identity_inspection import inspect_identity_documents
+
+    html = """
+        <main><p>The following new members joined SDL:</p>
+        <ul><li>Example Person joined as an intern.</li></ul></main>
+        <footer><p>Sample Data Lab (SDL) at Sample University</p>
+        <p>Private Person pi@example.invalid</p><p>Address: 12 Sample Street</p></footer>
+    """
+    doc = parse_html(FetchedHTML("src_news", SITE, SITE, html.encode(), "text/html", "utf-8", 200))
+    request = ProfilingRequest(
+        schema_version="v0.2", request_id="footer-inspection",
+        subject=Subject(name="Example Person", organization="Sample University"), documents=(doc,),
+    )
+    summaries, focused = [], []
+    inspect = partial(inspect_identity_documents, focused, {1}, request.subject.name, ())
+    monkeypatch.setattr(pipeline_v2.MindlogicSession, "from_env", lambda **_: pytest.fail("Gateway initialized"))
+    with pipeline_v2.local_identity_diagnostics(summaries.append, inspect_documents=inspect):
+        result = pipeline_v2.run_profiling(request)
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures and not summaries[0].calls
+    (report,) = focused
+    assert report["review_units"] == 3
+    assert report["reasons"]["llm_review_eligible"] == 1
+    assert summaries[0].document_identity["src_news"].reasons["gateway_disabled_for_diagnostics"] == 1
+    assert report["affiliation"] == {
+        "footer_texts": 3, "footer_lab_org_statements": 1, "footer_lab_org_original_verified": 1,
+        "explicit_lab_aliases": 1, "person_lab": 1, "footer_lab_org_available": 1,
+        "explicit_lab_aliases_available": 1, "lab_name_matches": 1, "organization_name_matches": 1,
+        "shareable_organization_links": 1, "independent_proof": 1, "shareable_proof": 1,
+    }
+    output = json.dumps(report)
+    assert all(value not in output for value in (
+        "Sample Data Lab", "Sample University", "Private Person", "pi@example.invalid", "Sample Street", SITE,
+    ))
 
 
 
