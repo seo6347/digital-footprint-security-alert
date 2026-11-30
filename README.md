@@ -210,6 +210,8 @@ try {
 
 저장한 v4 보고서는 네트워크 없이 합칠 수 있습니다. 모델·Task·사례가 중복되면 해당 사례의 보고서 하나만 선택합니다. 예를 들어 단일 사례 실행 후 전체 실행 파일도 만들었다면 둘 중 같은 사례가 든 파일을 함께 넣을 수 없습니다.
 
+Extraction 채점 규칙을 개정하여 초기 v4(`d231fe6`)에서 생성한 Extraction 보고서는 집계에서 거부합니다. 초기 v4 Identity 보고서는 계속 사용할 수 있습니다.
+
 ```powershell
 $reports = Get-ChildItem -LiteralPath $env:TEMP -Filter 'dfsa-v4-*.json' -File
 python tests/e2e/live_llm_pilot.py --summarize $reports.FullName
@@ -218,6 +220,7 @@ python tests/e2e/live_llm_pilot.py --summarize $reports.FullName
 - 각 모델은 필수 사례 수, 계획 사례 수, 실행 사례 수, 채점 가능 응답 수, Schema 실패와 기술 실패를 표시합니다. 완료율은 채점 가능 응답 ÷ 필수 사례 수입니다. Schema 통과율의 분모는 유효 응답과 잘못된 JSON·Schema 응답입니다. 기술적 실패는 별도 집계합니다. 필수 사례 전체를 채점하지 못한 모델은 `unverified`이며 해당 Task의 전체 비교는 `provisional`로 표시됩니다.
 - Identity는 정확도, 상태별 정답·오답, False Confirmation과 `uncertain` 재현율을 기록합니다. Evidence Precision은 일치하는 고유 참조 ÷ 제출 참조, Recall은 일치하는 고유 참조 ÷ 기대 참조입니다. 여러 근거 조합이 유효하면 사전에 정의된 조합 중 Evidence F1이 가장 높은 조합을 사용합니다. 어느 한 허용 조합을 충족하면 충분한 근거로 인정합니다.
 - Extraction은 원본 Exact Match, 정보 식별, 정규화 값, 인물 귀속과 Evidence를 각각 채점합니다. Evidence 세부 결과는 원문 참조 위치, 인용문 일치, 인물 귀속, 진술의 뒷받침 여부를 표시합니다. 각 정답은 한 번만 매칭하며 추가 후보는 FP입니다. 정보 식별과 Validated Extraction 각각의 TP·FP·FN을 사례 전체에서 합산해 Precision, Recall, F1을 계산합니다. Validated TP에는 정규화된 값, 귀속, Evidence가 모두 필요합니다. 귀속·Evidence·Unsupported Fact Rate의 분모는 제출 후보 수입니다. 정상 0건 사례의 빈 배열은 `PASS`이며 분모 0인 비율은 `null`입니다.
+- 인물 귀속에는 확인된 대상 영역의 유효한 원문 위치가 필요합니다. 타인·공용 정보의 근거 위치를 인용하면 귀속에 실패합니다. 정확한 인용이 진술을 전혀 뒷받침하지 않으면 `no_statement_support` 치명적 오류로 기록합니다. 부분 근거는 검증을 통과할 수 없습니다. 허용 근거 조합이 충분한 경우 유효한 중복 인용과 귀속에 영향을 주지 않는 추가 인용은 진단만 남깁니다.
 - 상대 순위는 완료 모델의 Identity 정확도·Evidence Recall·Precision 또는 Validated Extraction F1·Precision·Evidence 순으로 비교합니다. 품질이 같은 경우 응답 시간과 비교 가능한 토큰을 참고합니다. MVP 추천에는 필수 5개 사례 완료, Schema 전체 통과, 치명적 오류 0건이 필요합니다. 잠정 기준은 Identity 정확도 80% 이상과 허위 확정 0건, Extraction Validated F1 0.85 이상과 정상 0건 `PASS`입니다. MVP를 충족한 모델이 없으면 추천은 비어 있습니다.
 
 v3의 `gpt-5.4-nano`에서는 세 값의 끝 마침표 때문에 원문 참조가 모두 정확했는데도 `correct_exposures`가 0/3이었습니다. v4 회귀 테스트는 같은 값과 인용문으로 Exact Match 0/3, Validated TP 3/3을 확인합니다. `gpt-5.5`의 v3 실패는 상세 응답이 없어 원인을 확정할 수 없습니다. v3 보고서는 v4 집계에서 거부합니다.

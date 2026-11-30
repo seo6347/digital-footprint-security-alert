@@ -23,6 +23,7 @@ from llm_pilot_scoring import EXPOSURE_RATE_FIELDS, extraction_metrics, ratio, s
 
 MODELS = ("gpt-5.4-mini", "claude-haiku-5-5", "gemini-3.8-flash", "claude-sonnet-5-5", "gpt-6.2-sol")
 PILOT_VERSION = 4
+EXTRACTION_SCORING_REVISION = 2
 PILOT_TOKENS = 4096
 MAX_CALLS = 5
 SCHEMA_ERRORS = {"invalid_json", "schema_error"}
@@ -36,10 +37,12 @@ TASKS = {
 
 def configuration(task):
     instruction, schema, _ = TASKS[task]
-    serialized = json.dumps({"version": PILOT_VERSION, "task": task, "settings": SETTINGS, "prompt": instruction,
-                             "schema": schema.model_json_schema(),
-                             "inputs": {key: case.input() for key, case in CASES[task].items()}},
-                            sort_keys=True, ensure_ascii=False).encode("utf-8")
+    settings = {"version": PILOT_VERSION, "task": task, "settings": SETTINGS, "prompt": instruction,
+                "schema": schema.model_json_schema(),
+                "inputs": {key: case.input() for key, case in CASES[task].items()}}
+    if task == "extraction":
+        settings["scoring_revision"] = EXTRACTION_SCORING_REVISION
+    serialized = json.dumps(settings, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(serialized).hexdigest()
 
 
@@ -68,6 +71,7 @@ async def pilot_call(client: LLMClient, model: str, task: str, case_id: str, *, 
         checks = score.pop("exposure_checks" if task == "extraction" else "reference_checks")
         if task == "extraction":
             failures.extend(sorted({flag for row in checks for flag in row["failures"]}))
+            report["notes"] = sorted({note for row in checks for note in row["notes"]})
     if details:
         report["details"] = {"expected": _expected(task, case),
                              "response": answer.model_dump(mode="json") if error is None else None,
@@ -160,7 +164,7 @@ def summarize(reports):
         key = task, model
         if (report["version"] != PILOT_VERSION or report["mode"] != "live" or key not in plans
                 or report["configuration"] != fingerprints[task] or report["settings"] != SETTINGS):
-            raise ValueError("Pilot reports must use the same v4 execution conditions")
+            raise ValueError("Pilot reports must use the same v4 execution and scoring conditions")
         planned = report["planned_case_ids"]
         if (not isinstance(planned, list) or len(planned) not in (1, MAX_CALLS)
                 or len(set(planned)) != len(planned) or not set(planned) <= CASES[task].keys()):

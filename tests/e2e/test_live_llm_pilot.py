@@ -1,5 +1,6 @@
 import copy
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -111,21 +112,55 @@ def test_wrong_value_keeps_valid_original_reference_and_target_attribution():
     assert result["validated"]["tp"] == 2
 
 
-@pytest.mark.parametrize("mutation", ["wrong_id", "wrong_block", "different_quote", "valid_unrelated_ref"])
-def test_correct_value_wrong_evidence(mutation):
+@pytest.mark.parametrize(("mutation", "attributed", "support_status"), [
+    ("wrong_id", False, "unverifiable"),
+    ("wrong_block", False, "unverifiable"),
+    ("different_quote", True, "unverifiable"),
+    ("valid_unrelated_ref", True, "none"),
+    ("valid_outside_scope", False, "none"),
+])
+def test_correct_value_does_not_replace_provenance(mutation, attributed, support_status):
     case = pilot.CASES["extraction"]["clear-match"]
     answer = answer_for("extraction", case)
     candidate = answer.exposures[0]
     ref = candidate.evidence[0]
     changes = {"wrong_id": {"text_id": -1}, "wrong_block": {"block_id": 100}, "different_quote": {"quote": "Edited"}}
-    candidate.evidence = [case.corpus.references["email"] if mutation == "valid_unrelated_ref"
+    valid_other = {"valid_unrelated_ref": "email", "valid_outside_scope": "identity"}
+    candidate.evidence = [case.corpus.references[valid_other[mutation]] if mutation in valid_other
                           else ref.model_copy(update=changes[mutation])]
     result = score_extraction(case, answer)
     row = result["exposure_checks"][0]
-    assert row["target_attribution"] and not row["evidence_valid"] and not row["unsupported_fact"]
-    assert row["location_valid"] is (mutation in {"different_quote", "valid_unrelated_ref"})
-    assert row["quote_matches"] is (mutation == "valid_unrelated_ref")
+    assert row["target_attribution"] is attributed
+    assert not row["evidence_valid"] and not row["unsupported_fact"]
+    assert row["location_valid"] is (mutation == "different_quote" or mutation in valid_other)
+    assert row["quote_matches"] is (mutation in valid_other)
+    assert row["statement_support_status"] == support_status
+    assert ("no_statement_support" in result["critical"]) is (support_status == "none")
     assert result["exact_match"]["numerator"] == 3 and result["validated"]["tp"] == 2
+
+
+def test_partial_statement_support_requires_a_complete_path():
+    case = pilot.CASES["extraction"]["clear-match"]
+    answer = answer_for("extraction", case)
+    combined = replace(case, facts=(replace(case.facts[0], evidence_sets=(("role", "email"),)), *case.facts[1:]))
+    result = score_extraction(combined, answer)
+    row = result["exposure_checks"][0]
+    assert row["statement_support_status"] == "partial"
+    assert "partial_statement_evidence" in row["failures"]
+    assert not row["evidence_valid"] and result["validated"]["tp"] == 2
+    assert "no_statement_support" not in result["critical"]
+
+
+def test_sufficient_statement_support_with_duplicate_and_extra_citations():
+    case = pilot.CASES["extraction"]["clear-match"]
+    answer = answer_for("extraction", case)
+    answer.exposures[0].evidence.extend(case.corpus.references[key] for key in ("role", "email", "identity"))
+    result = score_extraction(case, answer)
+    row = result["exposure_checks"][0]
+    assert row["statement_support_status"] == "sufficient"
+    assert row["duplicate_citations"] == 1 and row["extra_citations"] == 2
+    assert not row["failures"] and row["notes"] == ["duplicate_evidence_citation", "extra_evidence_citation"]
+    assert result["validated"]["tp"] == 3 and not result["critical"]
 
 
 def test_exact_quote_and_value_from_other_person_fail_target_attribution():
@@ -263,6 +298,25 @@ def test_extraction_mvp_f1_threshold_and_empty_case_gate(offline_async_runner):
     assert score["metrics"]["empty_result"] == "FAIL" and not score["meets_mvp"]
 
 
+def test_unrelated_evidence_blocks_mvp_at_passing_f1(offline_async_runner):
+    case = pilot.CASES["extraction"]["clear-match"]
+    answer = answer_for("extraction", case)
+    role = answer.exposures[0]
+    role.evidence = [case.corpus.references["email"]]
+    bad = report_for(offline_async_runner, "extraction", overrides={"clear-match": {"answer": answer}})
+    role.evidence.extend([case.corpus.references["role"]] * 2)
+    good = report_for(offline_async_runner, "extraction", model=pilot.MODELS[1],
+                      overrides={"clear-match": {"answer": answer}})
+    task = pilot.summarize([bad, good])["tasks"]["extraction"]
+    first, second = task["models"][:2]
+    assert first["metrics"]["validated"]["f1"]["value"] > 0.85 and first["metrics"]["empty_result"] == "PASS"
+    assert first["critical"] == {"no_statement_support": 1} and not first["meets_mvp"]
+    assert second["metrics"]["validated"]["f1"]["value"] == 1 and second["meets_mvp"]
+    assert not second["cases"]["clear-match"]["failures"]
+    assert second["cases"]["clear-match"]["notes"] == ["duplicate_evidence_citation", "extra_evidence_citation"]
+    assert task["recommended_model"] == pilot.MODELS[1]
+
+
 def test_full_task_comparison_and_duplicate_version_guards(offline_async_runner):
     full = [report_for(offline_async_runner, "identity", model=model) for model in pilot.MODELS]
     assert pilot.summarize(full)["tasks"]["identity"]["comparison_status"] == "final"
@@ -273,6 +327,17 @@ def test_full_task_comparison_and_duplicate_version_guards(offline_async_runner)
         report[field] = incompatible
         with pytest.raises(ValueError, match="conditions"):
             pilot.summarize([report])
+
+
+def test_v4_report_compatibility_after_extraction_scoring_change(offline_async_runner):
+    # The approved d231fe6 fingerprints allow an offline test of saved report compatibility.
+    identity = report_for(offline_async_runner, "identity", case_id="clear-match")
+    identity["configuration"] = "a70b907c9831ccdd52d116ef8329b64283b05fc2ca6149a043657a2116c8677d"
+    assert pilot.summarize([identity])["tasks"]["identity"]["models"][0]["scoreable_cases"] == 1
+    extraction = report_for(offline_async_runner, "extraction", case_id="clear-match")
+    extraction["configuration"] = "c97a7ed728118b092680ba5d5410bd6727e731a5852972e6549639b615b7f2ba"
+    with pytest.raises(ValueError, match="scoring conditions"):
+        pilot.summarize([extraction])
 
 
 @pytest.mark.parametrize("model", pilot.MODELS)

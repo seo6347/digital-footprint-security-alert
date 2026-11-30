@@ -106,17 +106,26 @@ def _candidate_check(case, candidate, owned, other):
     supportive = frozenset().union(*(_positions(case.corpus, fact) for fact in applicable))
 
     def supports(fact):
-        alternatives = _evidence_sets(case.corpus, fact.evidence_sets)
-        return any(expected <= quoted <= frozenset().union(*alternatives) for expected in alternatives)
+        return any(expected <= quoted for expected in _evidence_sets(case.corpus, fact.evidence_sets))
 
-    wrong_owner = bool(located & other) or (bool(other_facts) and not target_facts)
-    attributed = not wrong_owner and (bool(located & owned) or bool(target_facts))
-    statement_supported = quote_matches and any(supports(fact) for fact in applicable)
-    evidence_valid = location_valid and quote_matches and statement_supported
+    # Attribution uses source locations even if the value or quote is wrong.
+    wrong_owner = bool(located & other)
+    attributed = bool(located & owned) and not wrong_owner
+    statement_supported = any(supports(fact) for fact in applicable)
+    if statement_supported:
+        support_status = "sufficient"
+    elif quoted & supportive:
+        support_status = "partial"
+    else:
+        support_status = "none" if quoted else "unverifiable"
+    evidence_valid = quote_matches and statement_supported
     validated = {index for index in canonical if attributed and quote_matches and supports(case.facts[index])}
     return {"exact": exact, "semantic": semantic, "normalized": canonical, "validated": validated,
             "target_attribution": attributed, "wrong_owner": wrong_owner, "location_valid": location_valid,
             "quote_matches": quote_matches, "statement_support": statement_supported, "evidence_valid": evidence_valid,
+            "statement_support_status": support_status,
+            "duplicate_citations": sum(check.quote_matches for check in checks) - len(quoted),
+            "extra_citations": len(quoted - supportive) if statement_supported else 0,
             "unsupported_fact": not applicable,
             "reference_checks": _reference_details(references, checks, owned, supportive)}
 
@@ -149,6 +158,7 @@ def score_extraction(case, answer):
         seen.add(key)
         duplicates += duplicate
         flags = []
+        notes = []
         if duplicate:
             flags.append("duplicate_exposure")
         if row["normalized"] and not row["exact"]:
@@ -157,6 +167,15 @@ def score_extraction(case, answer):
             flags.append("attribution_failed")
         if not row["evidence_valid"]:
             flags.append("evidence_failed")
+        if row["duplicate_citations"]:
+            notes.append("duplicate_evidence_citation")
+        if row["extra_citations"]:
+            notes.append("extra_evidence_citation")
+        if row["statement_support_status"] == "partial":
+            flags.append("partial_statement_evidence")
+        if row["statement_support_status"] == "none":
+            flags.append("no_statement_support")
+            critical.add("no_statement_support")
         if row["wrong_owner"]:
             critical.add("wrong_person_or_shared_attribution")
         if row["unsupported_fact"]:
@@ -168,6 +187,7 @@ def score_extraction(case, answer):
         if index not in counts["validated"].values():
             flags.append("unvalidated_candidate")
         row["failures"] = flags
+        row["notes"] = notes
         for field in counts:
             row[field] = sorted(row[field])
 
