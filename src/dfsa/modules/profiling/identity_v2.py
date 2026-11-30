@@ -2,12 +2,13 @@
 """Bounded person regions and original-text identity proofs."""
 
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field as dataclass_field
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from dfsa.contracts.common import IdentityStatus
 
-from ._structure import _Document, _chrome, _name, _normalize, _person, _property
+from ._structure import _HEADINGS, _INLINE, _Document, _chrome, _name, _normalize, _person, _property
 from .llm_tasks import Reference, check_reference, valid_email_value
 
 _NAME_LABELS = {"name", "이름", "성명"}
@@ -155,6 +156,30 @@ def index_document(document):
 class Discovery:
     name_present: bool = False
     target_anchors: int = 0
+    name_units: int = 0
+    layouts: Counter = dataclass_field(default_factory=Counter)
+    region_events: Counter = dataclass_field(default_factory=Counter)
+
+
+# Emit standard tag names only. Custom tags and attributes can contain identifiers.
+_DIAGNOSTIC_TAGS = _INLINE | _HEADINGS | {
+    "article", "aside", "body", "br", "dd", "div", "dl", "document", "dt", "footer",
+    "header", "html", "li", "main", "nav", "ol", "p", "section", "table", "tbody",
+    "td", "th", "thead", "tr", "ul",
+}
+
+
+def _record_name_unit(trace, tree, unit, *, code, linked, bilingual):
+    def safe_tag(bid):
+        tag = tree.blocks[bid].tag
+        return tag if tag in _DIAGNOSTIC_TAGS else "other"
+
+    tags = tuple(safe_tag(bid) for bid in tree.paths[unit.block_id][:8])
+    text_tags = tuple(sorted({safe_tag(tree.document.texts[i].block_id) for i in unit.indices
+                              if tree.document.texts[i].raw_text.strip()}))
+    trace.name_present = True
+    trace.name_units += 1
+    trace.layouts[(text_tags, tags, len(unit.indices) > 1, linked, bilingual, code)] += 1
 
 
 def _known_display_name(raw, known_names, preferred=None):
@@ -168,21 +193,36 @@ def _known_display_name(raw, known_names, preferred=None):
         return next((name for name in pair if name in known_names), None)
     return None
 
-def discover(tree, subject, known_names, diagnostic=None):
+def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
     by_block = {}
     for unit in tree.units:
         by_block.setdefault(unit.block_id, []).append(unit)
     expected = _normalize(subject.name)
     names = []
     seen_containers = set()
-    link_units = {link.text_indices for link in tree.document.links if link.text_indices}
+    link_units = {}
+    for link in tree.document.links:
+        indices = tuple(i for i in link.text_indices if tree.document.texts[i].raw_text.strip())
+        if indices and (destination := _link_destination(tree.document, link)):
+            link_units.setdefault(indices, set()).add(destination)
+    named_link_indices = {
+        i for link in tree.document.links
+        if diagnostic and _named_link(tree.document, link, known_names)
+        for i in link.text_indices
+    }
     for unit in tree.units:
         containers = {bid for bid in tree.paths[unit.block_id]
-                      if _person(tree.blocks[bid]) or tree.blocks[bid].tag == "article"}
+                      if _person(tree.blocks[bid]) or tree.blocks[bid].tag in {"article", "li", "tr"}}
         leading = containers - seen_containers
         seen_containers.update(containers)
         leads_profile = any(_person(tree.blocks[bid]) for bid in leading)
-        leads_linked_article = bool(leading) and unit.indices in link_units
+        visible_indices = tuple(i for i in unit.indices if tree.document.texts[i].raw_text.strip())
+        destinations = link_units.get(visible_indices, ())
+        leads_linked_entry = bool(destinations) and (
+            any(tree.blocks[bid].tag == "article" for bid in leading)
+            or (any(tree.blocks[bid].tag in {"li", "tr"} for bid in leading)
+                and any(url in acquired_urls and url != tree.document.final_url for url in destinations))
+        )
         name = _name(unit, tree, expected)
         if name in _SECTIONS:
             name = None
@@ -195,11 +235,8 @@ def discover(tree, subject, known_names, diagnostic=None):
         joined = " ".join(raw_parts)
         displayed = (_known_display_name(field.value, known_names, expected)
                      or _known_display_name(joined, known_names, expected))
-        if diagnostic and (displayed or contains_name(field.value, known_names)
-                           or contains_name(joined, known_names)):
-            diagnostic.name_present = True
         # A name-only leading unit can be an inline link or a split text run.
-        if name or (not field.label and displayed and (leads_profile or leads_linked_article)):
+        if name or (not field.label and displayed and (leads_profile or leads_linked_entry)):
             name = displayed or name
         elif not field.label:
             match = _PERSON_STATEMENT.fullmatch(field.value) or _ALIAS_STATEMENT.fullmatch(field.value)
@@ -207,21 +244,48 @@ def discover(tree, subject, known_names, diagnostic=None):
                 name = _normalize(match[1])
         if name:
             names.append((unit, name))
-            if diagnostic and name in known_names:
+        if diagnostic and (displayed or contains_name(field.value, known_names)
+                           or contains_name(joined, known_names)):
+            if name in known_names:
+                code = "anchor"
                 diagnostic.target_anchors += 1
+            elif name:
+                code = "different_anchor_name"
+            elif field.label:
+                code = "not_a_name_field"
+            elif displayed and containers and not leading:
+                code = "not_leading_in_person_entry"
+            elif displayed and destinations and any(tree.blocks[bid].tag in {"li", "tr"} for bid in leading):
+                code = "linked_destination_not_acquired"
+            elif displayed:
+                code = "no_leading_person_or_linked_entry"
+            else:
+                code = "mention_only"
+            _record_name_unit(
+                diagnostic, tree, unit, code=code,
+                linked=any(i in named_link_indices for i in unit.indices),
+                bilingual=bool(_name_pair(field.value) or _name_pair(joined)),
+            )
 
     regions = []
     for anchor, name in names:
+        events = diagnostic.region_events if diagnostic and name in known_names else None
         roots = tree.roots(anchor)
         if not roots:
+            if events is not None:
+                events["no_structural_root"] += 1
             continue
-        root = anchor.block_id
+        root = None
         for candidate in roots:
             block = tree.blocks[candidate]
             if _shared_container(block):
+                if events is not None:
+                    events["shared_container_boundary"] += 1
                 break
             descendants = tree.descendants[candidate]
             if any(other != anchor and other.block_id in descendants for other, _ in names):
+                if events is not None:
+                    events["competing_name_boundary"] += 1
                 break
             if candidate in tree.ambiguous_lists or any(
                 bid != candidate and (
@@ -229,20 +293,34 @@ def discover(tree, subject, known_names, diagnostic=None):
                     or tree.blocks[bid].tag in {"article", "li", "tr"} or bid in tree.named_lists
                 ) for bid in descendants
             ):
+                if events is not None:
+                    events["nested_or_mixed_boundary"] += 1
                 break
             if _person(block) or block.tag in {"article", "li", "tr"}:
                 root = candidate
                 break
-            if root == anchor.block_id:
+            if root is None or root == anchor.block_id:
                 root = candidate
-        if root == anchor.block_id and tree.blocks[root].tag not in {"article", "li", "tr"} and not _person(tree.blocks[root]):
-            # A bounded statement can prove a fact without granting neighboring blocks.
-            if not _PERSON_STATEMENT.fullmatch(_field(tree, anchor, by_block).value):
+        if root is None or (root == anchor.block_id
+                            and tree.blocks[root].tag not in {"article", "li", "tr"}
+                            and not _person(tree.blocks[root])):
+            # Fall back only to the named statement itself, never a rejected container's descendants.
+            field = _field(tree, anchor, by_block)
+            if not _PERSON_STATEMENT.fullmatch(field.value):
+                if events is not None:
+                    events["no_bounded_person_region"] += 1
                 continue
+            regions.append(Region(tree.document.source_id, anchor.block_id, anchor.block_id,
+                                  name, anchor.indices, (field,)))
+            if events is not None:
+                events["bounded_statement_only"] += 1
+            continue
         fields = tuple(field for unit in tree.units if unit.block_id in tree.descendants[root]
                        if (field := _field(tree, unit, by_block)) is not None)
         regions.append(Region(tree.document.source_id, anchor.block_id, root, name,
                               anchor.indices, fields))
+        if events is not None:
+            events["created"] += 1
     return tuple(regions)
 
 
@@ -385,24 +463,43 @@ def proof(subject, region, local, context, cited):
     )
 
 
+def _link_destination(doc, link):
+    if dict(link.attributes).get("href") != link.href:
+        return None
+    try:
+        destination = urldefrag(urljoin(doc.final_url, link.href)).url
+        parts = urlsplit(destination)
+    except ValueError:
+        return None
+    if parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None:
+        return destination
+    return None
+
+
+def _named_link(doc, link, names):
+    refs = references(doc, link.text_indices)
+    if not refs or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs):
+        return False
+    return any(_known_display_name(value, names) for value in (link.text, " ".join(ref.quote for ref in refs)))
+
+
+def document_link_counts(doc, names, document_urls):
+    """Count edges to acquired HTTPS documents without exposing their addresses."""
+    links, named_links = Counter(), Counter()
+    for link in doc.links:
+        for sid in document_urls.get(_link_destination(doc, link), ()):
+            if sid != doc.source_id:
+                links[sid] += 1
+                if _named_link(doc, link, names):
+                    named_links[sid] += 1
+    return links, named_links
+
 
 def linked_profile(doc, region, confirmed_profiles):
     """A link on the named anchor can bind it to an independently confirmed profile."""
     for link in doc.links:
-        if (not link.text_indices or not set(link.text_indices) <= set(region.anchor_indices)
-                or dict(link.attributes).get("href") != link.href):
-            continue
-        spaced = " ".join(doc.texts[index].raw_text for index in link.text_indices)
-        if not any(_known_display_name(value, {region.name}) for value in (link.text, spaced)):
-            continue
-        if any(not check_reference({doc.source_id: doc}, ref).quote_matches
-               for ref in references(doc, link.text_indices)):
-            continue
-        try:
-            destination = urldefrag(urljoin(doc.final_url, link.href)).url
-            parts = urlsplit(destination)
-        except ValueError:
-            continue
-        if parts.scheme == "https" and not parts.username and (destination, region.name) in confirmed_profiles:
+        if (set(link.text_indices) <= set(region.anchor_indices)
+                and (_link_destination(doc, link), region.name) in confirmed_profiles
+                and _named_link(doc, link, {region.name})):
             return True
     return False

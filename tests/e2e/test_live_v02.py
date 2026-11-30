@@ -551,7 +551,7 @@ def test_identity_diagnostics_only_reports_safe_reasons_without_gateway(configur
     assert diagnostics["identity_documents"]
     doc = diagnostics["identity_documents"][0]
     assert set(doc) == {"document_number", "name_present", "target_anchors", "candidate_regions",
-                        "review_units", "reasons"}
+                        "review_units", "reasons", "structure"}
     assert doc["reasons"]
     assert SITE not in output and "example@example" not in output
 

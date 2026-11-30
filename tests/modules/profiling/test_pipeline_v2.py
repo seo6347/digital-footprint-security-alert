@@ -537,3 +537,80 @@ def test_identity_preflight_plans_eligible_context_without_opening_session(monke
     trace = observations[0].document_identity[doc.source_id]
     assert trace.review_units == 2
     assert trace.reasons == {"llm_review_eligible": 1, "gateway_disabled_for_diagnostics": 1}
+
+
+
+def test_preflight_reports_name_layout_and_links_without_promoting_a_generic_wrapper():
+    people = document("""
+      <main><example-person-layout class="wrapper"><p><a href="/src_profile">
+      <span class="first">Example</span><strong class="last">Person</strong></a></p></example-person-layout></main>
+    """, "src_people")
+    profile = document("<article><h1>Unlinked Alias</h1></article>", "src_profile")
+    observations = []
+    with pipeline.local_identity_diagnostics(observations.append):
+        result = pipeline.run_profiling(request_for(people, profile))
+    assert [source.identity_status for source in result.sources] == ["uncertain", "uncertain"]
+    trace = observations[0].document_identity["src_people"]
+    assert trace.discovery.name_units == 1
+    assert trace.discovery.layouts == {
+        (("span", "strong"), ("p", "other", "main", "document"), True, True, False,
+         "no_leading_person_or_linked_entry"): 1,
+    }
+    assert trace.document_links == trace.named_document_links == {"src_profile": 1}
+    assert not trace.discovery.target_anchors
+    assert not observations[0].document_identity["src_profile"].discovery.name_units
+
+
+@pytest.mark.parametrize("entry", [
+    '<ul><li><p>{}</p></li></ul>',
+    '<table><tr><td><p>{}</p></td></tr></table>',
+])
+def test_bilingual_linked_entry_supplies_cited_alias_for_profile(gateway, entry):
+    subject = SUBJECT.model_copy(update={"name": "예시인"})
+    people = document(entry.format("""
+      <a href="/src_profile"><span>예시인</span><span>(Example</span><strong>Person)</strong></a>
+    """), "src_people")
+    profile = document(
+        '<article class="profile"><h1>Example Person</h1><p>University: Example University</p></article>',
+        "src_profile",
+    )
+
+    def answer(data):
+        assert "focus" in data
+        assert {doc["document_id"] for doc in data["documents"]} == {"src_people", "src_profile"}
+        return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+
+    result, calls, diagnostics = gateway(request_for(people, profile, subject=subject), answer)
+    assert len(calls) == 1
+    assert [source.identity_status for source in result.sources] == ["uncertain", "confirmed"]
+    trace = diagnostics.document_identity["src_people"]
+    assert trace.discovery.target_anchors == trace.candidate_regions == 1
+    assert trace.named_document_links == {"src_profile": 1}
+    assert next(iter(trace.discovery.layouts))[-2:] == (True, "anchor")
+    assert {ref.source_id for exposure in result.exposures for ref in exposure.sources} == {"src_profile"}
+
+
+def test_leading_named_link_cannot_claim_a_mixed_list_item(gateway):
+    people = document("""
+        <ul><li><a href="/src_profile">Example Person</a>
+        <h2>Different Person</h2><p>University: Example University</p></li></ul>
+    """, "src_people")
+    profile = document("<article><h1>Unlinked Alias</h1></article>", "src_profile")
+    result, calls, diagnostics = gateway(request_for(people, profile), lambda _: pytest.fail("mixed item sent"))
+    assert not calls and not result.exposures
+    trace = diagnostics.document_identity["src_people"]
+    assert trace.discovery.region_events["competing_name_boundary"] == 1
+    assert trace.candidate_regions == 0
+
+
+
+def test_unacquired_destination_does_not_supply_a_list_anchor(gateway):
+    people = document("""
+        <ul><li><p><a href="/not-acquired">Example Person</a></p>
+        <p>University: Example University</p></li></ul>
+    """, "src_people")
+    result, calls, diagnostics = gateway(request_for(people), lambda _: pytest.fail("unbound entry sent"))
+    assert not calls and result.sources[0].identity_status == "uncertain"
+    trace = diagnostics.document_identity["src_people"]
+    assert not trace.document_links and not trace.candidate_regions
+    assert next(iter(trace.discovery.layouts))[-1] == "linked_destination_not_acquired"

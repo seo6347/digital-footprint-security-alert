@@ -210,6 +210,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
     profiling_diagnostics = {}
 
     def record_profiling(diagnostics):
+        document_numbers = {sid: number for number, sid in enumerate(diagnostics.document_identity, 1)}
         profiling_diagnostics.update(
             identity=dict(diagnostics.identity), omitted=dict(diagnostics.omitted),
             llm_calls=dict(diagnostics.calls), llm_ms=diagnostics.llm_ms,
@@ -223,7 +224,23 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
                 {"document_number": number, "name_present": trace.discovery.name_present,
                  "target_anchors": trace.discovery.target_anchors,
                  "candidate_regions": trace.candidate_regions, "review_units": trace.review_units,
-                 "reasons": dict(trace.reasons)}
+                 "reasons": dict(trace.reasons),
+                 "structure": {
+                     "name_units": trace.discovery.name_units,
+                     "name_layouts": [
+                         {"text_tags": text_tags, "block_path": path, "joined_inline": joined,
+                          "has_name_link": linked, "bilingual_display": bilingual,
+                          "decision": decision, "count": count}
+                         for (text_tags, path, joined, linked, bilingual, decision), count
+                         in trace.discovery.layouts.items()
+                     ],
+                     "region_events": dict(trace.discovery.region_events),
+                     "links_to_documents": [
+                         {"document_number": document_numbers[sid], "links": count,
+                          "named_links": trace.named_document_links[sid]}
+                         for sid, count in trace.document_links.items()
+                     ],
+                 }}
                 for number, trace in enumerate(diagnostics.document_identity.values(), 1)
             ],
         )

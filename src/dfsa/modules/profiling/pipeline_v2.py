@@ -4,7 +4,7 @@
 import asyncio
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -69,6 +69,8 @@ class DocumentIdentity:
     discovery: identity.Discovery = field(default_factory=identity.Discovery)
     candidate_regions: int = 0
     review_units: int = 0
+    document_links: Counter = field(default_factory=Counter)
+    named_document_links: Counter = field(default_factory=Counter)
     reasons: Counter = field(default_factory=Counter)
 
 
@@ -172,7 +174,13 @@ def _prepare(request, trees, diagnostics):
     subject = request.subject
     initial = [link for tree in trees.values() for link in identity.context_links(tree)]
     names = identity.aliases(subject, initial)
-    discovered = {sid: identity.discover(tree, subject, names) for sid, tree in trees.items()}
+    document_urls = defaultdict(list)
+    acquired_urls = {tree.document.final_url for tree in trees.values()}
+    for sid, tree in trees.items():
+        for url in {tree.document.original_url, tree.document.final_url}:
+            document_urls[url].append(sid)
+    discovered = {sid: identity.discover(tree, subject, names, acquired_urls=acquired_urls)
+                  for sid, tree in trees.items()}
     context = initial + [
         link for sid, regions in discovered.items() for region in regions if region.name in names
         for link in identity.region_links(trees[sid].document, region) if link.kind == "alias"
@@ -180,7 +188,8 @@ def _prepare(request, trees, diagnostics):
     names = identity.aliases(subject, context)
     diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
     discovered = {
-        sid: identity.discover(tree, subject, names, diagnostics.document_identity[sid].discovery)
+        sid: identity.discover(tree, subject, names, diagnostics.document_identity[sid].discovery,
+                               acquired_urls=acquired_urls)
         for sid, tree in trees.items()
     }
     other_names = {region.name for regions in discovered.values() for region in regions
@@ -189,6 +198,9 @@ def _prepare(request, trees, diagnostics):
     for sid, tree in trees.items():
         regions = discovered[sid]
         trace = diagnostics.document_identity[sid]
+        trace.document_links, trace.named_document_links = identity.document_link_counts(
+            tree.document, names, document_urls,
+        )
         outcome = outcomes[sid] = Outcome(tree.document, IdentityStatus.UNCERTAIN)
         candidates = [region for region in regions if region.name in names]
         trace.candidate_regions = len(candidates)
