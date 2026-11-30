@@ -171,6 +171,7 @@ class Discovery:
     name_units: int = 0
     layouts: Counter = dataclass_field(default_factory=Counter)
     region_events: Counter = dataclass_field(default_factory=Counter)
+    unit_decisions: dict[int, str] | None = None
 
 
 # Emit standard tag names only. Custom tags and attributes can contain identifiers.
@@ -192,6 +193,8 @@ def _record_name_unit(trace, tree, unit, *, code, linked, bilingual):
     tags = tuple(safe_tag(bid) for bid in tree.paths[unit.block_id][:8])
     text_tags = tuple(sorted({safe_tag(tree.document.texts[i].block_id) for i in unit.indices
                               if tree.document.texts[i].raw_text.strip()}))
+    if trace.unit_decisions is not None:
+        trace.unit_decisions[unit.indices[0]] = code
     trace.name_present = True
     trace.name_units += 1
     trace.layouts[(text_tags, tags, len(unit.indices) > 1, linked, bilingual, code)] += 1

@@ -592,3 +592,90 @@ def test_verified_organization_aliases_are_visible_only_to_profiling(configure, 
     assert queries == [f"{inputs[0].subject.name} {inputs[0].subject.organization}"]
     assert not pipeline_v2._ORGANIZATION_ALIASES.get()
     assert alias not in json.dumps(report)
+
+
+
+def test_focused_identity_inspection_compares_parser_units_without_dumping_other_text(monkeypatch):
+    from functools import partial
+
+    from dfsa.contracts import ProfilingRequest, Subject
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling import pipeline_v2
+    from live_identity_inspection import inspect_identity_documents
+
+    def document(source_id, html):
+        url = SITE + source_id
+        return parse_html(FetchedHTML("src_" + source_id, url, url, html.encode(), "text/html", "utf-8", 200))
+
+    directory = document("directory", '''
+        <main><div>Directory <a href="profile"><span class="name">예시인</span> (Example Person)</a>
+        <span>Other Person</span></div></main>
+    ''')
+    profile = document("profile", '''
+        <main><div><h1>Unverified Heading</h1><p>University: Example University</p>
+        <p>Role: private@example.invalid</p></div></main>
+    ''')
+    news = document("news", '''
+        <main><div><ul><li><span>예시인</span> joined with Other Person.
+        Email: private@example.invalid. SecretMarker</li></ul></div></main>
+    ''')
+    request = ProfilingRequest(
+        schema_version="v0.2", request_id="identity-inspection",
+        subject=Subject(name="예시인", organization="Example University"), documents=(directory, profile, news),
+    )
+    summaries, focused = [], []
+    inspect = partial(inspect_identity_documents, focused, {1, 2, 3}, request.subject.name, ("SecretMarker",))
+    monkeypatch.setattr(pipeline_v2.MindlogicSession, "from_env", lambda **_: pytest.fail("Gateway initialized"))
+    with pipeline_v2.local_identity_diagnostics(lambda _: None):
+        ordinary = pipeline_v2.run_profiling(request)
+    with pipeline_v2.local_identity_diagnostics(summaries.append, inspect_documents=inspect):
+        result = pipeline_v2.run_profiling(request)
+    assert result == ordinary and not result.exposures and not summaries[0].calls
+    people, personal, announcement = focused
+    shown = people["verified_name_links"][0]
+    assert shown["display_text"] == "예시인 (Example Person)"
+    assert [piece.strip() for piece in shown["explicit_alias_parts"]] == ["예시인", "Example Person"]
+    assert all(row["original_verified"] for row in shown["parsed_texts"])
+    assert people["target_units"][0]["decision"] == "mention_only"
+    assert people["target_units"][0]["verified_name_link_text_ids"]
+    assert personal["linked_alias_applied"] and not personal["linked_alias_matched"]
+    assert personal["heading_and_field_structure"][0]["regions"][0]["origin"] == "unresolved_heading"
+    assert personal["heading_and_field_structure"][1]["organization_spelling_matches"]
+    assert not personal["heading_and_field_structure"][1]["inside_target_region"]
+    assert announcement["target_units"][0]["block_path"][0]["tag"] == "li"
+    assert announcement["target_units"][0]["decision"] == "mention_only"
+    assert announcement["target_units"][0]["mixed_or_private_prose_signal"]
+    output = json.dumps(focused, ensure_ascii=False)
+    assert all(prohibited not in output for prohibited in (
+        "Unverified Heading", "Other Person", "private@example.invalid", "SecretMarker", "Example University", SITE,
+    ))
+
+
+@pytest.mark.parametrize("flags", [
+    ["--identity-diagnostics-only"],
+    ["--gateway-approved"],
+    ["--identity-diagnostics-only", "--details"],
+])
+def test_focused_identity_inspection_rejects_noninteractive_or_other_modes(flags, configure, monkeypatch, capsys):
+    imports, _, _ = configure
+    monkeypatch.setattr(live_v02, "_interactive_identity_terminal", lambda: False)
+    assert live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved", "--site-url", SITE,
+                         "--identity-inspect-documents", "1", *flags]) == 2
+    assert not imports
+    assert "inspection requires" in capsys.readouterr().out or "--details" in flags
+
+
+def test_interactive_focused_inspection_prints_after_default_summary(configure, capsys, monkeypatch):
+    from dfsa.modules.profiling.pipeline_v2 import run_profiling
+
+    _, _, handlers = configure
+    handlers["run_profiling"] = run_profiling
+    monkeypatch.setattr(live_v02, "_interactive_identity_terminal", lambda: True)
+    monkeypatch.setattr(live_v02, "GatewayTransport", lambda *args: pytest.fail("Gateway initialized"))
+    code = live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved", "--site-url", SITE,
+                          "--identity-diagnostics-only", "--identity-inspect-documents", "1", "99"])
+    assert code == 0
+    report, inspection = capsys.readouterr().out.split("Local Identity inspection")
+    assert "target_units" not in report and "target_units" in inspection
+    assert json.loads(inspection)[-1] == {"document_number": 99, "status": "not_acquired"}

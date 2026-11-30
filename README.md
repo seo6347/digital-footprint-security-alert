@@ -225,6 +225,22 @@ Explorer의 `link_diagnostics`는 문서 번호별 링크 판정과 탐색 결�
 
 기존 대상 Region이 없는 도착 문서에서 이름 링크가 하나로 특정되고, 대상 소유가 명시된 문장 또는 개인 레코드의 이름·소속 필드를 찾으면 `llm_review_without_region`을 기록합니다. `linked_context_multiple_anchors`는 유입 후보 복수, `linked_context_unmatched_regions`는 대상과 일치하지 않는 Region 존재, `linked_context_competing_boundary`는 귀속 경계가 불명확한 경우입니다. `linked_context_unavailable`는 안전한 검토 문맥을 구성하지 못한 경우입니다. 인용, 독립 식별 근거와 귀속 검증을 통과하면 `llm_confirmed_minimal_scope`를 기록하며, 개별적으로 검증된 텍스트만 추출에 사용합니다.
 
+#### 로컬 집중 Identity 진단
+
+기본 사전 진단의 문서 번호를 확인한 뒤 승인된 로컬 PowerShell에서 최대 세 문서를 선택합니다. 아래 번호는 이름 표시 링크의 출발·도착 문서와 News 게시글이 각각 1, 2, 6번일 때의 예입니다. 검색 결과 순서가 바뀌면 번호를 바꿉니다.
+
+```powershell
+python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --identity-diagnostics-only --identity-inspect-documents 1 2 6 --site-url "$env:DFSA_V02_EXPLORER_SCOPE"
+```
+
+이 옵션은 대화형 터미널에서만 작동하며 Gateway와 `--details`를 함께 사용할 수 없습니다. 기본 요약 뒤의 `Local Identity inspection`에서 다음을 비교합니다.
+
+- 출발 문서의 `verified_name_links`와 `target_units`에서 검증된 표시문, 명시적 별칭, 인라인 Parser 조각과 상위 Unit의 실제 판정 및 Region 관계를 확인합니다.
+- 도착 문서의 `heading_and_field_structure`에서 제목·이름·소속·역할의 블록 구조, 이어 붙인 텍스트 및 공백을 둔 인라인 텍스트의 이름 비교 결과, `unresolved_heading` Region과 `reasons`를 확인합니다. 알려진 이름으로 검증되지 않은 제목 원문은 표시하지 않습니다.
+- News의 `target_units`에서 목록 항목의 조각 및 좌표, `mention_only` 판정, 기존 명시적 귀속 패턴과 혼합 문맥 신호를 확인합니다. 패턴 불일치는 활동이 존재하지 않는다는 뜻이 아닙니다.
+
+제한된 원문은 검증된 이름 링크와 대상 이름 조각에 한해 터미널에 표시됩니다. 그 밖의 본문, 제목 값, 연락처, URL, API 키는 이 진단에 포함되지 않습니다. 구조만으로 의미나 소유자를 구분할 수 없으면 사용자가 로컬 브라우저에서 해당 블록을 확인합니다. 집중 진단 출력은 파일로 저장하거나 공유하지 않습니다.
+
 정상 승인 실행에서는 위 Gateway 승인 명령을 사용합니다. `llm_calls.identity`는 Identity 요청 수이고, `contributions`는 모델로 확정한 영역 수, Rule Exposure 수, LLM 후보·검증 통과 수 및 Rule 결과에 없던 고유 Exposure 수를 구분합니다. 동일인 판단은 원문에서 함께 표시된 한영 이름과 조직의 전체 명칭·약칭을 지원합니다. 이름만 일치하거나 약칭만 일치하거나 같은 사이트에 있다는 사유만으로 확정하지 않습니다.
 
 ## ST3 학교 LLM 합성 파일럿 v4

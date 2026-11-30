@@ -9,6 +9,7 @@ import re
 import sys
 from collections import Counter
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from time import perf_counter
@@ -193,7 +194,7 @@ def _redact_details(data, secrets, original_html):
 
 
 def _run(subject, until, transport, *, robots_approved=False, details=False,
-         identity_diagnostics_only=False, organization_aliases=(), diagnostic_url=None):
+         identity_diagnostics_only=False, organization_aliases=(), diagnostic_url=None, inspect_documents=None):
     selected = STAGES[:STAGES.index(until) + 1]
     reports = {
         stage: {"status": "not_started" if stage in selected else "out_of_scope", "elapsed_ms": None}
@@ -287,7 +288,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                     )
 
                     if identity_diagnostics_only:
-                        approval = local_identity_diagnostics(record_profiling)
+                        approval = local_identity_diagnostics(record_profiling, inspect_documents=inspect_documents)
                     else:
                         approval = approved_profiling(
                             transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
@@ -414,6 +415,10 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     return report, exit_code
 
 
+def _interactive_identity_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def main(argv=None):
     parser = _LiveParser(description=__doc__)
     parser.add_argument("--until", choices=STAGES, required=True)
@@ -425,6 +430,8 @@ def main(argv=None):
     parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
     parser.add_argument("--identity-diagnostics-only", action="store_true",
                         help="Run local Identity preflight with safe counts and no Gateway calls")
+    parser.add_argument("--identity-inspect-documents", type=int, nargs="+", metavar="NUMBER",
+                        help="Inspect up to three preflight document numbers in a local terminal")
     parser.add_argument("--details", action="store_true", help="Show sensitive stage output in a local terminal")
     args = parser.parse_args(argv)
     if not (args.live and args.consent_confirmed and args.scope_approved):
@@ -435,6 +442,13 @@ def main(argv=None):
         return 2
     if args.identity_diagnostics_only and (args.until != "profiling" or args.details or args.gateway_approved):
         print("Identity diagnostics require --until profiling with summary output and Gateway disabled.")
+        return 2
+    numbers = args.identity_inspect_documents
+    if numbers and (
+        not args.identity_diagnostics_only or not _interactive_identity_terminal()
+        or len(numbers) > 3 or len(numbers) != len(set(numbers)) or any(number < 1 for number in numbers)
+    ):
+        print("Focused Identity inspection requires Gateway-free preflight, an interactive terminal and 1 to 3 distinct positive document numbers.")
         return 2
     if args.until in {"profiling", "analysis"} and not args.identity_diagnostics_only:
         if not args.gateway_approved or not os.getenv("DFSA_LLM_API_KEY", "").strip():
@@ -457,13 +471,27 @@ def main(argv=None):
         print("Invalid live configuration. Set the subject environment variable and approved HTTPS scope.")
         return 2
 
+    inspected = []
+    inspect_documents = None
+    if numbers:
+        from live_identity_inspection import inspect_identity_documents
+
+        inspect_documents = partial(
+            inspect_identity_documents, inspected, frozenset(numbers), subject.name,
+            tuple(os.getenv(key, "") for key in ("SERPAPI_API_KEY", "DFSA_LLM_API_KEY")),
+        )
+
     report, exit_code = _run(
         subject, args.until, LiveTransport(scope, gateway_approved=args.gateway_approved),
         robots_approved=args.robots_approved, details=args.details,
         identity_diagnostics_only=args.identity_diagnostics_only, organization_aliases=organization_aliases,
         diagnostic_url=os.environ.get("DFSA_V02_EXPLORER_DIAGNOSTIC_URL"),
+        inspect_documents=inspect_documents,
     )
     print(json.dumps(report, ensure_ascii=not args.details, indent=2 if args.details else None))
+    if numbers and exit_code == 0:
+        print("Local Identity inspection")
+        print(json.dumps(inspected, ensure_ascii=False, indent=2))
     return exit_code
 
 

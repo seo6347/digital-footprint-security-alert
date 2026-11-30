@@ -57,9 +57,9 @@ def approved_profiling(*, transport=None, runner=None, observer=None):
 
 
 @contextmanager
-def local_identity_diagnostics(observer):
+def local_identity_diagnostics(observer, *, inspect_documents=None):
     """Run profiling's local Identity preparation without opening a Gateway session."""
-    token = _IDENTITY_PREVIEW.set(observer)
+    token = _IDENTITY_PREVIEW.set((observer, inspect_documents))
     try:
         yield
     finally:
@@ -232,6 +232,11 @@ def _prepare(request, trees, diagnostics, organizations):
     ]
     names = identity.aliases(subject, context)
     diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
+    preview = _IDENTITY_PREVIEW.get()
+    inspect_documents = preview[1] if preview else None
+    if inspect_documents is not None:
+        for trace in diagnostics.document_identity.values():
+            trace.discovery.unit_decisions = {}
     incoming = defaultdict(list)
     primary_name = identity.aliases(subject, ())
     for sid, tree in trees.items():
@@ -404,6 +409,8 @@ def _prepare(request, trees, diagnostics, organizations):
             outcome.status = IdentityStatus.CONFIRMED
             outcome.confirmed.append(region)
             diagnostics.document_identity[sid].reasons["rule_confirmed_by_profile_link"] += 1
+    if inspect_documents is not None:
+        inspect_documents(trees, local_names, incoming, discovered, diagnostics, organizations)
     return outcomes, other_names, sorted(
         (entry for entry in pending if not outcomes[entry.job.source_ids[0]].confirmed),
         key=lambda entry: (entry.region is None, len(entry.job.refs), entry.job.source_ids),
@@ -665,7 +672,8 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
                 reasons["request_too_large"] += 1
             else:
                 planned += 1
-        preview(diagnostics)
+        observer, _ = preview
+        observer(diagnostics)
         return _profiling_response(request, outcomes, [], errors)
     try:
         tokens = int(os.getenv("DFSA_LLM_MAX_COMPLETION_TOKENS", str(DEFAULT_TOKENS))) if approval else DEFAULT_TOKENS
