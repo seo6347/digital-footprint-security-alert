@@ -5,6 +5,7 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic
 from typing import Generic, Protocol, TypeVar
@@ -20,6 +21,7 @@ MAX_RESPONSE_BYTES = 128 * 1024
 CALL_SECONDS = 20
 SESSION_SECONDS = 90
 SESSION_CALLS = 10
+current_call_deadline: ContextVar[float | None] = ContextVar('llm_call_deadline', default=None)
 
 Model = TypeVar("Model", bound=BaseModel)
 Result = TypeVar("Result")
@@ -88,6 +90,22 @@ def _usage(payload: dict) -> Usage:
     )
 
 
+def encode_request(instruction, data, schema, requested, tokens):
+    json_schema = schema.model_json_schema()
+    return json.dumps({
+        "model": requested,
+        "messages": [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": json.dumps(dict(data), ensure_ascii=False, allow_nan=False)},
+        ],
+        "max_completion_tokens": tokens,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": schema.__name__, "strict": True, "schema": json_schema},
+        },
+    }, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
 class MindlogicSession:
     """One sequential request-scoped session. Open it in the calling event loop."""
 
@@ -106,7 +124,8 @@ class MindlogicSession:
         self._client = None
 
     @classmethod
-    def from_env(cls, *, model: str | None = None, max_completion_tokens: int | None = None):
+    def from_env(cls, *, model: str | None = None, max_completion_tokens: int | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None):
         if max_completion_tokens is None:
             try:
                 max_completion_tokens = int(os.getenv("DFSA_LLM_MAX_COMPLETION_TOKENS", str(DEFAULT_TOKENS)))
@@ -114,7 +133,7 @@ class MindlogicSession:
                 raise ValueError("Invalid LLM completion token limit") from None
         return cls(
             api_key=os.getenv("DFSA_LLM_API_KEY", ""), model=model or os.getenv("DFSA_LLM_MODEL", ""),
-            max_completion_tokens=max_completion_tokens,
+            max_completion_tokens=max_completion_tokens, transport=transport,
         )
 
     async def __aenter__(self):
@@ -164,28 +183,21 @@ class MindlogicSession:
         json_schema = schema.model_json_schema()
         if json_schema.get("type") != "object" or not _closed_objects(json_schema):
             return result("invalid_schema")
-        body = json.dumps({
-            "model": requested,
-            "messages": [
-                {"role": "system", "content": instruction},
-                {"role": "user", "content": json.dumps(dict(data), ensure_ascii=False, allow_nan=False)},
-            ],
-            "max_completion_tokens": self._tokens,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": schema.__name__, "strict": True, "schema": json_schema},
-            },
-        }, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        body = encode_request(instruction, data, schema, requested, self._tokens)
         if len(body) > MAX_REQUEST_BYTES:
             return result("request_too_large")
-        remaining = min(start + CALL_SECONDS, self._deadline) - monotonic()
+        deadline = min(start + CALL_SECONDS, self._deadline)
+        active_timeout = current_call_deadline.get()
+        if active_timeout is not None:
+            deadline = min(deadline, active_timeout)
+        remaining = deadline - monotonic()
         if remaining <= 0:
             return result("timeout")
         self._calls += 1
         try:
             async with asyncio.timeout(remaining):
                 async with self._client.stream(
-                    "POST", GATEWAY, content=body,
+                    "POST", GATEWAY, content=body, timeout=remaining,
                     headers={
                         "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
                         "Accept": "application/json", "Accept-Encoding": "identity",
@@ -209,12 +221,17 @@ class MindlogicSession:
                             raw.extend(chunk)
                     if len(raw) > MAX_RESPONSE_BYTES:
                         return result("response_too_large")
-        except (TimeoutError, httpx.TimeoutException):
+        except TimeoutError:
+            if deadline == self._deadline:
+                # Event-loop timers can fire just before the monotonic deadline.
+                self._deadline = min(self._deadline, monotonic())
+            return result("timeout")
+        except httpx.TimeoutException:
             return result("timeout")
         except httpx.RequestError:
             return result("network_error")
 
-        if monotonic() >= min(start + CALL_SECONDS, self._deadline):
+        if monotonic() >= deadline:
             return result("timeout")
         try:
             payload = json.loads(raw)
@@ -244,6 +261,6 @@ class MindlogicSession:
         except ValidationError as exc:
             error = "invalid_json" if exc.errors(include_input=False)[0]["type"] == "json_invalid" else "schema_error"
             return result(error, **metadata)
-        if monotonic() >= min(start + CALL_SECONDS, self._deadline):
+        if monotonic() >= deadline:
             return result("timeout", **metadata)
         return result(value=value, **metadata)

@@ -71,6 +71,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/modules/search/`           | Module A 구현 위치 — 정유채 담당                         | 🟡       |
 | `src/dfsa/_documents.py` | Explorer와 B가 공유하는 내부 문서 자료형 | 🟡 |
 | `src/dfsa/modules/profiling/` | Module B 구현 — 서동균 | 🟡 |
+| `src/dfsa/modules/profiling/pipeline_v2.py` | v0.2 B 진입점, Gateway 승인 경계, 처리 상태 조합 | 🟡 |
 | `src/dfsa/modules/profiling/llm_adapter.py` | 학교 Gateway 호출 및 내부 구조화 응답 검증 | 🟡 |
 | `src/dfsa/modules/profiling/llm_tasks.py` | ST4·ST5용 내부 Prompt, 후보 Schema, 값 정규화 및 원문 참조 검증 | 🟡 |
 | `src/dfsa/modules/explorer/` | Fetch, Parsing, 승인 범위·HTTPS Transport, 다중 페이지 탐색 — 서동균 | 🟡 |
@@ -111,14 +112,14 @@ Contract가 변경되면 관련 `tests/contract/`와 `tests/fixtures/`도 함께
 
 | 영역 | 현재 상태 / v0.2 계획 |
 | --- | --- |
-| A/B/C | 기존 v0.1 구현으로 회귀를 검증한다. v0.2 callable 구현은 담당자별 후속 PR 범위다. |
+| A/B/C | v0.2 callable 구현. B는 Explorer 문서 기반 Hybrid Profiling을 수행하며 기존 v0.1 회귀도 유지한다. |
 | Orchestrator | v0.2 A → Explorer → B → C 호출 제어 구현. Mock 검증 가능. |
 | Offline E2E | v0.1 실제 모듈 회귀 검증 유지. |
 | Explorer | 승인 범위 내 다중 페이지 탐색 구현. Production과 단계별 Live Runner가 접근 정책과 HTTPS Transport를 공유한다. |
 | Frontend / UI | 담당자가 신규 구현 및 기술 상세 수정 |
 | Evaluation | 별도 정량적 평가 제외; 기능·회귀·Live E2E 검증 유지 |
 
-v0.2 담당자별 구현 예정 파일, import 경로, callable 연결 예시는 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결)를 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
+v0.2 담당자별 구현 파일, import 경로, callable 연결 예시는 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결)를 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
 
 ---
 

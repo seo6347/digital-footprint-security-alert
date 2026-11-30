@@ -1,5 +1,6 @@
 """Scoped HTTP adapters for the v0.2 development runner."""
 
+import asyncio
 import http.client
 import io
 import math
@@ -11,6 +12,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
+import httpx
+
+from dfsa.modules.profiling.llm_adapter import CALL_SECONDS, GATEWAY, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 from dfsa.modules.explorer._types import FetchError, FetchProblem
 from dfsa.modules.explorer.transport import PinnedHTTPS
 from dfsa.modules.explorer.url_policy import check_url_text
@@ -23,6 +27,7 @@ class PolicyReason(StrEnum):
     PAGE_SCOPE = "page_outside_approved_scope"
     DNS = "public_dns_or_url_rejected"
     SEARCH_ENDPOINT = "unapproved_search_endpoint"
+    GATEWAY_ENDPOINT = "unapproved_gateway_endpoint"
     BUDGET = "request_budget_exhausted"
     BODY_LIMIT = "response_body_limit"
 
@@ -36,8 +41,9 @@ class LivePolicyError(RuntimeError):
 
 
 class LiveTransport:
-    def __init__(self, scope):
+    def __init__(self, scope, *, gateway_approved=False):
         self.scope = scope
+        self.gateway_approved = gateway_approved
         self.stage = None
         self.search_requests = 0
         self.html_requests = 0
@@ -113,3 +119,54 @@ class LiveTransport:
                         or len(length) > 20 or len(body) != int(length)):
                     raise URLError("Invalid search response length")
         return io.BytesIO(body)
+
+
+class GatewayTransport(httpx.AsyncBaseTransport):
+    """Route the approved Adapter request through the same pinned TLS primitive."""
+
+    def __init__(self, live):
+        self.live = live
+
+    async def handle_async_request(self, request):
+        if (
+            self.live.stage != "profiling" or not self.live.gateway_approved
+            or request.method != "POST" or str(request.url) != GATEWAY
+        ):
+            raise LivePolicyError("Only the approved Gateway POST is allowed", PolicyReason.GATEWAY_ENDPOINT)
+        body = await request.aread()
+        if len(body) > MAX_REQUEST_BYTES:
+            raise LivePolicyError("Gateway request exceeded the byte limit", PolicyReason.BODY_LIMIT)
+        timeout = request.extensions.get("timeout", {}).get("read")
+        deadline = monotonic() + min(CALL_SECONDS, timeout if timeout is not None else CALL_SECONDS)
+        return await asyncio.to_thread(self._post, request, body, deadline)
+
+    def _post(self, request, body, deadline):
+        headers = {name: request.headers[name] for name in (
+            "authorization", "content-type", "accept", "accept-encoding",
+        )}
+        try:
+            with self.live.network().post(
+                GATEWAY, deadline=deadline, headers=headers, body=body,
+            ) as response:
+                encoding = response.headers.get("Content-Encoding", "identity")
+                result = b""
+                if response.code == 200 and encoding.lower() == "identity":
+                    result = response.read(MAX_RESPONSE_BYTES + 1)
+                    if len(result) > MAX_RESPONSE_BYTES:
+                        # A stream keeps the bytes raw so the Adapter enforces its own limit.
+                        return httpx.Response(response.code, stream=_RawGatewayResponse(result))
+                return httpx.Response(
+                    response.code, headers={"Content-Encoding": encoding}, stream=_RawGatewayResponse(result),
+                )
+        except TimeoutError as exc:
+            raise httpx.ReadTimeout("Gateway timeout", request=request) from exc
+        except (FetchProblem, OSError, http.client.HTTPException) as exc:
+            raise httpx.NetworkError("Gateway transport failed", request=request) from exc
+
+
+class _RawGatewayResponse(httpx.AsyncByteStream):
+    def __init__(self, content):
+        self.content = content
+
+    async def __aiter__(self):
+        yield self.content

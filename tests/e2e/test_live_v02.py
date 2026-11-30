@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import socket
+from contextlib import nullcontext
 from dataclasses import replace
 from email.message import Message
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
 
+import httpx
 import pytest
 
 import live_v02
@@ -26,8 +28,10 @@ SITE = "https://lab.example.org/people/"
 
 
 @pytest.fixture
-def configure(monkeypatch, v02_fixtures):
+def configure(monkeypatch, v02_fixtures, offline_async_runner):
+    monkeypatch.setattr(live_v02, "_new_async_runner", lambda: nullcontext(offline_async_runner))
     monkeypatch.setenv("DFSA_V02_LIVE_SUBJECT_JSON", v02_fixtures["SUBJECT"].model_dump_json())
+    monkeypatch.setenv("DFSA_LLM_API_KEY", "synthetic-key")
     imports = []
     inputs = []
     handlers = v02_fixtures["mock_handlers"]()
@@ -53,6 +57,8 @@ def invoke(until, capsys, *, site=SITE, details=False):
     flags = ["--details"] if details else []
     if until != "search":
         flags.append("--robots-approved")
+    if until in {"profiling", "analysis"}:
+        flags.append("--gateway-approved")
     code = live_v02.main([*APPROVALS, "--site-url", site, "--until", until, *flags])
     output = capsys.readouterr()
     assert not output.err
@@ -417,3 +423,47 @@ def test_direct_network_error_has_safe_diagnostic(configure, capsys):
         "phase": "module_execution", "code": "direct_network_disabled",
     }
     assert "private.example.org" not in json.dumps(report)
+
+
+def test_missing_gateway_approval_blocks_all_stages(configure, capsys):
+    imports, _, _ = configure
+    assert live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved",
+                         "--site-url", SITE]) == 2
+    assert "gateway-approved" in capsys.readouterr().out
+    assert not imports
+
+
+def test_gateway_transport_rejects_unapproved_stage_method_and_url(offline_async_runner):
+    live = live_v02_transport.LiveTransport(SiteScope(SITE), gateway_approved=True)
+    transport = live_v02_transport.GatewayTransport(live)
+    for stage, method, url in (
+        ("exploration", "POST", live_v02_transport.GATEWAY),
+        ("profiling", "GET", live_v02_transport.GATEWAY),
+        ("profiling", "POST", live_v02_transport.GATEWAY + "?extra=1"),
+        ("profiling", "POST", "https://other.example.org/"),
+    ):
+        live.stage = stage
+        with pytest.raises(live_v02_transport.LivePolicyError) as blocked:
+            offline_async_runner.run(transport.handle_async_request(httpx.Request(method, url)))
+        assert blocked.value.reason == live_v02_transport.PolicyReason.GATEWAY_ENDPOINT
+
+
+def test_gateway_transport_posts_once_and_never_follows_redirect(monkeypatch, offline_async_runner):
+    live = live_v02_transport.LiveTransport(SiteScope(SITE), gateway_approved=True)
+    live.stage = "profiling"
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        return nullcontext(SimpleNamespace(code=302, headers={"Location": "https://other.example.org/"}))
+
+    monkeypatch.setattr(live, "network", lambda: SimpleNamespace(post=post))
+    request = httpx.Request("POST", live_v02_transport.GATEWAY, content=b"{}",
+                            headers={"Authorization": "Bearer synthetic", "Content-Type": "application/json",
+                                     "Accept": "application/json", "Accept-Encoding": "identity"})
+    response = offline_async_runner.run(live_v02_transport.GatewayTransport(live).handle_async_request(request))
+    assert response.status_code == 302
+    assert len(calls) == 1
+    url, sent = calls[0]
+    assert url == live_v02_transport.GATEWAY
+    assert sent["body"] == b"{}"

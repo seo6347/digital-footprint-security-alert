@@ -1,6 +1,7 @@
 """Run approved v0.2 integration checks through one selected stage."""
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -26,7 +27,7 @@ from dfsa.modules.explorer.runner import approved_exploration
 from dfsa.modules.explorer.transport import SiteScope
 from dfsa.service import orchestrator
 
-from live_v02_transport import LivePolicyError, LiveTransport, PolicyReason
+from live_v02_transport import GatewayTransport, LivePolicyError, LiveTransport, PolicyReason
 
 MODULES = {
     "search": "dfsa.modules.search.runner_v2",
@@ -35,10 +36,18 @@ MODULES = {
     "analysis": "dfsa.modules.risk.analysis",
 }
 STAGES = tuple(MODULES)
+_new_async_runner = asyncio.Runner
 ERROR_CODES = frozenset(
     {"SEARCH_API_KEY_MISSING", "SEARCH_AUTH_ERROR", "SEARCH_LIMIT_ERROR", "SEARCH_HTTP_ERROR",
      "SEARCH_TIMEOUT", "SEARCH_NETWORK_ERROR", "SEARCH_INVALID_RESPONSE", "SEARCH_API_ERROR"}
     | {kind.value for kind in FetchError}
+    | {f"PROFILING_{task}_{code}" for task in ("IDENTITY", "EXTRACTION") for code in (
+        "TIMEOUT", "NETWORK_ERROR", "SCHEMA_ERROR", "INVALID_JSON", "INVALID_RESPONSE",
+        "GATEWAY_NOT_APPROVED", "BUDGET_EXHAUSTED", "REQUEST_TOO_LARGE", "RESPONSE_TOO_LARGE",
+        "INVALID_CONFIGURATION", "AUTHENTICATION", "INSUFFICIENT_CREDITS", "PERMISSION",
+        "CALL_LIMIT", "RATE_LIMIT", "SERVER_ERROR", "INVALID_REQUEST", "MODEL_UNAVAILABLE",
+        "TRUNCATED", "REFUSED", "EMPTY_RESPONSE", "REDIRECT_REJECTED", "INVALID_SCHEMA", "HTTP_ERROR",
+    )}
 )
 _DETAIL_FIELDS = {
     "search": {"searched_at", "queries", "results"},
@@ -110,6 +119,11 @@ def _output(stage, response):
         return {
             "sources": _counts(response.sources, "processing_status"),
             "identity_decisions": _counts(response.sources, "identity_status"),
+            "document_statuses": [
+                {"document_number": number, "processing_status": source.processing_status.value,
+                 "identity_status": source.identity_status.value if source.identity_status else None}
+                for number, source in enumerate(response.sources, 1)
+            ],
             "exposures": _counts(response.exposures, "type"),
         }
     return {
@@ -193,6 +207,16 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
     exit_code = 0
     phase = "runner_setup"
 
+    profiling_diagnostics = {}
+
+    def record_profiling(diagnostics):
+        profiling_diagnostics.update(
+            identity=dict(diagnostics.identity), omitted=dict(diagnostics.omitted),
+            llm_calls=dict(diagnostics.calls), llm_ms=diagnostics.llm_ms,
+            llm_tokens=diagnostics.tokens, candidates=diagnostics.candidate_count,
+            validated_candidates=diagnostics.validated_count,
+        )
+
     def boundary(stage):
         def call(request):
             nonlocal problem_stage, phase
@@ -217,6 +241,12 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
                     )
                     if stage == "exploration" else nullcontext()
                 )
+                if stage == "profiling":
+                    from dfsa.modules.profiling.pipeline_v2 import approved_profiling
+
+                    approval = approved_profiling(
+                        transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
+                    )
                 with approval:
                     response = function(request)
                 returned.add(stage)
@@ -245,11 +275,15 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
     previous_log_level = logging.root.manager.disable
     try:
         logging.disable(sys.maxsize)
-        with open(os.devnull, "w", encoding="utf-8") as discarded, \
-                redirect_stdout(discarded), redirect_stderr(discarded), transport.install(), \
-                patch.multiple(orchestrator, _call=observe,
-                               **{f"run_{stage}": boundary(stage) for stage in STAGES}):
-            final = orchestrator.run_pipeline(subject)
+        with (_new_async_runner() if "profiling" in selected else nullcontext()) as loop:
+            if loop is not None:
+                # Windows creates its wakeup socket when initializing the loop.
+                loop.get_loop()
+            with open(os.devnull, "w", encoding="utf-8") as discarded, \
+                    redirect_stdout(discarded), redirect_stderr(discarded), transport.install(), \
+                    patch.multiple(orchestrator, _call=observe,
+                                   **{f"run_{stage}": boundary(stage) for stage in STAGES}):
+                final = orchestrator.run_pipeline(subject)
         validated.update(responses)
         if final.status.value != "success":
             outcome = final.status.value
@@ -277,8 +311,9 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
     finally:
         logging.disable(previous_log_level)
 
-    key = os.environ.get("SERPAPI_API_KEY", "").strip() if details else ""
-    secrets = sorted({key, quote(key, safe=""), quote_plus(key)} - {""}, key=len, reverse=True)
+    keys = [os.getenv(name, "").strip() for name in ("SERPAPI_API_KEY", "DFSA_LLM_API_KEY")] if details else []
+    secrets = sorted({value for key in keys for value in (key, quote(key, safe=""), quote_plus(key))}
+                     - {""}, key=len, reverse=True)
     original_html = (
         tuple(document.html_text for document in responses["exploration"][0].documents if document.html_text)
         if details and "exploration" in validated else ()
@@ -289,6 +324,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
             if final is not None:
                 elapsed = getattr(final.execution_time, f"{stage}_ms")
             reports[stage] = _report_completed(stage, response, elapsed)
+            if stage == "profiling" and profiling_diagnostics:
+                reports[stage]["output"]["diagnostics"] = profiling_diagnostics
             if details:
                 payload = response.model_dump(mode="json", include=_DETAIL_FIELDS[stage])
                 if stage == "exploration":
@@ -331,6 +368,7 @@ def main(argv=None):
     parser.add_argument("--scope-approved", action="store_true", help="Confirm approval of site and providers")
     parser.add_argument("--site-url", help="Approved HTTPS page or subtree, required for Explorer and later")
     parser.add_argument("--robots-approved", action="store_true", help="Confirm same-host robots.txt approval")
+    parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
     parser.add_argument("--details", action="store_true", help="Show sensitive stage output in a local terminal")
     args = parser.parse_args(argv)
     if not (args.live and args.consent_confirmed and args.scope_approved):
@@ -339,6 +377,10 @@ def main(argv=None):
     if args.until != "search" and not args.robots_approved:
         print("Explorer requires approval for same-host /robots.txt and --robots-approved.")
         return 2
+    if args.until in {"profiling", "analysis"}:
+        if not args.gateway_approved or not os.getenv("DFSA_LLM_API_KEY", "").strip():
+            print("Profiling requires --gateway-approved and a configured DFSA_LLM_API_KEY.")
+            return 2
     if args.details and not sys.stdout.isatty():
         print("Detailed output requires a local terminal. Summary output is available without --details.")
         return 2
@@ -352,7 +394,7 @@ def main(argv=None):
         return 2
 
     report, exit_code = _run(
-        subject, args.until, LiveTransport(scope), robots_approved=args.robots_approved, details=args.details,
+        subject, args.until, LiveTransport(scope, gateway_approved=args.gateway_approved), robots_approved=args.robots_approved, details=args.details,
     )
     print(json.dumps(report, ensure_ascii=not args.details, indent=2 if args.details else None))
     return exit_code

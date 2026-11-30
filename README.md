@@ -14,7 +14,7 @@ v0.2 개발은 [중앙 개발 명세](docs/team-development-spec-v0.2.md)를 기
 | --- | --- |
 | Search | 이름·학교 기반 v0.2 SerpApi 검색 및 예비 관련성 판단 구현 |
 | Page Explorer | 승인 범위 내 다중 페이지 탐색, robots 확인, 원문·탐색 이력 보존 구현 |
-| Profiling | 문서 입력과 Exposure/Evidence Contract, 학교 LLM Adapter와 합성 파일럿 구현. Rule + LLM 연결은 후속 |
+| Profiling | Explorer 문서의 대상 영역 탐지, Rule + 학교 LLM 동일인 판정, 검증된 Exposure 생성 구현 |
 | Analysis | Profile·Graph·교육 사례·대응 방안 Contract 구현. 생성 로직은 후속 |
 | Orchestrator | 검색·탐색·Profiling·Analysis 호출 제어, 실행 시간, DFSAResult 구현 |
 | Web UI | 합성 DFSAResult 제공. UI 및 API 연결은 후속 |
@@ -102,9 +102,9 @@ pytest 밖에서 직접 Python 코드를 실행하려면 Repository root에서 `
 $env:PYTHONPATH = (Resolve-Path .\src).Path
 ```
 
-`dfsa.service.run_pipeline(Subject) -> DFSAResult`가 공개 실행 진입점입니다. 요청·응답 모델은 `dfsa.contracts`에서 가져옵니다. 담당자가 후속 PR에서 아래 함수를 구현하면 애플리케이션 시작 시 `dfsa.service.orchestrator`의 같은 이름에 연결합니다.
+`dfsa.service.run_pipeline(Subject) -> DFSAResult`가 공개 실행 진입점입니다. 요청·응답 모델은 `dfsa.contracts`에서 가져옵니다. 아래 함수를 연결할 때 애플리케이션 시작 시 `dfsa.service.orchestrator`의 같은 이름에 연결합니다.
 
-| 담당 | Public Interface | 구현 예정 파일 / Python 모듈 |
+| 담당 | Public Interface | 구현 파일 / Python 모듈 |
 | --- | --- | --- |
 | A · 정유채 | `run_search(SearchRequest) -> SearchResponse` | `src/dfsa/modules/search/runner_v2.py` · `dfsa.modules.search.runner_v2` |
 | Explorer · 서동균 | `run_exploration(ExplorationRequest) -> ExplorationResult` | `src/dfsa/modules/explorer/runner.py` · `dfsa.modules.explorer.runner` |
@@ -157,7 +157,7 @@ Production은 `DFSA_V02_EXPLORER_SCOPE`와 동의·승인 확인 후 설정한 `
 
 페이지 단위 10초와 전체 90초 한도를 사용합니다. Explorer는 DNS 결과 대기에 남은 시간을 적용하고 HTTPS 응답 읽기가 지연되면 연결을 종료합니다. 이미 실행 중인 OS DNS 조회나 파서 호출은 즉시 중단할 수 없지만, 기한이 지난 응답은 결과에 포함하지 않으며 후속 요청을 시작하지 않습니다.
 
-A는 기존 `SerpApiProvider`를 사용합니다. Explorer는 승인된 검색 결과를 seed로 사용하며 `uncertain`도 탐색 후보가 됩니다. 링크의 접근 범위와 관련성은 별도로 확인하고 대상의 이름과 조직 문맥을 우선합니다. 개별 프로필은 대상과 연결되는 근거가 있는 링크를 따릅니다. 학교 LLM API 연결은 Module B 개발에서 다룹니다.
+A는 기존 `SerpApiProvider`를 사용합니다. Explorer는 승인된 검색 결과를 seed로 사용하며 `uncertain`도 탐색 후보가 됩니다. 링크의 접근 범위와 관련성은 별도로 확인하고 대상의 이름과 조직 문맥을 우선합니다. 개별 프로필은 대상과 연결되는 근거가 있는 링크를 따릅니다. B는 승인된 요청에서 확인이 필요한 문맥만 학교 Gateway로 보냅니다.
 
 기본 JSON은 단계별 상태·시간·건수·분류 및 안전한 오류 코드만 보여줍니다. 실제 내용을 보려면 로컬 터미널에서 `--details`를 지정합니다. 검색어·URL, 탐색 이력, Exposure·Evidence와 C의 분석 결과에 동의 대상의 정보가 포함될 수 있습니다. 상세 출력은 터미널에서만 제공하며 API 키와 URL 자격 증명을 가리고 원문 HTML은 제외합니다. 예외는 발생 단계, 진단 코드, 검증 오류 유형이나 HTTP 상태만 표시합니다.
 
@@ -167,9 +167,23 @@ Explorer 상세 출력의 `document_summaries`에는 확보한 문서별 `source
 
 실제 네트워크를 사용하지 않는 실행기 회귀 검증은 `python -m pytest tests/e2e/test_live_v02.py`로 실행합니다.
 
+## ST4·ST5 Hybrid Profiling 검증
+
+B는 Explorer가 전달한 문서에서 대상 이름이 있는 위치와 개인 프로필 범위를 각각 확인합니다. 같은 개인 프로필로 확인된 하위 블록의 필드를 사용하며, 여러 문서의 별칭과 소속 연결은 각 원문을 검증합니다. 공개 Exposure는 대상 사실을 직접 뒷받침하는 확정 문서의 인용을 포함합니다. 명확한 필드는 로컬 규칙으로 처리하고, 모델이 생성한 문맥 기반 후보에도 같은 범위·인용·의미 검사를 적용합니다. 혼합 소유 문맥과 근거가 모호한 자유 서술은 제외될 수 있습니다.
+
+기본 모델은 두 작업 모두 `claude-sonnet-5-5`입니다. `DFSA_LLM_IDENTITY_MODEL`과 `DFSA_LLM_EXTRACTION_MODEL`을 작업별로 지정할 수 있으며, 미지정 시 `DFSA_LLM_MODEL`과 기본 모델을 순서대로 사용합니다. 한 세션에서 Identity 최대 6회, Extraction 최대 4회이며 호출당 20초, 전체 90초입니다. Identity 호출은 처음 65초에 제한합니다. Gateway 오류는 단계별 오류 코드로 기록하며 이미 검증된 결과를 보존합니다.
+
+기존 ADSL 범위 안에서 대상자의 Gateway 전송 동의, 제3자 정보 제외 범위와 학교의 데이터 처리·보존 조건을 검토한 뒤 직접 실행합니다. `DFSA_V02_EXPLORER_SCOPE`에는 기존 승인 HTTPS 범위를 설정합니다. `DFSA_V02_LIVE_SUBJECT_JSON`, `SERPAPI_API_KEY`, `DFSA_LLM_API_KEY`는 로컬 환경변수로 설정합니다.
+
+```powershell
+python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --gateway-approved --site-url "$env:DFSA_V02_EXPLORER_SCOPE"
+```
+
+Gateway 승인이 빠지면 검색 전에 중단합니다. 입력 이메일은 로컬 동일인 판단에 사용합니다. 기본 Profiling 보고서에는 문서별 상태, Rule·LLM 판정 수, 호출 수·시간·토큰, 추출 후보·검증 수, Exposure 유형별 건수, 안전한 제외 코드가 포함됩니다. 실제 값·인용은 승인된 로컬 터미널에서만 `--details`로 확인합니다.
+
 ## ST3 학교 LLM 합성 파일럿 v4
 
-v4는 Task별로 모델을 비교합니다. `identity`는 입력 대상의 동일인 상태와 근거를 확인합니다. `extraction`은 확인된 인물 영역을 고정 입력으로 받아 Exposure를 추출합니다. 두 Task는 각각 필수 사례 5개를 사용하며, 실제 Explorer Parser로 처리한 합성 문서만 전송합니다. 실제 ST4·ST5 연결은 후속 작업입니다. 공통 `MindlogicSession`의 호출별 모델 지정과 구조화 응답 검증을 그대로 사용합니다.
+v4는 Task별로 모델을 비교합니다. `identity`는 입력 대상의 동일인 상태와 근거를 확인합니다. `extraction`은 확인된 인물 영역을 고정 입력으로 받아 Exposure를 추출합니다. 두 Task는 각각 필수 사례 5개를 사용하며, 실제 Explorer Parser로 처리한 합성 문서만 전송합니다. 실제 Hybrid Profiling은 위 ST4·ST5 절차로 검증합니다. 공통 `MindlogicSession`의 호출별 모델 지정과 구조화 응답 검증을 그대로 사용합니다.
 
 비교 대상은 `gpt-5.4-mini`, `claude-haiku-5-5`, `gemini-3.8-flash`, `claude-sonnet-5-5`, `gpt-6.2-sol`입니다. 같은 Task에서는 모든 모델이 동일한 Prompt, JSON Schema, 합성 입력과 호출 제한을 사용합니다.
 
