@@ -37,6 +37,20 @@ def scope_text(document, block_id):
     return "".join(text.raw_text for text in document.texts if text.block_id in descendants)
 
 
+def test_image_start_tag_provenance_preserves_image_block_and_text_policy():
+    header = '<IMG class="synthetic-mark" src="/mark.png"\n ALT="SDL-EU" />'
+    footer = '<img role="img" src="/mark.png" alt="Signal Data Laboratory &#64; EU">'
+    doc = parse(f'<header>{header}<img src="/mark.png" alt="Plain"></header>'
+                f'<main><p>Visible</p><img hidden class="mark" alt="Hidden"></main>'
+                f'<footer>{footer}</footer>')
+    images = [block for block in doc.blocks if block.tag == "img"]
+    assert len(images) == 2
+    assert [doc.html_text[slice(*block.image_start_tag_span)] for block in images] == [header, footer]
+    assert [dict(block.attributes)["alt"] for block in images] == ["SDL-EU", "Signal Data Laboratory @ EU"]
+    assert all(block.image_start_tag_span is None for block in doc.blocks if block.tag != "img")
+    assert [text.raw_text for text in doc.texts] == ["Visible"]
+
+
 @pytest.mark.parametrize("codec,label", [
     ("utf-8", None), ("utf-8-sig", None), ("euc-kr", "EUC-KR"),
     ("cp949", "cp949"), ("cp949", "ms949"),

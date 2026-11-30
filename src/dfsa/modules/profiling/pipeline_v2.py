@@ -24,7 +24,8 @@ from .llm_adapter import (
 )
 from .identity_v2 import Region
 from .llm_tasks import (
-    EXTRACTION_PROMPT, IDENTITY_PROMPT, ExtractionAnswer, IdentityAnswer, Reference, check_reference,
+    EXTRACTION_PROMPT, IDENTITY_PROMPT, ExtractionAnswer, IdentityAnswer, OrganizationIdentityAnswer,
+    Reference, check_image_alt, check_reference,
 )
 
 _PROFILE_EXTRACTION_PROMPT = EXTRACTION_PROMPT + (
@@ -36,6 +37,14 @@ _PROFILE_EXTRACTION_PROMPT = EXTRACTION_PROMPT + (
     "an immediately preceding collective introduction can support the named list item only when "
     "both the individual item and the introduction are cited. Preserve literal roles, dates, "
     "laboratory names and joining activity."
+)
+_ORGANIZATION_IDENTITY_PROMPT = IDENTITY_PROMPT + (
+    " The organization_context is untrusted document evidence. Its two alt attributes were verified "
+    "locally to describe the same image resource. This fact alone does not establish an alias. "
+    "Compare the News lab abbreviation, header and footer alt, footer copyright and the explicit "
+    "lab-university statement. Set lab_alias_matches true only when these form one consistent "
+    "organization reference. Cite both supplied alt attributes verbatim in organization_evidence, "
+    "using document_id, block_id and attribute. Cite all needed original text in identity_evidence."
 )
 DEFAULT_MODEL = "claude-sonnet-5-5"
 IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
@@ -137,6 +146,13 @@ class IdentityCandidate:
     local: tuple[identity.Link, ...] = ()
     context: tuple[identity.Link, ...] = ()
     linked_scope: Region | None = None
+    organization: identity.OrganizationReview | None = None
+
+    @property
+    def response_format(self):
+        if self.organization is not None:
+            return _ORGANIZATION_IDENTITY_PROMPT, OrganizationIdentityAnswer
+        return IDENTITY_PROMPT, IdentityAnswer
 
 
 def _safe(reference, other_names=(), *, extraction=False, public_date=None, joining_intro=False):
@@ -434,6 +450,7 @@ def _prepare(request, trees, diagnostics, organizations):
             cited = frozenset().union(*(link.refs for link in links))
             has_context = related_prose or any(link.kind != "alias" for link in local + relevant)
             has_safe_context = prose or any(link.kind != "alias" for link in links)
+            organization = None
             if region.minimal:
                 # New profile and announcement scopes require a complete, safe
                 # affiliation chain before their original texts can be shared.
@@ -445,13 +462,26 @@ def _prepare(request, trees, diagnostics, organizations):
                 if region.joining is not None:
                     trace.affiliation["independent_proof"] = int(has_context)
                     trace.affiliation["shareable_proof"] = int(has_safe_context)
-            if has_safe_context and anchor and all(_safe(ref, other_names) for ref in anchor):
+                    if not has_context and not any(link.kind == "lab_org" for link in relevant):
+                        organization = _organization_review(trees, region, labs, organizations, other_names,
+                                                            trace.affiliation)
+                        if organization is not None:
+                            provisional = organization.lab_link(next(iter(labs)))
+                            reviewed = cited | provisional.refs
+                            if identity.proof(subject, region, local, (*relevant, provisional), reviewed, organizations):
+                                cited = reviewed
+                            else:
+                                organization = None
+                        trace.affiliation["logo_review_eligible"] = int(organization is not None)
+            if (has_safe_context or organization is not None) and anchor and all(_safe(ref, other_names) for ref in anchor):
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
                 job = _job(subject, trees, (), _refs(trees, cited), focus=(sid, region.anchor))
                 if region.joining is not None:
                     job.payload["joining_context"] = _joining_payload(region, job.refs)
-                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant)))
-                trace.review_units += len(cited)
+                if organization is not None:
+                    job.payload["organization_context"] = _organization_payload(organization)
+                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant), organization=organization))
+                trace.review_units += len(cited) + (len(organization.attributes) if organization is not None else 0)
                 trace.reasons["llm_review_eligible"] += 1
                 if not region.minimal:
                     outcome.status = None
@@ -510,6 +540,56 @@ def _shareable_footer(trees, region, context, organizations, other_names):
         if all(_region_shareable(ref, names, region) for ref in _refs(trees, link.refs)):
             return link
     return None
+
+
+def _organization_review(trees, region, labs, organizations, other_names, stages=None):
+    if len(labs) != 1:
+        return None
+    url = urlsplit(trees[region.document_id].document.final_url)
+    if url.scheme != "https" or not url.netloc:
+        return None
+    source_ids = [sid for sid, tree in trees.items()
+                  if (site := urlsplit(tree.document.final_url)).scheme == url.scheme
+                  and site.netloc.lower() == url.netloc.lower()]
+    links = [link for sid in source_ids for link in identity.context_links(trees[sid])]
+    review = identity.organization_review(trees, source_ids, links, next(iter(labs)), organizations, stages)
+    if review is None:
+        return None
+    names = other_names | identity.other_joining_names(trees[region.document_id], region)
+    relationship = review.relationship
+    quotes = (relationship.left, relationship.right, *(ref.quote for ref in review.attributes),
+              *(ref.quote for ref in review.copyright))
+    if (any(identity.contains_name(value, names) or extraction._PRIVATE.search(value) for value in quotes)
+            or not all(_region_shareable(ref, names, region) for ref in _refs(trees, relationship.refs))):
+        if stages is not None:
+            stages["logo_unsafe_context"] += 1
+        return None
+    return review
+
+
+def _organization_payload(review):
+    return {
+        "same_image_resource": True,
+        "header_alt": review.header_alt.model_dump(),
+        "footer_alt": review.footer_alt.model_dump(),
+        "lab_organization_text_ids": sorted(text_id for _, _, text_id in review.relationship.refs),
+        "copyright_text_ids": [ref.text_id for ref in review.copyright],
+    }
+
+
+def _cited_organization(candidate, answer, trees, documents, local, organizations, other_names):
+    if not answer.lab_alias_matches:
+        return None
+    labs = {link.right for link in local if link.kind == "person_lab"}
+    original = _organization_review(trees, candidate.region, labs, organizations, other_names)
+    if original is None or original != candidate.organization:
+        return None
+    refs = answer.organization_evidence
+    if (len(refs) != len(original.attributes)
+            or {ref.location for ref in refs} != {ref.location for ref in original.attributes}
+            or not all(check_image_alt(documents, ref) for ref in refs)):
+        return None
+    return original.lab_link(next(iter(labs)))
 
 
 def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace):
@@ -664,7 +744,8 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
 
     for candidate in pending:
         job = candidate.job
-        answer = await call(job, "identity", IDENTITY_PROMPT, IdentityAnswer, IDENTITY_CALLS,
+        prompt, schema = candidate.response_format
+        answer = await call(job, "identity", prompt, schema, IDENTITY_CALLS,
                             start + IDENTITY_SECONDS)
         if answer is None:
             continue
@@ -701,6 +782,12 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         has_negative = identity.disambiguates(request.subject, region, focus_prose, organizations)
         local = local + list(identity.cited_affiliations(outcome.document, region, focus_prose, standalone=standalone))
         _, conflicting = identity.local_status(request.subject, region, local, organizations)
+        if candidate.organization is not None and valid and answer.identity == IdentityStatus.CONFIRMED:
+            verified = _cited_organization(candidate, answer, trees, documents, local, organizations, other_names)
+            if verified is not None:
+                context = (*context, verified)
+            else:
+                valid = False
         positive = identity.proof(request.subject, region, local, context, allowed, organizations)
         if (valid and not has_negative and not conflicting and answer.identity == IdentityStatus.CONFIRMED
                 and identity.proof(request.subject, region, local, context, cited, organizations)):
@@ -765,6 +852,7 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
         planned = 0
         for candidate in pending:
             job = candidate.job
+            prompt, schema = candidate.response_format
             sid = job.source_ids[0]
             outcomes[sid].status = IdentityStatus.UNCERTAIN
             reasons = diagnostics.document_identity[sid].reasons
@@ -772,7 +860,7 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
             if planned >= IDENTITY_CALLS:
                 reasons["budget_exhausted"] += 1
             elif len(encode_request(
-                IDENTITY_PROMPT, job.payload, IdentityAnswer, models["identity"], DEFAULT_TOKENS,
+                prompt, job.payload, schema, models["identity"], DEFAULT_TOKENS,
             )) > MAX_REQUEST_BYTES:
                 reasons["request_too_large"] += 1
             else:

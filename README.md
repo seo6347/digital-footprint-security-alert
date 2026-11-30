@@ -221,7 +221,11 @@ Explorer의 `link_diagnostics`는 문서 번호별 링크 판정과 탐색 결�
 
 News 합류 항목은 개인 항목·공유 소개의 `person_lab`과 별도의 `lab_org`를 연결해 Identity 검토 자격을 판단합니다. 이미 수집한 같은 HTTPS 출처의 가시 Footer에 명시적인 연구실–대학 관계가 있으면 해당 인용을 검토에 사용할 수 있습니다. 약칭은 원문의 명시적 병기가 필요하며, 관계와 병기가 서로 다른 텍스트에 있으면 두 인용이 모두 필요합니다. Footer는 Identity 검증에만 쓰이며 개인 Confirmed Scope와 Exposure 근거에서 제외됩니다. 대학 이메일 도메인과 Footer의 주소·연락처는 이 검증에 사용하지 않습니다.
 
-진단의 `affiliation`은 문서별 Footer 텍스트 수(`footer_texts`), 관계 형식 일치(`footer_lab_org_statements`), 원문 위치 검증(`footer_lab_org_original_verified`), 명시적 약칭(`explicit_lab_aliases`)을 집계합니다. News 후보에서는 `person_lab`, 후보에 사용할 수 있는 Footer 관계와 약칭 수, 연구실명·대학명 일치(`lab_name_matches`, `organization_name_matches`), 전송 가능한 관계(`shareable_organization_links`), 전송 전후의 독립 근거 확인(`independent_proof`, `shareable_proof`)을 비교할 수 있습니다. 기록되지 않은 집계는 0건으로 해석합니다. 정적 응답이나 명시적 약칭 연결이 없으면 `uncertain`을 유지합니다. 검토 자격이 생겨도 사전 진단은 Gateway를 호출하거나 Exposure를 추출하지 않습니다.
+진단의 `affiliation`은 문서별 Footer 텍스트 수(`footer_texts`), 관계 형식 일치(`footer_lab_org_statements`), 원문 위치 검증(`footer_lab_org_original_verified`), 명시적 약칭(`explicit_lab_aliases`)을 집계합니다. News 후보에서는 `person_lab`, 후보에 사용할 수 있는 Footer 관계와 약칭 수, 연구실명·대학명 일치(`lab_name_matches`, `organization_name_matches`), 전송 가능한 관계(`shareable_organization_links`), 전송 전후의 독립 근거 확인(`independent_proof`, `shareable_proof`)을 비교할 수 있습니다. 기록되지 않은 집계는 0건으로 해석합니다. Gateway 검토가 필요한 후보는 사전 진단에서 `uncertain`을 유지하며, 이 모드는 Gateway를 호출하거나 Exposure를 추출하지 않습니다.
+
+명시적 약칭 근거가 없으면 News는 같은 HTTPS 출처에서 이미 수집한 문서의 사이트 Header·Footer 로고를 검토할 수 있습니다. 한 문서 안에서 로고가 동일 이미지 리소스를 가리키고, 두 `alt`, Footer 저작권 표기, 연구실–대학 관계가 모두 일치해야 합니다. 이미지를 요청하지 않고, 주소·속성 목록·이미지 경로는 Gateway에 전달하지 않습니다. 사용된 `alt`는 별도 인용으로 원문 시작 태그에서 다시 검증합니다. 이 인용과 Footer 원문은 ST5 범위와 개인 Exposure에서 제외됩니다.
+
+`affiliation`의 `logo_image_blocks`, `logo_attributes_verified`, `logo_same_image_pairs`, `logo_news_code_matches`, `logo_abbreviation_matches`, `logo_copyright_matches`, `logo_lab_name_matches`, `logo_organization_name_matches`로 후보 형성 단계를 확인할 수 있습니다. `logo_conflicts`와 `logo_unsafe_context`는 차단 원인을 표시합니다. `logo_review_eligible=1`은 로컬 검토 자격을 뜻합니다. 이 경로에서 사전 진단의 `shareable_proof`는 0으로 유지되며, `review_units`에는 전송 가능한 텍스트와 속성 인용이 함께 집계됩니다.
 
 수집된 다른 문서로 향하는 이름 전용 링크가 목록 항목 또는 표 행의 첫 번째 텍스트일 때 해당 이름을 Anchor 후보로 평가합니다. 공용 영역이나 여러 사람이 섞인 항목은 계속 제한합니다. Gateway 검토에는 검증된 이름과 별도로 관련 소속 단서 등 안전한 Identity 문맥이 필요합니다. 후보가 검토에 사용되더라도 원문 인용과 독립적인 식별 근거를 검증하기 전에는 추출 영역이 열리지 않습니다.
 

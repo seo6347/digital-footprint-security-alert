@@ -1,3 +1,4 @@
+from dataclasses import replace
 
 from dfsa.contracts.common import IdentityStatus, Subject
 from dfsa.modules.explorer._types import FetchedHTML
@@ -5,7 +6,7 @@ from dfsa.modules.explorer.parsing import parse_html
 from dfsa.modules.profiling.identity_v2 import (
     aliases, context_links, discover, index_document, local_status, matching_footer_links, proof, references, region_links,
 )
-from dfsa.modules.profiling.llm_tasks import check_reference
+from dfsa.modules.profiling.llm_tasks import ImageAltReference, check_image_alt, check_reference, image_attributes
 
 SUBJECT = Subject(name="Example Person", organization="Example University")
 
@@ -13,6 +14,30 @@ SUBJECT = Subject(name="Example Person", organization="Example University")
 def document(html, source_id="src_1"):
     url = f"https://example.invalid/{source_id}"
     return parse_html(FetchedHTML(source_id, url, url, html.encode(), "text/html", "utf-8", 200))
+
+
+def test_image_attribute_evidence_checks_document_block_and_original_span():
+    doc = document('<header><img class="mark" src="/mark.png" alt="SDL-EU"></header>'
+                   '<footer><img class="mark" src="/mark.png" alt="Signal Data Laboratory &#64; EU">'
+                   '<img class="mark" src="/mark.png" alt="SDL-EU" alt="Ambiguous"></footer>')
+    header, footer, duplicate = (block for block in doc.blocks if block.tag == "img")
+    ref = ImageAltReference(document_id=doc.source_id, block_id=footer.block_id, attribute="alt",
+                            quote="Signal Data Laboratory @ EU")
+    assert check_image_alt({doc.source_id: doc}, ref)
+    assert not check_image_alt({"wrong": doc}, ref.model_copy(update={"document_id": "wrong"}))
+    assert not check_image_alt({doc.source_id: doc}, ref.model_copy(update={"block_id": header.block_id}))
+    assert not check_image_alt({doc.source_id: doc}, ref.model_copy(update={"quote": "different"}))
+    assert image_attributes(doc, duplicate.block_id) is None
+    for changed in (
+        replace(footer, image_start_tag_span=(0, len(doc.html_text) + 1)),
+        replace(footer, image_start_tag_span=header.image_start_tag_span),
+        replace(footer, attributes=tuple((key, "/other.png" if key == "src" else value)
+                                         for key, value in footer.attributes)),
+        replace(footer, tag="div"),
+    ):
+        blocks = list(doc.blocks)
+        blocks[footer.block_id] = changed
+        assert not check_image_alt({doc.source_id: replace(doc, blocks=tuple(blocks))}, ref)
 
 
 def test_footer_relationship_and_separate_lab_alias_require_both_original_citations():

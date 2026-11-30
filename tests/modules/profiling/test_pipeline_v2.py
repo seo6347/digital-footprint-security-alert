@@ -1116,6 +1116,180 @@ def test_footer_context_does_not_open_a_non_joining_person_region(gateway):
     assert result.sources[0].identity_status == "uncertain" and not result.exposures
 
 
+BRAND_RELATION = "Signal Data Laboratory at Sample University"
+BRAND_FOOTER_ALT = "Signal Data Laboratory @ EU"
+BRAND_COPYRIGHT = "&copy; 2026 SDL-EU. All rights reserved."
+
+
+def logo_review_request(*, header_src="media/../assets/mark.png",
+                        footer_src="https://example.invalid:443/assets/mark.png",
+                        header_alt="SDL-EU", footer_alt="Signal Data Laboratory &#64; EU",
+                        relationship=BRAND_RELATION, copyright=BRAND_COPYRIGHT,
+                        extra_header="", extra_footer="", head=""):
+    return request_for(document(f"""
+        {head}
+        <header><img class="mark" src="{header_src}" alt="{header_alt}" title="Private attribute">
+        {extra_header}</header>
+        <main><article><p>The following new members joined SDL on 2026-04-10:</p><ul>
+        <li>Example Person joined as an Undergraduate Intern.</li>
+        <li>Other Person joined as a Graduate Student.</li></ul></article></main>
+        <footer><img class="mark" src="{footer_src}" alt="{footer_alt}">
+        <p>{relationship}</p><p>{copyright}</p>{FOOTER_CONTACT}{extra_footer}</footer>
+    """, "src_news"))
+
+
+def confirmed_logo_answer(data):
+    organization = data["organization_context"]
+    return {"identity": "confirmed", "lab_alias_matches": True, "identity_evidence": citations(data),
+            "organization_evidence": [organization["header_alt"], organization["footer_alt"]]}
+
+
+def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeypatch, offline_async_runner):
+    monkeypatch.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+    request = logo_review_request()
+    (news,) = request.documents
+    previews = []
+
+    def answer(data):
+        refs = citations(data)
+        payload = json.dumps(data, ensure_ascii=False)
+        assert all(value not in payload for value in (
+            "assets/mark.png", "example.invalid", "Private attribute", "Fictional Street", "010-5555-0100", "Other Person",
+        ))
+        if "focus" in data:
+            org = data["organization_context"]
+            assert org["same_image_resource"] is True and "confirmed_scopes" not in data
+            assert org["header_alt"]["quote"] == "SDL-EU" and org["footer_alt"]["quote"] == BRAND_FOOTER_ALT
+            for alt in (org["header_alt"], org["footer_alt"]):
+                assert set(alt) == {"document_id", "block_id", "attribute", "quote"}
+                assert alt["attribute"] == "alt" and alt["document_id"] == news.source_id
+            by_id = {ref["text_id"]: ref["quote"] for ref in refs}
+            assert "".join(by_id[idx] for idx in org["lab_organization_text_ids"]) == BRAND_RELATION
+            assert "".join(by_id[idx] for idx in org["copyright_text_ids"]) == "© 2026 SDL-EU. All rights reserved."
+            assert data["subject"]["organization"] == SUBJECT.organization
+            return completion(confirmed_logo_answer(data))
+
+        assert "organization_context" not in data
+        assert all(value not in payload for value in (BRAND_RELATION, BRAND_FOOTER_ALT, "SDL-EU", "rights reserved"))
+        (item_id,) = data["joining_context"]["item_text_ids"]
+        assert data["confirmed_scopes"] == [{
+            "document_id": news.source_id, "block_id": news.texts[item_id].block_id, "text_ids": [item_id],
+        }]
+        footer_id = next(i for i, text in enumerate(news.texts) if text.raw_text == BRAND_RELATION)
+        footer_ref = {"document_id": news.source_id, "block_id": news.texts[footer_id].block_id,
+                      "text_id": footer_id, "quote": BRAND_RELATION}
+        return completion({"exposures": [
+            {"type": "activity", "subtype": None, "relation": None,
+             "value": "joined SDL on 2026-04-10", "evidence": refs},
+            {"type": "temporal", "subtype": None, "relation": None, "value": "2026-04-10", "evidence": refs},
+            {"type": "affiliation", "subtype": "university", "relation": None,
+             "value": "Sample University", "evidence": [footer_ref]},
+        ]})
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        rule_only = pipeline.run_profiling(request)
+        with pipeline.local_identity_diagnostics(previews.append):
+            preflight = pipeline.run_profiling(request)
+        hybrid, calls, diagnostics = gateway(request, answer)
+
+    for result in (rule_only, preflight):
+        assert result.sources[0].identity_status == "uncertain" and not result.exposures
+    trace = previews[0].document_identity["src_news"]
+    assert trace.candidate_regions == trace.discovery.target_anchors == trace.affiliation["person_lab"] == 1
+    assert trace.affiliation["shareable_proof"] == 0 and trace.affiliation["logo_review_eligible"] == 1
+    assert trace.review_units == 7 and not previews[0].calls
+    assert trace.reasons["llm_review_eligible"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+    assert len(calls) == 2 and hybrid.sources[0].identity_status == "confirmed"
+    assert {(item.type, item.value) for item in hybrid.exposures} == {
+        ("identity", "Undergraduate Intern"), ("activity", "joined SDL on 2026-04-10"), ("temporal", "2026-04-10"),
+    }
+    assert all(ref.evidence != BRAND_RELATION for exposure in hybrid.exposures for ref in exposure.sources)
+    assert diagnostics.contributions == {
+        "llm_confirmed_regions": 1, "rule_exposures": 1, "llm_extraction_candidates": 3,
+        "llm_validated_candidates": 2, "llm_added_unique_exposures": 2,
+    }
+
+
+@pytest.mark.parametrize("updates", [
+    {"footer_src": "/assets/different.png"},
+    {"footer_src": "https://other.example.invalid/assets/mark.png"},
+    {"head": '<head><base href="https://other.example.invalid/"></head>'},
+    {"header_alt": "OTHER-EU"},
+    {"footer_alt": "Signal Data Laboratory @ XU"},
+    {"footer_alt": 'alt-forged" alt="Signal Data Laboratory @ EU'},
+    {"footer_alt": "Other Person Laboratory @ EU",
+     "relationship": "Other Person Laboratory at Sample University"},
+    {"footer_alt": "Signal Data Laboratory @ EU pi@example.invalid"},
+    {"copyright": ""},
+    {"extra_footer": "<p>© 2026 SDL-XU. All rights reserved.</p>"},
+    {"extra_footer": '<img class="mark" src="/assets/mark.png" alt="Different Research Lab @ EU">'},
+    {"extra_footer": "<p>Signal Data Laboratory at Other University</p>"},
+    {"extra_footer": "<p>Signal Data Laboratory (SDL)</p><p>Different Research Lab (SDL)</p>"},
+    {"relationship": "Signal Data Laboratory at Other University"},
+])
+def test_logo_review_blocks_incomplete_conflicting_or_unsafe_context(gateway, updates):
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(logo_review_request(**updates),
+                                             lambda _: pytest.fail("Unexpected Gateway call"))
+    trace = diagnostics.document_identity["src_news"]
+    assert trace.candidate_regions == 1 and not trace.review_units and not calls
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+@pytest.mark.parametrize("tamper", ["verdict", "alt", "omit_alt", "block", "duplicate", "copyright", "relationship",
+                                     "anchor"])
+def test_logo_confirmation_rejects_missing_or_modified_evidence(gateway, tamper):
+    def answer(data):
+        response = confirmed_logo_answer(data)
+        attrs, refs = response["organization_evidence"], response["identity_evidence"]
+        if tamper == "verdict":
+            response["lab_alias_matches"] = False
+        elif tamper == "alt":
+            attrs[0] = dict(attrs[0], quote="OTHER-EU")
+        elif tamper == "omit_alt":
+            attrs.pop()
+        elif tamper == "block":
+            attrs[0] = dict(attrs[0], block_id=attrs[1]["block_id"])
+        elif tamper == "duplicate":
+            attrs[1] = attrs[0]
+        else:
+            ids = {
+                "copyright": data["organization_context"]["copyright_text_ids"],
+                "relationship": data["organization_context"]["lab_organization_text_ids"],
+                "anchor": data["joining_context"]["item_text_ids"],
+            }[tamper]
+            refs.remove(next(ref for ref in refs if ref["text_id"] in ids))
+        return completion(response)
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(logo_review_request(), answer)
+    assert len(calls) == 1 and result.sources[0].identity_status == "uncertain" and not result.exposures
+    assert diagnostics.document_identity["src_news"].reasons["llm_proof_unverified"] == 1
+
+
+def test_logo_review_blocks_conflicting_alt_on_another_document_of_same_origin(gateway):
+    (news,) = logo_review_request().documents
+    other = document('<footer><img class="mark" src="/assets/mark.png" alt="Different Research Lab @ EU">'
+                     '<p>Footer text</p></footer>', "src_other")
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(request_for(news, other), lambda _: pytest.fail("Unexpected Gateway call"))
+    assert not calls and not result.exposures and result.sources[0].identity_status == "uncertain"
+    assert diagnostics.document_identity["src_news"].affiliation["logo_conflicts"] == 1
+
+
+def test_explicit_lab_alias_takes_priority_over_logo_review(gateway):
+    def answer(data):
+        assert "organization_context" not in data
+        if "focus" in data:
+            return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+        return completion({"exposures": []})
+
+    request = logo_review_request(relationship="Signal Data Laboratory (SDL) at Sample University")
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, _ = gateway(request, answer)
+    assert len(calls) == 2 and result.sources[0].identity_status == "confirmed"
+
+
 @pytest.mark.parametrize("intro", [
     "The earlier group joined Signal Lab on 2026-04-10:",
     "The following members joined Signal Lab on 2026-02-31:",

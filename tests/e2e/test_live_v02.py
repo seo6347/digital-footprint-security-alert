@@ -723,6 +723,50 @@ def test_footer_affiliation_inspection_reports_counts_without_gateway_or_raw_con
     ))
 
 
+def test_logo_affiliation_preflight_reports_candidate_without_opening_gateway(monkeypatch):
+    from functools import partial
+
+    from dfsa.contracts import ProfilingRequest, Subject
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling import pipeline_v2
+    from live_identity_inspection import inspect_identity_documents
+
+    html = """
+        <header><img class="mark" src="/private-mark.svg" alt="SDL-EU"></header>
+        <main><p>The following new members joined SDL:</p>
+        <ul><li>Example Person joined as an intern.</li></ul></main>
+        <footer><img class="mark" src="/private-mark.svg" alt="Signal Data Laboratory @ EU">
+        <p>Signal Data Laboratory at Sample University</p><p>© 2026 SDL-EU. All rights reserved.</p>
+        <p>Private Person pi@example.invalid</p></footer>
+    """
+    doc = parse_html(FetchedHTML("src_news", SITE, SITE, html.encode(), "text/html", "utf-8", 200))
+    request = ProfilingRequest(schema_version="v0.2", request_id="logo-inspection", documents=(doc,),
+                               subject=Subject(name="Example Person", organization="Sample University"))
+    summaries, focused = [], []
+    inspect = partial(inspect_identity_documents, focused, {1}, request.subject.name, ())
+    monkeypatch.setattr(pipeline_v2.MindlogicSession, "from_env", lambda **_: pytest.fail("Gateway initialized"))
+    with pipeline_v2.local_identity_diagnostics(summaries.append, inspect_documents=inspect):
+        result = pipeline_v2.run_profiling(request)
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures and not summaries[0].calls
+    trace = summaries[0].document_identity["src_news"]
+    assert trace.reasons["llm_review_eligible"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+    (report,) = focused
+    assert report["review_units"] == 6
+    steps = report["affiliation"]
+    assert steps["logo_image_blocks"] == steps["logo_attributes_verified"] == 2
+    assert all(steps[key] == 1 for key in (
+        "logo_same_image_pairs", "logo_news_code_matches", "logo_abbreviation_matches", "logo_lab_name_matches",
+        "logo_organization_name_matches", "logo_copyright_matches", "logo_review_eligible",
+    ))
+    assert steps["shareable_proof"] == 0
+    output = json.dumps(report, ensure_ascii=False)
+    assert all(value not in output for value in (
+        "private-mark.svg", "SDL-EU", "Signal Data Laboratory", "Sample University",
+        "Private Person", "pi@example.invalid", SITE,
+    ))
+
+
 
 def test_identity_stage_probe_distinguishes_parser_exclusion_and_chrome_index_filter():
     from dfsa.contracts import Subject

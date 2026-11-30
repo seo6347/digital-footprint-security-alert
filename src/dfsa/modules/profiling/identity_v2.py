@@ -11,8 +11,8 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from dfsa.contracts.common import IdentityStatus
 
-from ._structure import _HEADINGS, _INLINE, _Document, _chrome, _name, _normalize, _person, _property
-from .llm_tasks import Reference, check_reference, valid_email_value
+from ._structure import _HEADINGS, _INLINE, _Document, _chrome, _footer, _name, _normalize, _person, _property
+from .llm_tasks import ImageAltReference, Reference, check_reference, image_attributes, valid_email_value
 
 _NAME_LABELS = {"name", "이름", "성명"}
 _ORG_LABELS = {"affiliation", "organization", "university", "소속", "대학교"}
@@ -34,6 +34,11 @@ _NON_ORGANIZATION = re.compile(
     r"student|professor|director|contact|e-?mail|phone|tel|address|room|building|"
     r"street|road|avenue|campus|pi)\b", re.I,
 )
+_BRAND_CODE = r"[A-Z][A-Z0-9]{1,11}"
+_COMPOSITE_BRAND = re.compile(rf"({_BRAND_CODE})-({_BRAND_CODE})")
+_FOOTER_BRAND = re.compile(rf"(.+?) @ ({_BRAND_CODE})")
+_BRAND_COPYRIGHT = re.compile(rf"©\s+[0-9]{{4}}\s+({_BRAND_CODE})-({_BRAND_CODE})[.]\s+"
+                              r"(?i:All rights reserved)[.]")
 
 # Review eligibility is broader than the explicit statements accepted as proof.
 _REVIEW_PROSE = re.compile(r"(?P<owner>.+?) (?:is pursuing .+ at .+|is enrolled .+ at .+|is a .+? at .+|of .+ is not the .+ of .+)", re.I)
@@ -144,6 +149,22 @@ class CandidateAnchor:
     destination_id: str
     refs: tuple[Reference, ...]
     alias: Link | None
+
+
+@dataclass(frozen=True)
+class OrganizationReview:
+    relationship: Link
+    copyright: tuple[Reference, ...]
+    header_alt: ImageAltReference
+    footer_alt: ImageAltReference
+
+    @property
+    def attributes(self):
+        return self.header_alt, self.footer_alt
+
+    def lab_link(self, lab):
+        return replace(self.relationship, refs=self.relationship.refs | {ref.location for ref in self.copyright},
+                       lab_variants=self.relationship.lab_variants | {lab})
 
 
 def references(doc, indices):
@@ -689,6 +710,134 @@ def matching_footer_links(context, labs):
                 if alias.left == link.left and alias.right in unambiguous:
                     yield replace(link, refs=link.refs | alias.refs,
                                   lab_variants=link.lab_variants | {alias.right})
+
+
+def _image_resource(document, src, has_base):
+    """Resolve a conservative same-origin resource key without any image request."""
+    if (not re.fullmatch(r"[A-Za-z0-9._~:/-]+", src)
+            or (has_base and not urlsplit(src).scheme)):
+        return None
+    try:
+        base = urlsplit(document.final_url)
+        image = urlsplit(urljoin(document.final_url, src))
+        base_port = base.port if base.port is not None else 443
+        image_port = image.port if image.port is not None else 443
+        if (base.scheme != "https" or not base.hostname or base.username is not None
+                or image.scheme != "https" or image.username is not None
+                or (image.hostname, image_port) != (base.hostname, base_port)
+                or not image.path or "//" in image.path or {".", ".."}.intersection(image.path.split("/"))):
+            return None
+    except ValueError:
+        return None
+    return image.hostname, image_port, image.path
+
+
+def _brand_logos(tree, stages):
+    # Organization logos must be in a site-level landmark, outside person content.
+    has_base = re.search(r"<base\b", tree.document.html_text, re.I) is not None
+    for block in tree.document.blocks:
+        if block.tag != "img":
+            continue
+        path = [tree.blocks[bid] for bid in tree.paths[block.block_id][1:]]
+        landmarks = [ancestor for ancestor in path if _footer(ancestor) or ancestor.tag == "header"
+                     or "banner" in (dict(ancestor.attributes).get("role") or "").casefold().split()]
+        if len(landmarks) != 1 or any(
+            _person(ancestor) or ancestor.tag in {"article", "address", "aside"} for ancestor in path
+        ):
+            continue
+        (landmark,) = landmarks
+        if any(ancestor.tag in {"section", "main"} or _chrome(ancestor)
+               for ancestor in path[path.index(landmark) + 1:]):
+            continue
+        stages["logo_image_blocks"] += 1
+        attributes = image_attributes(tree.document, block.block_id)
+        if attributes is None:
+            continue
+        src, alt = attributes
+        stages["logo_attributes_verified"] += 1
+        if (resource := _image_resource(tree.document, src, has_base)) is not None:
+            yield resource, _footer(landmark), landmark.block_id, ImageAltReference(
+                document_id=tree.document.source_id, block_id=block.block_id, attribute="alt", quote=alt,
+            )
+
+
+def _copyright_claims(tree):
+    for unit in tree.footer_units():
+        raw = "".join(tree.document.texts[i].raw_text for i in unit.indices).strip()
+        if (claim := _BRAND_COPYRIGHT.fullmatch(raw)):
+            refs = references(tree.document, unit.indices)
+            if refs and all(check_reference({tree.document.source_id: tree.document}, ref).quote_matches for ref in refs):
+                yield claim.groups(), unit.block_id, refs
+
+
+def organization_review(trees, source_ids, site_links, lab, organizations, stages=None):
+    """Find one coherent, source-backed logo claim for a News lab abbreviation."""
+    stages = stages if stages is not None else Counter()
+    if any((link.kind == "lab_alias" and link.right == lab)
+           or (link.kind == "lab_org" and lab in link.lab_variants) for link in site_links):
+        return None
+    all_alts = {}
+    page_logos = {}
+    for sid in source_ids:
+        groups = page_logos[sid] = {}
+        for resource, footer, root, ref in _brand_logos(trees[sid], stages):
+            all_alts.setdefault((resource, footer), set()).add(ref.quote)
+            groups.setdefault((resource, footer), []).append((root, ref))
+
+    candidates, interpretations = [], set()
+    relationships = [link for link in site_links if link.kind == "lab_org"]
+    for sid, groups in page_logos.items():
+        tree = trees[sid]
+        copyright_claims = tuple(_copyright_claims(tree)) if groups else ()
+        for (resource, footer), headers in groups.items():
+            if footer or (resource, True) not in groups:
+                continue
+            for _, header in headers:
+                stages["logo_same_image_pairs"] += 1
+                short = _COMPOSITE_BRAND.fullmatch(header.quote)
+                if short is None or _normalize(short[1]) != lab:
+                    continue
+                stages["logo_news_code_matches"] += 1
+                if any(len(all_alts[resource, role]) != 1 for role in (False, True)):
+                    stages["logo_conflicts"] += 1
+                    return None
+                for root, footer_alt in groups[resource, True]:
+                    long = _FOOTER_BRAND.fullmatch(footer_alt.quote)
+                    if not long or not _named_laboratory(long[1]):
+                        continue
+                    full_name = _normalize(long[1])
+                    interpretations.add((full_name, short[2], long[2]))
+                    if long[2] != short[2]:
+                        continue
+                    stages["logo_abbreviation_matches"] += 1
+                    copyrights = []
+                    for codes, block, refs in copyright_claims:
+                        if tree.inside(block, root) and codes[0] == short[1]:
+                            if codes != short.groups():
+                                stages["logo_conflicts"] += 1
+                                return None
+                            stages["logo_copyright_matches"] += 1
+                            copyrights.append(refs)
+                    named = [link for link in relationships if link.matches_lab({full_name})]
+                    in_footer = [link for link in named if link.footer and all(
+                        source == sid and tree.inside(block, root) for source, block, _ in link.refs
+                    )]
+                    stages["logo_lab_name_matches"] += len(in_footer)
+                    if not any(link.matches_organization(organizations) for link in in_footer):
+                        continue
+                    if any(not link.matches_organization(organizations) for link in named):
+                        stages["logo_conflicts"] += 1
+                        return None
+                    stages["logo_organization_name_matches"] += len(in_footer)
+                    candidates.extend(OrganizationReview(link, refs, header, footer_alt)
+                                      for refs in copyrights for link in in_footer)
+    if len(interpretations) > 1:
+        stages["logo_conflicts"] += 1
+        return None
+    return min(candidates, default=None, key=lambda item: (
+        len(item.relationship.refs) + len(item.copyright), item.header_alt.location, item.footer_alt.location,
+        sorted(item.relationship.refs),
+    ))
 
 
 def other_joining_names(tree, region):
