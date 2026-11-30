@@ -149,6 +149,18 @@ python tests/e2e/live_v02.py --until exploration --details --live --consent-conf
 
 검색은 승인된 SerpApi에 1회 요청합니다. 실행기는 Module A의 검색어, 요청 파라미터 및 응답을 그대로 전달하므로 승인 사이트 밖의 URL도 검색 결과에서 확인할 수 있습니다.
 
+`DFSA_SERPAPI_NO_CACHE`는 v0.1과 v0.2가 공유하는 SerpApi 캐시 우회 설정입니다. 기본값은 비활성화입니다. 미설정, 빈 값, `0`, `false`는 기존 캐시 정책을 유지하고, `1`과 `true`는 요청에 `no_cache=true`를 추가합니다. 대소문자와 앞뒤 공백은 무시하며, 다른 값은 HTTP 요청 전에 설정 오류로 처리합니다.
+
+```powershell
+# 캐시 우회 활성화
+$env:DFSA_SERPAPI_NO_CACHE = '1'
+
+# 캐시 우회 비활성화
+$env:DFSA_SERPAPI_NO_CACHE = '0'
+```
+
+캐시를 우회하면 캐시를 재사용할 때보다 API 사용량과 응답 시간이 증가할 수 있습니다. 새로 검색해도 특정 페이지가 반환되거나 원하는 순위에 표시된다는 보장은 없습니다.
+
 `--site-url`은 Explorer 이후를 실행할 때 필요합니다. 정확한 HTTPS 호스트의 한 페이지를 지정하고, 경로가 `/`로 끝나면 해당 하위 경로를 포함합니다. 호스트만 지정하면 전체 호스트가 범위가 되며, 승인에는 해당 경로에 필요한 쿼리 변형도 포함됩니다. Explorer가 각 HTTP hop에서 이 범위를 확인하고 공개 DNS 검증, IP 고정 및 원래 호스트의 TLS 검증을 수행합니다. 같은 호스트의 정확한 `/robots.txt`는 별도 승인을 받고 `--robots-approved`로 확인합니다. 확인 불가 또는 redirect된 robots 규칙을 근거로 페이지 요청을 허용하지 않습니다.
 
 Production은 `DFSA_V02_EXPLORER_SCOPE`와 동의·승인 확인 후 설정한 `DFSA_V02_EXPLORER_ROBOTS_APPROVED=1`을 사용합니다. Live Runner는 같은 접근 정책과 HTTPS Transport를 호출합니다. 깊이 3, 페이지 접근 시도 30개, robots 및 redirect를 포함한 HTTP 요청 40회, HTML 2 MiB를 적용합니다. 결과의 방문 수는 요청이 확인된 고유 source ID 수이고, Live 보고서는 HTML 요청과 robots 요청을 따로 표시합니다. 첫 확보 문서와 탐색 경로는 별도로 관리합니다.
