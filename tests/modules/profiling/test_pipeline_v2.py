@@ -230,3 +230,103 @@ def test_publications_table_ignores_other_people_even_when_source_is_confirmed(g
     assert not calls
     assert result.sources[0].identity_status == "confirmed"
     assert [item.value for item in result.exposures if item.type == "activity"] == ["Verified Study"]
+
+
+@pytest.mark.parametrize("sentence,value,type_", [
+    ("Example Person’s research centers on Human-Centered AI.", "Human-Centered AI", "interest"),
+    ("Example Person의 주요 연구 주제는 분산 시스템입니다.", "분산 시스템", "interest"),
+    ("Example Person published “Practical AI Systems”.", "Practical AI Systems", "activity"),
+])
+def test_hybrid_extracts_owned_prose_beyond_rule_candidates(
+    gateway, monkeypatch, offline_async_runner, sentence, value, type_,
+):
+    doc = document(f"<article><h2>Example Person</h2><p>University: Example University</p>"
+                   f"<p>{sentence}</p><p>Example Person published a report with Other Person.</p>"
+                   "<p>Example Person’s research is not about quantum computing.</p></article>")
+    request = request_for(doc)
+    with monkeypatch.context() as offline:
+        offline.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+        rules = pipeline.run_profiling(request)
+    assert rules.sources[0].identity_status == "confirmed"
+    assert all(exp.type not in {"activity", "interest"} for exp in rules.exposures)
+
+    def answer(data):
+        refs = citations(data)
+        assert {ref["quote"] for ref in refs} == {
+            sentence, "Example Person’s research is not about quantum computing.",
+        }
+        return completion({"exposures": [
+            {"type": type_, "subtype": None, "relation": None, "value": value,
+             "evidence": [ref for ref in refs if ref["quote"] == sentence]},
+            {"type": "interest", "subtype": None, "relation": None, "value": "quantum computing",
+             "evidence": [ref for ref in refs if "not about" in ref["quote"]]},
+        ]})
+
+    result, calls, diagnostics = gateway(request, answer)
+    assert len(calls) == 1
+    added, = [exp for exp in result.exposures if exp.type in {"interest", "activity"}]
+    assert (added.type, added.value, added.sources[0].evidence) == (type_, value, sentence)
+    assert diagnostics.omitted["unsupported_statement"] == 1
+
+
+@pytest.mark.parametrize("sentence,expected", [
+    ("Example Person is pursuing a PhD at Example University.", "confirmed"),
+    ("Example Person is pursuing a short visit at Example University.", "uncertain"),
+])
+def test_llm_identity_review_does_not_require_prior_rule_proof(gateway, sentence, expected):
+    doc = document(f"<article><h2>Example Person</h2><p>{sentence}</p></article>")
+
+    def answer(data):
+        assert "focus" in data
+        refs = citations(data)
+        assert {ref["quote"] for ref in refs} == {"Example Person", sentence}
+        return completion({"identity": "confirmed", "identity_evidence": refs})
+
+    result, calls, _ = gateway(request_for(doc), answer)
+    assert len(calls) == 1
+    assert result.sources[0].identity_status == expected
+
+
+@pytest.mark.parametrize("variant,expected", [
+    ("explicit", "rejected"), ("forged", "uncertain"),
+    ("missing_anchor", "uncertain"), ("contradiction", "uncertain"),
+])
+def test_llm_rejection_needs_explicit_cited_disambiguation(gateway, variant, expected):
+    notice = "Example Person of Other University is not the Example Person of Example University."
+    positive = "<p>Example Person is pursuing a PhD at Example University.</p>" if variant == "contradiction" else ""
+    doc = document(f"<article><h2>Example Person</h2><p>{notice}</p>{positive}</article>")
+
+    def answer(data):
+        refs = [ref for ref in citations(data) if ref["quote"] in {"Example Person", notice}]
+        if variant == "forged":
+            refs[-1]["quote"] = "Edited."
+        if variant == "missing_anchor":
+            refs = refs[1:]
+        return completion({"identity": "rejected", "identity_evidence": refs})
+
+    result, calls, _ = gateway(request_for(doc), answer)
+    assert len(calls) == 1
+    assert result.sources[0].identity_status == expected
+    assert (result.sources[0].processing_status == "rejected") == (expected == "rejected")
+    assert not result.exposures
+
+
+def test_affiliation_and_academic_supervision_taxonomy(gateway):
+    doc = document("""
+        <article><h2>Example Person</h2><p>University: Example University</p>
+        <p>Affiliation: Example Lab</p><p>Supervisor: Workplace Manager</p>
+        <p>Thesis supervisor: Example Mentor</p></article>
+    """)
+    org_doc = document("<article><h2>Example Person</h2><p>Organization: Example Foundation</p></article>",
+                       "src_2")
+    result, _, _ = gateway(request_for(doc), lambda _: pytest.fail("unexpected Gateway call"))
+    assert {(e.type, e.subtype, e.relation, e.value) for e in result.exposures} >= {
+        ("affiliation", "university", None, "Example University"),
+        ("affiliation", "laboratory", None, "Example Lab"),
+        ("relationship", "advisor", "advisor", "Example Mentor"),
+    }
+    assert all(e.value != "Workplace Manager" for e in result.exposures)
+    subject = SUBJECT.model_copy(update={"organization": "Example Foundation"})
+    org, _, _ = gateway(request_for(org_doc, subject=subject), lambda _: pytest.fail("unexpected Gateway call"))
+    affiliation, = [exposure for exposure in org.exposures if exposure.type == "affiliation"]
+    assert affiliation.subtype is None

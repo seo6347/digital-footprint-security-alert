@@ -31,8 +31,10 @@ IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
 _APPROVAL = ContextVar("profiling_gateway_approval", default=None)
 _RETRYABLE = {"timeout", "server_error", "network_error", "rate_limit"}
 _TERMINAL = {"authentication", "insufficient_credits", "permission", "call_limit"}
-_SAFE_TEXT = re.compile(r"[\w.,'’ /()&–\-:：]+", re.UNICODE)
-_CONTACT = re.compile(r"(?:https?[:/]|www\.|\d[\d ().-]{6,}\d)", re.I)
+_SAFE_TEXT = re.compile(r"""[\w.,'’‘"“”「」『』 /()&–\-:：]+""")
+_CONTACT = re.compile(r"(?:https?[:/]|www\.|\b\w+\.(?:com|org|net|edu)\b|\d[\d ().-]{6,}\d)", re.I)
+_EXTRA_CLAUSE = re.compile(r"\.\s+\S")
+
 
 
 @contextmanager
@@ -71,9 +73,15 @@ class Job:
     payload: dict
 
 
-def _safe(reference):
+def _safe(reference, other_names=()):
     text = reference.quote.strip()
-    return bool(text and _SAFE_TEXT.fullmatch(text) and not _CONTACT.search(text))
+    if not text or not _SAFE_TEXT.fullmatch(text) or _CONTACT.search(text) or _EXTRA_CLAUSE.search(text):
+        return False
+    normalized = _normalize(text)
+    return not any(
+        re.search(rf"(?<!\w){re.escape(name)}(?!\w)", normalized) if name.isascii() else name in normalized
+        for name in other_names
+    )
 
 
 def _scope(region):
@@ -141,15 +149,19 @@ def _prepare(request, trees, diagnostics):
         for link in identity.region_links(trees[sid].document, region) if link.kind == "alias"
     ]
     names = identity.aliases(subject, context)
+    discovered = {sid: identity.discover(tree, subject, names) for sid, tree in trees.items()}
+    other_names = {region.name for regions in discovered.values() for region in regions
+                   if region.name not in names}
     outcomes, pending = {}, []
     for sid, tree in trees.items():
-        regions = discovered[sid] = identity.discover(tree, subject, names)
+        regions = discovered[sid]
         outcome = outcomes[sid] = Outcome(tree.document, IdentityStatus.UNCERTAIN)
         candidates = [region for region in regions if region.name in names]
         if not candidates:
             if len(regions) == 1 and _person(tree.blocks[regions[0].root]) and subject.email:
                 links = identity.region_links(tree.document, regions[0])
-                if any(link.kind == "email" and link.right != _normalize(str(subject.email)) for link in links):
+                addresses = {link.right for link in links if link.kind == "email"}
+                if len(addresses) == 1 and _normalize(str(subject.email)) not in addresses:
                     outcome.status = IdentityStatus.REJECTED
             diagnostics.identity["rule"] += 1
             continue
@@ -159,6 +171,17 @@ def _prepare(request, trees, diagnostics):
             email_match = subject.email and any(
                 link.kind == "email" and link.right == _normalize(str(subject.email)) for link in local
             )
+            raw_prose = tuple(identity.review_context(tree.document, region))
+            organization = re.escape(_normalize(subject.organization))
+            prose = tuple(ref for ref in raw_prose if _safe(ref, other_names)
+                          and re.search(rf"(?<!\w){organization}(?!\w)", _normalize(ref.quote))
+                          and not extraction._MIXED_PROSE.search(ref.quote))
+            disambiguation = identity.disambiguates(subject, region, raw_prose)
+            prose_links = list(identity.cited_affiliations(tree.document, region, raw_prose))
+            _, prose_conflict = identity.local_status(subject, region, local + prose_links)
+            if prose_conflict or (status == IdentityStatus.CONFIRMED and disambiguation):
+                diagnostics.identity["rule"] += 1
+                continue
             if status == IdentityStatus.CONFIRMED and (len(candidates) == 1 or email_match):
                 outcome.confirmed.append(region)
                 diagnostics.identity["rule"] += 1
@@ -177,9 +200,12 @@ def _prepare(request, trees, diagnostics):
                 diagnostics.identity["rule"] += 1
                 continue
             local = [link for link in local if link.kind != "email"]
-            links = [link for link in local + relevant if all(_safe(ref) for ref in _refs(trees, link.refs))]
+            links = [link for link in local + relevant
+                     if all(_safe(ref, other_names) for ref in _refs(trees, link.refs))]
+            anchor = identity.references(tree.document, region.anchor_indices)
             cited = frozenset().union(*(link.refs for link in links))
-            if identity.proof(subject, region, local, relevant, cited):
+            if (links or prose) and all(_safe(ref, other_names) for ref in anchor):
+                cited = cited | {ref.location for ref in (*anchor, *prose)}
                 pending.append((len(cited), _job(subject, trees, (region,), _refs(trees, cited), "identity"),
                                 local, relevant))
                 outcome.status = None
@@ -199,57 +225,53 @@ def _prepare(request, trees, diagnostics):
         if len(candidates) != 1:
             continue
         region = candidates[0]
-        _, conflict = identity.local_status(subject, region, identity.region_links(outcome.document, region))
-        if not conflict and identity.linked_profile(outcome.document, region, confirmed_profiles):
+        prose = tuple(identity.review_context(outcome.document, region))
+        local = identity.region_links(outcome.document, region)
+        _, conflict = identity.local_status(
+            subject, region, local + list(identity.cited_affiliations(outcome.document, region, prose))
+        )
+        if (not conflict and not identity.disambiguates(subject, region, prose)
+                and identity.linked_profile(outcome.document, region, confirmed_profiles)):
             outcome.status = IdentityStatus.CONFIRMED
             outcome.confirmed.append(region)
-    return outcomes, sorted(
+    return outcomes, other_names, sorted(
         (entry for entry in pending if not outcomes[entry[1].source_ids[0]].confirmed),
         key=lambda entry: (entry[0], entry[1].source_ids),
     )
 
 
-def _shareable_statement(fact, subject):
-    if not all(_safe(ref) for ref in fact.evidence):
-        return False
-    if fact.type == "affiliation":
-        return (_normalize(fact.value) == _normalize(subject.organization)
-                or bool(re.search(r"\b(?:university|institute|lab|laboratory|college)\b", fact.value, re.I)))
-    # Proper names and coordinations are ambiguous in unconstrained prose.
-    return bool(re.fullmatch(r"[a-z][a-z0-9 -]{0,159}", fact.value)
-                and not set(fact.value.split()) & {"with", "and", "for", "by"})
-
-
-def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics):
-    facts, supported, jobs = [], [], []
-    scopes, refs = [], []
+def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other_names):
+    facts, jobs = [], []
+    scopes, refs = {}, {}
+    owners = {}
     for outcome in outcomes.values():
         for region in outcome.confirmed:
-            for fact, rule in extraction.statements(outcome.document, region):
-                if rule:
-                    facts.append(fact)
-                supported.append(fact)
-                if rule:
-                    continue
-                if not _shareable_statement(fact, subject):
+            facts.extend(extraction.statements(outcome.document, region))
+            for ref in extraction.prose_context(outcome.document, region):
+                if ref is None or not _safe(ref, other_names):
                     diagnostics.omitted["context_not_shareable"] += 1
                     continue
-                next_scopes = tuple(dict.fromkeys([*scopes, region]))
-                next_refs = tuple(dict.fromkeys([*refs, *(ref.location for ref in fact.evidence)]))
-                proposed = _job(subject, trees, next_scopes, _refs(trees, next_refs), "extraction")
+                if ref.location in owners:
+                    continue
+                key = (region.document_id, region.root)
+                next_scopes = {**scopes, key: region}
+                next_refs = {**refs, ref.location: ref}
+                proposed = _job(subject, trees, tuple(next_scopes.values()), tuple(next_refs.values()), "extraction")
                 if scopes and len(encode_request(
                     EXTRACTION_PROMPT, proposed.payload, ExtractionAnswer, model, tokens,
                 )) > MAX_REQUEST_BYTES:
-                    jobs.append(_job(subject, trees, tuple(scopes), _refs(trees, refs), "extraction"))
-                    scopes, refs = [region], [ref.location for ref in fact.evidence]
+                    jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values()), "extraction"))
+                    scopes, refs = {key: region}, {ref.location: ref}
                 else:
-                    scopes, refs = list(next_scopes), list(next_refs)
+                    scopes, refs = next_scopes, next_refs
+                owners[ref.location] = region.name
     if scopes:
-        jobs.append(_job(subject, trees, tuple(scopes), _refs(trees, refs), "extraction"))
-    return facts, supported, jobs
+        jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values()), "extraction"))
+    return facts, owners, jobs
 
 
-async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client, models, tokens, blocked):
+async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client, models, tokens, blocked,
+                  other_names):
     documents = {sid: tree.document for sid, tree in trees.items()}
     start = monotonic()
     terminal = None
@@ -308,16 +330,25 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         valid = cited <= allowed and all(check_reference(documents, ref).quote_matches
                                          for ref in answer.identity_evidence)
         outcome.status = IdentityStatus.UNCERTAIN
-        if valid and answer.identity == IdentityStatus.CONFIRMED and identity.proof(
-            request.subject, region, local, context, cited,
-        ):
+        focus_prose = tuple(ref for ref in identity.review_context(outcome.document, region)
+                            if ref.location in allowed)
+        has_negative = identity.disambiguates(request.subject, region, focus_prose)
+        local = local + list(identity.cited_affiliations(outcome.document, region, focus_prose))
+        _, conflicting = identity.local_status(request.subject, region, local)
+        positive = identity.proof(request.subject, region, local, context, allowed)
+        if (valid and not has_negative and not conflicting and answer.identity == IdentityStatus.CONFIRMED
+                and identity.proof(request.subject, region, local, context, cited)):
             outcome.status = IdentityStatus.CONFIRMED
             outcome.confirmed.append(region)
-        elif not valid or answer.identity == IdentityStatus.CONFIRMED:
+        elif (valid and not positive and not conflicting and answer.identity == IdentityStatus.REJECTED
+              and {ref.location for ref in identity.references(outcome.document, region.anchor_indices)} <= cited
+              and identity.disambiguates(request.subject, region, (ref for ref in focus_prose if ref.location in cited))):
+            outcome.status = IdentityStatus.REJECTED
+        elif not valid or answer.identity != IdentityStatus.UNCERTAIN:
             diagnostics.omitted["unverified_identity"] += 1
 
-    facts, supported, jobs = _extraction_jobs(
-        request.subject, trees, outcomes, models["extraction"], tokens, diagnostics,
+    facts, owners, jobs = _extraction_jobs(
+        request.subject, trees, outcomes, models["extraction"], tokens, diagnostics, other_names,
     )
     diagnostics.candidate_count += len(facts)
     diagnostics.validated_count += len(facts)
@@ -326,14 +357,14 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
                             start + SESSION_SECONDS)
         if answer is None:
             continue
-        allowed = {ref.location for ref in job.refs}
+        sent_owners = {ref.location: owners[ref.location] for ref in job.refs}
         diagnostics.candidate_count += len(answer.exposures)
         for candidate in answer.exposures:
-            verified, reason = extraction.validate_candidate(candidate, documents, allowed, supported)
+            verified, reason = extraction.validate_candidate(candidate, documents, sent_owners)
             if verified is None:
                 diagnostics.omitted[reason] += 1
             else:
-                facts.extend(verified)
+                facts.append(verified)
                 diagnostics.validated_count += 1
     return facts
 
@@ -344,7 +375,7 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
     if len(trees) != len(request.documents):
         raise ValueError("Duplicate profiling document source_id")
     diagnostics = Diagnostics()
-    outcomes, pending = _prepare(request, trees, diagnostics)
+    outcomes, other_names, pending = _prepare(request, trees, diagnostics)
     errors = []
     default, models = _models()
     approval = _APPROVAL.get()
@@ -359,9 +390,9 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
 
     async def run():
         if session is None:
-            return await _hybrid(request, trees, outcomes, pending, diagnostics, errors, None, models, tokens, blocked)
+            return await _hybrid(request, trees, outcomes, pending, diagnostics, errors, None, models, tokens, blocked, other_names)
         async with session:
-            return await _hybrid(request, trees, outcomes, pending, diagnostics, errors, session, models, tokens, blocked)
+            return await _hybrid(request, trees, outcomes, pending, diagnostics, errors, session, models, tokens, blocked, other_names)
 
     facts = runner(run()) if runner else asyncio.run(run())
     verified = extraction.build_exposures(facts)

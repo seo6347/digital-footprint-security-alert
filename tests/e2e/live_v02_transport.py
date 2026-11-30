@@ -14,7 +14,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from dfsa.modules.profiling.llm_adapter import CALL_SECONDS, GATEWAY, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
+from dfsa.modules.profiling.llm_adapter import (
+    CALL_SECONDS, GATEWAY, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, current_call_deadline,
+)
 from dfsa.modules.explorer._types import FetchError, FetchProblem
 from dfsa.modules.explorer.transport import PinnedHTTPS
 from dfsa.modules.explorer.url_policy import check_url_text
@@ -133,14 +135,38 @@ class GatewayTransport(httpx.AsyncBaseTransport):
             or request.method != "POST" or str(request.url) != GATEWAY
         ):
             raise LivePolicyError("Only the approved Gateway POST is allowed", PolicyReason.GATEWAY_ENDPOINT)
+        started = monotonic()
+        timeout = request.extensions.get("timeout", {}).get("read")
+        deadline = started + min(CALL_SECONDS, timeout if timeout is not None else CALL_SECONDS)
+        active = current_call_deadline.get()
+        if active is not None:
+            deadline = min(deadline, active)
         body = await request.aread()
         if len(body) > MAX_REQUEST_BYTES:
             raise LivePolicyError("Gateway request exceeded the byte limit", PolicyReason.BODY_LIMIT)
-        timeout = request.extensions.get("timeout", {}).get("read")
-        deadline = monotonic() + min(CALL_SECONDS, timeout if timeout is not None else CALL_SECONDS)
-        return await asyncio.to_thread(self._post, request, body, deadline)
+        if monotonic() >= deadline:
+            raise httpx.ReadTimeout("Gateway deadline before POST", request=request)
+
+        # The pinned connection shares the absolute deadline through DNS, TLS and reads.
+        # Drain a cancelled worker before the pipeline can start the next POST.
+        worker = asyncio.create_task(asyncio.to_thread(self._post, request, body, deadline))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            while True:
+                try:
+                    await asyncio.shield(worker)
+                    break
+                except asyncio.CancelledError:
+                    if worker.cancelled():
+                        break
+                except Exception:
+                    break
+            raise
 
     def _post(self, request, body, deadline):
+        if monotonic() >= deadline:
+            raise httpx.ReadTimeout("Gateway deadline before POST", request=request)
         headers = {name: request.headers[name] for name in (
             "authorization", "content-type", "accept", "accept-encoding",
         )}

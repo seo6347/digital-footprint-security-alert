@@ -194,6 +194,7 @@ class MindlogicSession:
         if remaining <= 0:
             return result("timeout")
         self._calls += 1
+        deadline_token = current_call_deadline.set(deadline)
         try:
             async with asyncio.timeout(remaining):
                 async with self._client.stream(
@@ -230,6 +231,8 @@ class MindlogicSession:
             return result("timeout")
         except httpx.RequestError:
             return result("network_error")
+        finally:
+            current_call_deadline.reset(deadline_token)
 
         if monotonic() >= deadline:
             return result("timeout")

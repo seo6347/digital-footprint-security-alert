@@ -1,5 +1,6 @@
 """Offline checks for the approved v0.2 Live Runner."""
 
+import asyncio
 import io
 import json
 import logging
@@ -8,6 +9,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 from email.message import Message
 from types import SimpleNamespace
+from threading import Event
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
@@ -467,3 +469,64 @@ def test_gateway_transport_posts_once_and_never_follows_redirect(monkeypatch, of
     url, sent = calls[0]
     assert url == live_v02_transport.GATEWAY
     assert sent["body"] == b"{}"
+
+
+def test_gateway_uses_absolute_deadline_and_drains_cancelled_post(monkeypatch, offline_async_runner):
+    live = live_v02_transport.LiveTransport(SiteScope(SITE), gateway_approved=True)
+    live.stage = "profiling"
+    transport = live_v02_transport.GatewayTransport(live)
+    request = httpx.Request("POST", live_v02_transport.GATEWAY, content=b"{}",
+                            extensions={"timeout": {"read": 20}})
+    started, release, finished = Event(), Event(), Event()
+    deadlines = []
+
+    def post(req, body, deadline):
+        deadlines.append(deadline)
+        started.set()
+        try:
+            assert release.wait(2)
+            return httpx.Response(200)
+        finally:
+            finished.set()
+
+    async def exercise():
+        deadline = monotonic() + 2
+        token = live_v02_transport.current_call_deadline.set(deadline)
+        try:
+            task = asyncio.create_task(transport.handle_async_request(request))
+            assert await asyncio.to_thread(started.wait, 2)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done() and not finished.is_set()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert finished.is_set()
+            assert deadlines == [deadline]
+        finally:
+            release.set()
+            live_v02_transport.current_call_deadline.reset(token)
+
+    monkeypatch.setattr(transport, "_post", post)
+    offline_async_runner.run(exercise())
+
+
+def test_expired_gateway_deadline_prevents_dispatch(monkeypatch, offline_async_runner):
+    live = live_v02_transport.LiveTransport(SiteScope(SITE), gateway_approved=True)
+    live.stage = "profiling"
+    transport = live_v02_transport.GatewayTransport(live)
+    request = httpx.Request("POST", live_v02_transport.GATEWAY, content=b"{}")
+    monkeypatch.setattr(transport, "_post", lambda *args: pytest.fail("expired POST dispatched"))
+
+    async def exercise():
+        token = live_v02_transport.current_call_deadline.set(monotonic() - 1)
+        try:
+            with pytest.raises(httpx.ReadTimeout):
+                await transport.handle_async_request(request)
+        finally:
+            live_v02_transport.current_call_deadline.reset(token)
+
+    offline_async_runner.run(exercise())

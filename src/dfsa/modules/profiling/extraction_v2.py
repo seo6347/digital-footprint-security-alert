@@ -9,7 +9,7 @@ from dfsa.contracts.common import ExposureType
 from dfsa.contracts.profiling import Exposure, ExposureSource
 
 from ._structure import _normalize
-from .identity_v2 import _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, references
+from .identity_v2 import _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references
 from .llm_tasks import Reference, check_reference, normalize_value, valid_email_value
 
 _LABELS = {
@@ -17,10 +17,9 @@ _LABELS = {
     "role": ("identity", "role"), "title": ("identity", "role"), "직책": ("identity", "role"),
     "email": ("contact", "email"), "e-mail": ("contact", "email"), "이메일": ("contact", "email"),
     "전자 우편": ("contact", "email"),
-    **dict.fromkeys(_ORG_LABELS, ("affiliation", "university")),
-    **dict.fromkeys(_LAB_LABELS, ("affiliation", "laboratory")),
     "advisor": ("relationship", "advisor"), "지도교수": ("relationship", "advisor"),
-    "supervisor": ("relationship", "advisor"),
+    **dict.fromkeys(("academic supervisor", "thesis supervisor", "doctoral supervisor",
+                     "논문 지도교수", "박사 지도교수"), ("relationship", "advisor")),
     "publication": ("activity", None), "paper": ("activity", None),
     "activity": ("activity", None), "project": ("activity", None), "프로젝트": ("activity", None),
     "research interests": ("interest", None), "research interest": ("interest", None),
@@ -29,10 +28,27 @@ _LABELS = {
     "project period": ("temporal", None), "education period": ("temporal", None),
     "employment period": ("temporal", None), "기간": ("temporal", None),
 }
-_NARRATIVE = (
-    (r"presented|published|participated in|worked on", "activity"),
-    (r"studies|researches|is interested in", "interest"),
+# Select subject-owned text without assigning an Exposure type or value.
+_OWNED_PROSE = re.compile(
+    r"(?P<owner>.+?)(?: (?:presented|published|participated in|worked on|"
+    r"studies|researches|is interested in|is affiliated with|is a member of|works at|studies at) .+"
+    r"|['’]s (?:research|work) .+|의 (?:주요 )?(?:연구|관심) .+)", re.I,
 )
+_MIXED_PROSE = re.compile(
+    r"\b(?:with|and|by|for|whose|also|alongside|coauthors?|team|office|professor)\b|\bDr\."
+    r"|함께|공동|공용|다른 사람|동료|연구팀|연구진|연락처|담당자|에게|및", re.I,
+)
+_PROSE_EVIDENCE = {
+    ExposureType.ACTIVITY: (
+        r"(?P<owner>.+?) (?:presented|published|participated in|worked on) (?P<value>.+?)",
+    ),
+    ExposureType.INTEREST: (
+        r"(?P<owner>.+?) (?:studies|researches|is interested in) (?P<value>.+?)",
+        r"(?P<owner>.+?)['’]s research (?:centers|focuses) on (?P<value>.+?)",
+        r"(?P<owner>.+?)의 (?:주요 )?연구 (?:주제|관심 분야)는 (?P<value>.+?)(?:입니다|이다)",
+    ),
+}
+_QUOTED = {'"': '"', "“": "”", "‘": "’", "「": "」", "『": "』"}
 _PERIOD = re.compile(r"(?:19|20)\d{2}(?:[-/.]\d{1,2})?(?:\s*(?:[-–~]|to)\s*(?:(?:19|20)\d{2}(?:[-/.]\d{1,2})?|present))?", re.I)
 _HANDLE = re.compile(r"@?[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 _GENERIC = {"none", "unknown", "n/a", "-", "없음", "미정"}
@@ -96,55 +112,68 @@ def _account_link_matches(doc, field):
 
 
 def statements(doc, region):
-    """Supported evidence grammar. Prose is eligible for validated LLM proposals."""
+    """Generate rule candidates from explicitly labeled fields and the name anchor."""
     email_values = {field.value.rstrip(".").casefold() for field in region.fields
                     if _LABELS.get(field.label) == ("contact", "email")}
     for field in region.fields:
-        if taxonomy := _LABELS.get(field.label):
-            if taxonomy == ("contact", "email") and len(email_values) != 1:
-                continue
-            if taxonomy[0] == "account" and not _account_link_matches(doc, field):
-                continue
-            if fact := _fact(doc, *taxonomy, field.value, field.indices):
-                yield fact, True
+        taxonomy = _LABELS.get(field.label)
+        if field.label in _ORG_LABELS | _LAB_LABELS:
+            taxonomy = ("affiliation", organization_subtype(field.label, field.value))
+        if not taxonomy and field.indices == region.anchor_indices and _normalize(field.value) == region.name:
+            taxonomy = ("identity", "name")
+        if not taxonomy or (taxonomy == ("contact", "email") and len(email_values) != 1):
             continue
-        if field.label:
+        if taxonomy[0] == "account" and not _account_link_matches(doc, field):
             continue
-        if field.indices == region.anchor_indices and _normalize(field.value) == region.name:
-            if fact := _fact(doc, "identity", "name", field.value, field.indices):
-                yield fact, True
-        raw = field.value
-        if (match := _PERSON_STATEMENT.fullmatch(raw)) and _normalize(match[1]) == region.name:
-            subtype = ("laboratory" if re.search(r"\b(?:lab|laboratory)\b|연구실$", match[2], re.I)
-                       else "university")
-            if fact := _fact(doc, "affiliation", subtype, match[2], field.indices):
-                yield fact, False
-        for verbs, type_ in _NARRATIVE:
-            match = re.fullmatch(rf"(.+?) (?:{verbs}) (.+?)[.]?", raw, re.I)
-            if match and _normalize(match[1]) == region.name:
-                if fact := _fact(doc, type_, None, match[2], field.indices):
-                    yield fact, False
+        if fact := _fact(doc, *taxonomy, field.value, field.indices):
+            yield fact
 
 
-def validate_candidate(candidate, documents, allowed, facts):
+def prose_context(doc, region):
+    """Select whole, single-owner text units; keep all original coordinates."""
+    for field in region.fields:
+        if field.label or len(field.indices) != 1:
+            continue
+        match = _OWNED_PROSE.fullmatch(field.value)
+        if match and _normalize(match["owner"]) == region.name:
+            if _MIXED_PROSE.search(field.value[match.end("owner"):]):
+                yield None
+            else:
+                yield references(doc, field.indices)[0]
+
+
+def _supports(candidate, value, original, owner):
+    sentence = original.strip().removesuffix(".")
+    if candidate.relation is not None:
+        return False
+    if candidate.type == ExposureType.AFFILIATION:
+        match = _PERSON_STATEMENT.fullmatch(sentence)
+        return bool(match and _normalize(match[1]) == owner and match[2] == value
+                    and candidate.subtype == organization_subtype("", match[2]))
+    if candidate.subtype is not None:
+        return False
+    for pattern in _PROSE_EVIDENCE.get(candidate.type, ()):
+        match = re.fullmatch(pattern, sentence, re.I)
+        if match and _normalize(match["owner"]) == owner:
+            stated = match["value"]
+            if len(stated) > 2 and _QUOTED.get(stated[0]) == stated[-1]:
+                stated = stated[1:-1]
+            if stated == value and _normalize(stated) not in _GENERIC and not re.match(r"not\b", stated, re.I):
+                return True
+    return False
+
+
+def validate_candidate(candidate, documents, owners):
     refs = candidate.evidence
     if any(not check_reference(documents, ref).quote_matches for ref in refs):
         return None, "invalid_reference"
-    cited = {ref.location for ref in refs}
-    if not cited <= allowed:
+    if any(ref.location not in owners for ref in refs):
         return None, "outside_confirmed_scope"
-    subtype = "advisor" if candidate.type == ExposureType.RELATIONSHIP and candidate.relation == "advisor" else candidate.subtype
-    value = _value(candidate.value, subtype, tuple(ref.quote for ref in refs))
-    key = candidate.type.value, subtype or "", value, candidate.relation or ""
-    matches = []
-    for fact in facts:
-        supporting = tuple(ref for ref in fact.evidence if ref.location in cited)
-        if fact.key == key and supporting:
-            matches.append(Fact(fact.type, fact.subtype, fact.relation, fact.value, supporting))
-    if not matches:
+    value = _value(candidate.value, candidate.subtype, tuple(ref.quote for ref in refs))
+    supporting = tuple(ref for ref in refs if _supports(candidate, value, ref.quote, owners[ref.location]))
+    if not supporting:
         return None, "unsupported_statement"
-    # Additional citations can corroborate attribution but cannot invent a value.
-    return matches, None
+    return Fact(candidate.type.value, candidate.subtype, candidate.relation, value, supporting), None
 
 
 def build_exposures(facts):

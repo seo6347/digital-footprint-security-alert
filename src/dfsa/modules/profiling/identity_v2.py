@@ -23,6 +23,25 @@ _PERSON_STATEMENT = re.compile(
 _ALIAS_STATEMENT = re.compile(r"(.+?) (?:is also known as|publishes as) (.+?)[.]?", re.I)
 _LAB_STATEMENT = re.compile(r"(.+?) (?:is part of|belongs to|is a laboratory at) (.+?)[.]?", re.I)
 
+# Review eligibility is broader than the explicit statements accepted as proof.
+_REVIEW_PROSE = re.compile(r"(?P<owner>.+?) (?:is pursuing .+ at .+|is enrolled .+ at .+|is a .+? at .+|of .+ is not the .+ of .+)", re.I)
+_STUDENT_AFFILIATION = re.compile(
+    r"(?P<owner>.+?) is (?:pursuing (?:a )?(?:PhD|doctoral studies)|"
+    r"enrolled as a doctoral student|a doctoral student) at (?P<org>.+?)[.]?", re.I,
+)
+_DIFFERENT_PERSON = re.compile(
+    r"(?P<owner>.+?) of (?P<other_org>.+?) is not the "
+    r"(?P<target>.+?) of (?P<org>.+?)[.]?", re.I,
+)
+
+
+def organization_subtype(label, value):
+    if label in _LAB_LABELS or re.search(r"\b(?:lab|laboratory)\b|연구실$", value, re.I):
+        return "laboratory"
+    if label in {"university", "대학교"} or re.search(r"\b(?:university|college)\b|대학교$", value, re.I):
+        return "university"
+    return None
+
 
 @dataclass(frozen=True)
 class Field:
@@ -160,23 +179,55 @@ def region_links(doc, region):
     for field in region.fields:
         label, right = field.label, field.value
         subject = region.name
-        if label in _ORG_LABELS:
-            kind = "person_org"
-        elif label in _LAB_LABELS:
-            kind = "person_lab"
+        if label in _ORG_LABELS | _LAB_LABELS:
+            kind = "person_lab" if organization_subtype(label, right) == "laboratory" else "person_org"
         elif label in _ALIAS_LABELS:
             kind = "alias"
         elif label in {"email", "e-mail", "이메일", "전자 우편"} and valid_email_value(right.removesuffix(".")):
             kind, right = "email", right.removesuffix(".")
         elif not label and (match := _PERSON_STATEMENT.fullmatch(right)) and _normalize(match[1]) == subject:
             right = match[2]
-            kind = "person_lab" if re.search(r"\b(?:lab|laboratory)\b|연구실$", right, re.I) else "person_org"
+            kind = "person_lab" if organization_subtype("", right) == "laboratory" else "person_org"
         else:
             continue
         indices = tuple(dict.fromkeys(region.anchor_indices + field.indices))
         if link := _link(doc, kind, subject, right, indices):
             links.append(link)
     return links
+
+
+def review_context(doc, region):
+    """Provide bounded, target-attributed identity prose before judging a link."""
+    for field in region.fields:
+        if field.label or len(field.indices) != 1:
+            continue
+        match = _REVIEW_PROSE.fullmatch(field.value)
+        if match and _normalize(match["owner"]) == region.name:
+            yield references(doc, field.indices)[0]
+
+
+def cited_affiliations(doc, region, citations):
+    for ref in citations:
+        match = _STUDENT_AFFILIATION.fullmatch(ref.quote.strip())
+        if match and _normalize(match["owner"]) == region.name:
+            indices = tuple(dict.fromkeys((*region.anchor_indices, ref.text_id)))
+            if link := _link(doc, "person_org", region.name, match["org"], indices):
+                yield link
+
+
+def disambiguates(subject, region, refs):
+    name, org = _normalize(subject.name), _normalize(subject.organization)
+    if region.name != name:
+        return False
+    for ref in refs:
+        match = _DIFFERENT_PERSON.fullmatch(ref.quote.strip())
+        if match and (
+            _normalize(match["owner"]) == _normalize(match["target"]) == name
+            and _normalize(match["org"]) == org and _normalize(match["other_org"]) != org
+            and organization_subtype("", match["other_org"]) == "university"
+        ):
+            return True
+    return False
 
 
 def aliases(subject, links):
