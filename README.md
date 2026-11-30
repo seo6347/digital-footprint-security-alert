@@ -195,6 +195,18 @@ python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scop
 
 Gateway 승인이 빠지면 검색 전에 중단합니다. 입력 이메일은 로컬 동일인 판단에 사용합니다. 기본 Profiling 보고서에는 문서별 상태, Rule·LLM 판정 수, 호출 수·시간·토큰, 추출 후보·검증 수, Exposure 유형별 건수, 안전한 제외 코드가 포함됩니다. 실제 값·인용은 승인된 로컬 터미널에서만 `--details`로 확인합니다.
 
+### Gateway 없는 Identity 사전 진단
+
+대상과 사이트가 승인된 로컬 환경에서 아래 명령으로 검색과 탐색을 수행한 뒤 B의 Identity 전처리만 확인할 수 있습니다. Gateway 키와 Gateway 승인은 필요하지 않습니다. 이 모드는 Gateway 세션을 열지 않으며 Exposure 추출을 생략합니다. 사이트 접근과 검색 제공자의 기존 승인 절차는 적용됩니다.
+
+```powershell
+python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --identity-diagnostics-only --site-url "$env:DFSA_V02_EXPLORER_SCOPE"
+```
+
+`stages.profiling.output.diagnostics.identity_documents`에서 문서의 처리 순번, 대상 이름 발견 여부, 앵커 및 후보 영역 수, 검토에 쓸 수 있는 원문 단위 수와 고정 원인 코드를 확인합니다. 예를 들어 `target_anchor_not_found`는 본문에서는 이름을 찾았지만 개인 앵커로 인정된 블록을 찾지 못했다는 뜻입니다. `insufficient_independent_evidence`는 적격 앵커 이후 독립 식별 맥락이 부족했고, `unsafe_review_context`는 관련 맥락이 전송 필터를 통과하지 못했다는 뜻입니다. `llm_review_eligible`와 `gateway_disabled_for_diagnostics`가 함께 있으면 정상 승인 실행에서 검토할 후보가 있다는 뜻입니다. 대상·타인의 이름, URL, 원문, 키는 이 출력에 포함되지 않습니다.
+
+정상 승인 실행에서는 위 Gateway 승인 명령을 사용합니다. `llm_calls.identity`는 Identity 요청 수이고, `contributions`는 모델로 확정한 영역 수, Rule Exposure 수, LLM 후보·검증 통과 수 및 Rule 결과에 없던 고유 Exposure 수를 구분합니다. 동일인 판단은 원문에서 함께 표시된 한영 이름과 조직의 전체 명칭·약칭을 지원합니다. 이름만 일치하거나 약칭만 일치하거나 같은 사이트에 있다는 사유만으로 확정하지 않습니다.
+
 ## ST3 학교 LLM 합성 파일럿 v4
 
 v4는 Task별로 모델을 비교합니다. `identity`는 입력 대상의 동일인 상태와 근거를 확인합니다. `extraction`은 확인된 인물 영역을 고정 입력으로 받아 Exposure를 추출합니다. 두 Task는 각각 필수 사례 5개를 사용하며, 실제 Explorer Parser로 처리한 합성 문서만 전송합니다. 실제 Hybrid Profiling은 위 ST4·ST5 절차로 검증합니다. 공통 `MindlogicSession`의 호출별 모델 지정과 구조화 응답 검증을 그대로 사용합니다.

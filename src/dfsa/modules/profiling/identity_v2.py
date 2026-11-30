@@ -36,6 +36,50 @@ _DIFFERENT_PERSON = re.compile(
 )
 
 
+_PARENTHETICAL = re.compile(r"([^()（）]+?)\s*[(（]([^()（）]+)[)）]")
+_HANGUL_NAME = re.compile(r"[가-힣]{2,8}(?: [가-힣]{1,6})?")
+_LATIN_NAME = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?:[ ,]+[A-Za-z][A-Za-z'’.-]*){1,4}")
+_ORG_CODE = re.compile(r"[A-Z][A-Z0-9&.-]{1,11}")
+_SHARED_CONTAINER = {"people", "directory", "team", "members", "people-list", "team-list"}
+_PROFILE_REVIEW = re.compile(
+    r"^(?:I\b|저는\s).*(?:PhD|doctoral|stud\w*|enroll\w*|affiliat\w*|work\w*|소속|재학|박사|연구원)", re.I,
+)
+_PROFILE_AFFILIATION = re.compile(
+    r"I am (?:pursuing a PhD at|a (?:PhD|doctoral) student at|affiliated with) (.+?)[.]?", re.I,
+)
+
+
+def _name_pair(value):
+    match = _PARENTHETICAL.fullmatch(value.strip())
+    if not match:
+        return None
+    left, right = (part.strip() for part in match.groups())
+    if (_HANGUL_NAME.fullmatch(left) and _LATIN_NAME.fullmatch(right)
+            or _LATIN_NAME.fullmatch(left) and _HANGUL_NAME.fullmatch(right)):
+        return _normalize(left), _normalize(right)
+    return None
+
+
+def _organization_terms(value):
+    match = _PARENTHETICAL.fullmatch(value.strip())
+    if match:
+        left, right = (part.strip() for part in match.groups())
+        if _ORG_CODE.fullmatch(right) and not _ORG_CODE.fullmatch(left):
+            return frozenset((_normalize(left),))
+        if _ORG_CODE.fullmatch(left) and not _ORG_CODE.fullmatch(right):
+            return frozenset((_normalize(right),))
+    return frozenset()
+
+
+def contains_name(text, names):
+    normalized = _normalize(text)
+    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", normalized) for name in names)
+
+
+def _shared_container(block):
+    classes = (dict(block.attributes).get("class") or "").casefold().split()
+    return bool(_SHARED_CONTAINER.intersection(classes))
+
 def organization_subtype(label, value):
     if label in _LAB_LABELS or re.search(r"\b(?:lab|laboratory)\b|연구실$", value, re.I):
         return "laboratory"
@@ -67,11 +111,16 @@ class Link:
     left: str
     right: str
     refs: frozenset[tuple[str, int, int]]
+    variants: frozenset[str] = frozenset()
+
+    def matches_organization(self, value):
+        return self.right == value or value in self.variants
 
 
 def references(doc, indices):
     return tuple(Reference(document_id=doc.source_id, block_id=doc.texts[i].block_id,
-                           text_id=i, quote=doc.texts[i].raw_text) for i in indices)
+                           text_id=i, quote=doc.texts[i].raw_text)
+                 for i in indices if doc.texts[i].raw_text.strip())
 
 
 def _field(tree, unit, by_block):
@@ -101,25 +150,65 @@ def index_document(document):
     return _Document(document)
 
 
-def discover(tree, subject, known_names):
+
+@dataclass
+class Discovery:
+    name_present: bool = False
+    target_anchors: int = 0
+
+
+def _known_display_name(raw, known_names, preferred=None):
+    normalized = _normalize(raw)
+    if normalized in known_names:
+        return normalized
+    pair = _name_pair(raw)
+    if pair:
+        if preferred in pair and preferred in known_names:
+            return preferred
+        return next((name for name in pair if name in known_names), None)
+    return None
+
+def discover(tree, subject, known_names, diagnostic=None):
     by_block = {}
     for unit in tree.units:
         by_block.setdefault(unit.block_id, []).append(unit)
     expected = _normalize(subject.name)
     names = []
+    seen_containers = set()
+    link_units = {link.text_indices for link in tree.document.links if link.text_indices}
     for unit in tree.units:
+        containers = {bid for bid in tree.paths[unit.block_id]
+                      if _person(tree.blocks[bid]) or tree.blocks[bid].tag == "article"}
+        leading = containers - seen_containers
+        seen_containers.update(containers)
+        leads_profile = any(_person(tree.blocks[bid]) for bid in leading)
+        leads_linked_article = bool(leading) and unit.indices in link_units
         name = _name(unit, tree, expected)
         if name in _SECTIONS:
             name = None
         field = _field(tree, unit, by_block)
-        if field and field.label:
+        if not field:
+            continue
+        if field.label:
             name = (_normalize(field.value) if field.label in _NAME_LABELS | {"author", "speaker"} else None)
-        if name:
-            names.append((unit, name))
-        elif field and not field.label:
+        raw_parts = [tree.document.texts[index].raw_text for index in unit.indices]
+        joined = " ".join(raw_parts)
+        displayed = (_known_display_name(field.value, known_names, expected)
+                     or _known_display_name(joined, known_names, expected))
+        if diagnostic and (displayed or contains_name(field.value, known_names)
+                           or contains_name(joined, known_names)):
+            diagnostic.name_present = True
+        # A name-only leading unit can be an inline link or a split text run.
+        if name or (not field.label and displayed and (leads_profile or leads_linked_article)):
+            name = displayed or name
+        elif not field.label:
             match = _PERSON_STATEMENT.fullmatch(field.value) or _ALIAS_STATEMENT.fullmatch(field.value)
             if match and _normalize(match[1]) in known_names:
-                names.append((unit, _normalize(match[1])))
+                name = _normalize(match[1])
+        if name:
+            names.append((unit, name))
+            if diagnostic and name in known_names:
+                diagnostic.target_anchors += 1
 
     regions = []
     for anchor, name in names:
@@ -128,22 +217,24 @@ def discover(tree, subject, known_names):
             continue
         root = anchor.block_id
         for candidate in roots:
-            if (root != anchor.block_id and not _person(tree.blocks[candidate])
-                    and tree.blocks[candidate].tag not in {"article", "li", "tr"}):
+            block = tree.blocks[candidate]
+            if _shared_container(block):
                 break
             descendants = tree.descendants[candidate]
             if any(other != anchor and other.block_id in descendants for other, _ in names):
                 break
             if candidate in tree.ambiguous_lists or any(
                 bid != candidate and (
-                    _person(tree.blocks[bid]) or _chrome(tree.blocks[bid])
+                    _person(tree.blocks[bid]) or _chrome(tree.blocks[bid]) or _shared_container(tree.blocks[bid])
                     or tree.blocks[bid].tag in {"article", "li", "tr"} or bid in tree.named_lists
                 ) for bid in descendants
             ):
                 break
-            root = candidate
-            if _person(tree.blocks[root]) or tree.blocks[root].tag in {"article", "li", "tr"}:
+            if _person(block) or block.tag in {"article", "li", "tr"}:
+                root = candidate
                 break
+            if root == anchor.block_id:
+                root = candidate
         if root == anchor.block_id and tree.blocks[root].tag not in {"article", "li", "tr"} and not _person(tree.blocks[root]):
             # A bounded statement can prove a fact without granting neighboring blocks.
             if not _PERSON_STATEMENT.fullmatch(_field(tree, anchor, by_block).value):
@@ -159,7 +250,8 @@ def _link(doc, kind, left, right, indices):
     refs = references(doc, indices)
     if not refs or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs):
         return None
-    return Link(kind, _normalize(left), _normalize(right), frozenset(ref.location for ref in refs))
+    variants = _organization_terms(right) if kind in {"person_org", "lab_org"} else frozenset()
+    return Link(kind, _normalize(left), _normalize(right), frozenset(ref.location for ref in refs), variants)
 
 
 def context_links(tree):
@@ -178,6 +270,11 @@ def context_links(tree):
 def region_links(doc, region):
     links = []
     for field in region.fields:
+        if field.indices == region.anchor_indices:
+            spaced = " ".join(doc.texts[index].raw_text for index in field.indices)
+            pair = _name_pair(field.value) or _name_pair(spaced)
+            if pair and (link := _link(doc, "alias", pair[0], pair[1], field.indices)):
+                links.append(link)
         label, right = field.label, field.value
         subject = region.name
         if label in _ORG_LABELS | _LAB_LABELS:
@@ -197,22 +294,46 @@ def region_links(doc, region):
     return links
 
 
-def review_context(doc, region):
+def standalone_profile(tree, region):
+    """Require an explicit profile and no other substantive document body."""
+    root = tree.blocks[region.root]
+    attributes = dict(root.attributes)
+    classes = set((attributes.get("class") or "").casefold().split())
+    schema_person = (attributes.get("itemtype") or "").rstrip("/") in {
+        "https://schema.org/Person", "http://schema.org/Person",
+    }
+    if not (classes & {"profile", "profile-card", "personal-profile"} or schema_person):
+        return False
+    for bid in tree.paths[region.root]:
+        block = tree.blocks[bid]
+        if block.tag in {"ul", "ol", "li", "table", "tbody", "tr"} or _shared_container(block):
+            return False
+    if any(_person(block) and bid != region.root for bid, block in tree.blocks.items()):
+        return False
+    return all(tree.inside(unit.block_id, region.root) for unit in tree.units)
+
+def review_context(doc, region, *, standalone=False):
     """Provide bounded, target-attributed identity prose before judging a link."""
     for field in region.fields:
         if field.label or len(field.indices) != 1:
             continue
         match = _REVIEW_PROSE.fullmatch(field.value)
-        if match and _normalize(match["owner"]) == region.name:
+        if (match and _normalize(match["owner"]) == region.name
+                or standalone and _PROFILE_REVIEW.search(field.value)):
             yield references(doc, field.indices)[0]
 
 
-def cited_affiliations(doc, region, citations):
+def cited_affiliations(doc, region, citations, *, standalone=False):
     for ref in citations:
-        match = _STUDENT_AFFILIATION.fullmatch(ref.quote.strip())
-        if match and _normalize(match["owner"]) == region.name:
+        raw = ref.quote.strip()
+        match = _STUDENT_AFFILIATION.fullmatch(raw)
+        first_person = _PROFILE_AFFILIATION.fullmatch(raw) if standalone else None
+        organization = match["org"] if match and _normalize(match["owner"]) == region.name else None
+        if organization is None and first_person:
+            organization = first_person[1]
+        if organization:
             indices = tuple(dict.fromkeys((*region.anchor_indices, ref.text_id)))
-            if link := _link(doc, "person_org", region.name, match["org"], indices):
+            if link := _link(doc, "person_org", region.name, organization, indices):
                 yield link
 
 
@@ -243,10 +364,10 @@ def local_status(subject, region, links):
     name, org = _normalize(subject.name), _normalize(subject.organization)
     email = _normalize(str(subject.email)) if subject.email else None
     emails = {link.right for link in links if link.kind == "email"}
-    orgs = {link.right for link in links if link.kind == "person_org"}
-    if (email and emails - {email}) or len(emails) > 1 or orgs - {org}:
+    orgs = [link for link in links if link.kind == "person_org"]
+    if (email and emails - {email}) or len(emails) > 1 or any(not link.matches_organization(org) for link in orgs):
         return IdentityStatus.UNCERTAIN, True
-    if region.name == name and (org in orgs or email in emails):
+    if region.name == name and (orgs or email in emails):
         return IdentityStatus.CONFIRMED, False
     return IdentityStatus.UNCERTAIN, False
 
@@ -259,8 +380,8 @@ def proof(subject, region, local, context, cited):
     if region.name not in aliases(subject, context + local):
         return False
     labs = {link.right for link in local if link.kind == "person_lab"}
-    return any(link.kind == "person_org" and link.right == org for link in local) or any(
-        link.kind == "lab_org" and link.left in labs and link.right == org for link in context
+    return any(link.kind == "person_org" and link.matches_organization(org) for link in local) or any(
+        link.kind == "lab_org" and link.left in labs and link.matches_organization(org) for link in context
     )
 
 
@@ -269,8 +390,10 @@ def linked_profile(doc, region, confirmed_profiles):
     """A link on the named anchor can bind it to an independently confirmed profile."""
     for link in doc.links:
         if (not link.text_indices or not set(link.text_indices) <= set(region.anchor_indices)
-                or _normalize(link.text) != region.name
                 or dict(link.attributes).get("href") != link.href):
+            continue
+        spaced = " ".join(doc.texts[index].raw_text for index in link.text_indices)
+        if not any(_known_display_name(value, {region.name}) for value in (link.text, spaced)):
             continue
         if any(not check_reference({doc.source_id: doc}, ref).quote_matches
                for ref in references(doc, link.text_indices)):

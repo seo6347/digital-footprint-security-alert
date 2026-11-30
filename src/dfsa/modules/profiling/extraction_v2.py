@@ -8,8 +8,10 @@ from urllib.parse import urlsplit
 from dfsa.contracts.common import ExposureType
 from dfsa.contracts.profiling import Exposure, ExposureSource
 
-from ._structure import _HEADINGS, _normalize, _person
-from .identity_v2 import _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references
+from ._structure import _HEADINGS, _normalize
+from .identity_v2 import (
+    _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references, standalone_profile,
+)
 from .llm_tasks import Reference, check_reference, normalize_value, valid_email_value
 
 _LABELS = {
@@ -132,28 +134,6 @@ class ProseContext:
     def refs(self):
         headings = (self.heading,) if self.heading else ()
         return self.anchors + headings + (self.body,)
-
-
-def standalone_profile(tree, region):
-    """Require an explicit profile and no other substantive document body."""
-    root = tree.blocks[region.root]
-    attributes = dict(root.attributes)
-    classes = set((attributes.get("class") or "").casefold().split())
-    schema_person = (attributes.get("itemtype") or "").rstrip("/") in {
-        "https://schema.org/Person", "http://schema.org/Person",
-    }
-    if not (classes & {"profile", "profile-card", "personal-profile"} or schema_person):
-        return False
-    for bid in tree.paths[region.root]:
-        block = tree.blocks[bid]
-        markers = (dict(block.attributes).get("class") or "").casefold().split()
-        if block.tag in {"ul", "ol", "li", "table", "tbody", "tr"} or {
-            "people", "directory", "team", "members", "people-list", "team-list",
-        }.intersection(markers):
-            return False
-    if any(_person(block) and bid != region.root for bid, block in tree.blocks.items()):
-        return False
-    return all(tree.inside(unit.block_id, region.root) for unit in tree.units)
 
 
 def _section_heading(tree, region, block_id, headings):

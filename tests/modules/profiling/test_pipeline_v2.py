@@ -161,6 +161,7 @@ def test_identity_budget_reserves_extraction_and_preserves_earlier_results(gatew
     result, calls, diagnostics = gateway(request_for(*docs), answer)
     assert result.status == "partial_success"
     assert diagnostics.calls == {"identity": 6, "extraction": 1}
+    assert diagnostics.document_identity["src_7"].reasons["budget_exhausted"] == 1
     assert ["focus" in payload for _, payload in calls] == [True] * 6 + [False]
     assert {err.source_id for err in result.errors} == {"src_7", "src_8"}
 
@@ -194,6 +195,10 @@ def test_oversized_identity_job_is_recorded_without_transmitting(gateway):
     assert not calls
     assert result.status == "partial_success"
     assert result.errors[0].code == "PROFILING_IDENTITY_REQUEST_TOO_LARGE"
+    observed = []
+    with pipeline.local_identity_diagnostics(observed.append):
+        pipeline.run_profiling(request_for(profile, about))
+    assert observed[0].document_identity["src_1"].reasons["request_too_large"] == 1
 
 
 def test_mixed_prose_and_page_instructions_do_not_reach_gateway(gateway):
@@ -398,6 +403,10 @@ def test_standalone_profile_adds_multiblock_and_first_person_facts(gateway, monk
         "Research topics", "C++ Programming",
     }
     assert diagnostics.omitted["unsupported_statement"] == 6
+    assert diagnostics.contributions == {
+        "rule_exposures": 2, "llm_extraction_candidates": 17,
+        "llm_validated_candidates": 11, "llm_added_unique_exposures": 11,
+    }
 
 
 def test_member_directory_never_uses_first_person_attribution(gateway):
@@ -430,3 +439,101 @@ def test_single_rendered_directory_entry_does_not_enable_implicit_context(gatewa
     result, calls, _ = gateway(request_for(doc), lambda _: pytest.fail("directory prose was sent"))
     assert result.sources[0].identity_status == "confirmed"
     assert not calls and all(exposure.type != "interest" for exposure in result.exposures)
+
+
+@pytest.mark.parametrize("name", ["예시인", "Example Person"])
+def test_local_identity_matches_explicit_bilingual_name_and_full_org(gateway, name):
+    doc = document("""
+        <article class="profile"><div><a href="/profile"><span>예시인</span>
+        <span>(Example</span><span>Person)</span></a></div>
+        <div><div><p>University: Example University (EU)</p></div></div></article>
+    """)
+    subject = SUBJECT.model_copy(update={"name": name})
+    result, calls, diagnostics = gateway(request_for(doc, subject=subject), lambda _: pytest.fail("Rule should decide"))
+    assert not calls
+    assert result.sources[0].identity_status == "confirmed"
+    trace = diagnostics.document_identity[doc.source_id]
+    assert trace.discovery.target_anchors == trace.candidate_regions == 1
+    assert trace.reasons["rule_confirmed"] == 1
+
+
+def test_first_person_review_in_independent_profile_requires_cited_affiliation(gateway):
+    proper = "<p>I am a doctoral student at Example University.</p>"
+    vague = "<p>I am planning to study at Example University.</p>"
+    template = '<article class="profile"><h1>Example Person</h1>{}</article>'
+    docs = (document(template.format(proper)), document(template.format(vague), "src_2"))
+
+    def answer(data):
+        if "focus" in data:
+            return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+        return completion({"exposures": []})
+
+    result, calls, diagnostics = gateway(request_for(*docs), answer)
+    assert diagnostics.calls == {"identity": 2, "extraction": 1}
+    assert len(calls) == 3
+    assert [source.identity_status for source in result.sources] == ["confirmed", "uncertain"]
+    assert diagnostics.contributions["llm_confirmed_regions"] == 1
+    assert diagnostics.document_identity["src_2"].reasons["llm_proof_unverified"] == 1
+
+
+def test_shared_page_never_uses_first_person_identity(gateway):
+    doc = document("""
+        <main class="people"><article class="profile"><h1>Example Person</h1>
+        <p>I am a doctoral student at Example University.</p></article></main>
+    """)
+    result, calls, diagnostics = gateway(request_for(doc), lambda _: pytest.fail("shared prose was sent"))
+    assert not calls and result.sources[0].identity_status == "uncertain"
+    assert diagnostics.document_identity[doc.source_id].reasons["insufficient_independent_evidence"] == 1
+
+
+@pytest.mark.parametrize(("html", "reason"), [
+    ("<article><h1>Unrelated Person</h1></article>", "target_name_not_found"),
+    ("<main><p>News mentions Example Person.</p></main>", "target_anchor_not_found"),
+    ("<main><h1>Example Person</h1></main>", "target_region_not_found"),
+    ("<article><h1>Example Person</h1></article>", "insufficient_independent_evidence"),
+    ("<article><h1>Example Person</h1><p>University: Other University</p></article>", "identity_evidence_conflict"),
+    ("<article><h1>Example Person</h1></article><article><h1>Example Person</h1></article>", "multiple_candidate_regions"),
+    ("<article><h1>Example Person</h1><p>Example Person is pursuing a short visit at Example University "
+     "with Other Person.</p></article>", "unsafe_review_context"),
+])
+def test_identity_preflight_distinguishes_zero_call_paths(html, reason):
+    doc = document(html)
+    observations = []
+    with pipeline.local_identity_diagnostics(observations.append):
+        result = pipeline.run_profiling(request_for(doc))
+    assert result.status == "success"
+    assert result.sources[0].identity_status == "uncertain"
+    trace = observations[0].document_identity[doc.source_id]
+    assert trace.reasons[reason] > 0 and trace.reasons["llm_review_ineligible"] > 0
+    assert not observations[0].calls
+
+
+def test_explicit_alias_without_independent_context_does_not_trigger_llm(gateway):
+    doc = document("<article class='profile'><h1>Example Person</h1><p>Alias: Example Alias</p></article>")
+    result, calls, diagnostics = gateway(request_for(doc), lambda _: pytest.fail("alias alone was sent"))
+    assert not calls and result.sources[0].identity_status == "uncertain"
+    assert diagnostics.document_identity[doc.source_id].reasons["insufficient_independent_evidence"] == 1
+
+
+def test_occurrence_inside_unrelated_publication_does_not_create_profile_anchor(gateway):
+    doc = document("""
+        <article><h1>Unrelated Scholar</h1><p><a href="/person">Example Person</a></p>
+        <p>University: Example University</p></article>
+    """)
+    result, calls, diagnostics = gateway(request_for(doc), lambda _: pytest.fail("mention was sent"))
+    assert not calls and result.sources[0].identity_status == "uncertain"
+    assert diagnostics.document_identity[doc.source_id].reasons["target_anchor_not_found"] == 1
+
+
+def test_identity_preflight_plans_eligible_context_without_opening_session(monkeypatch):
+    doc = document("<article class='profile'><h1>Example Person</h1>"
+                   "<p>I am a doctoral student at Example University.</p></article>")
+    observations = []
+    monkeypatch.setattr(pipeline.MindlogicSession, "from_env", lambda **kwargs: pytest.fail("Gateway initialized"))
+    with pipeline.local_identity_diagnostics(observations.append):
+        result = pipeline.run_profiling(request_for(doc))
+    assert result.status == "success" and result.sources[0].identity_status == "uncertain"
+    assert not result.exposures and not observations[0].calls
+    trace = observations[0].document_identity[doc.source_id]
+    assert trace.review_units == 2
+    assert trace.reasons == {"llm_review_eligible": 1, "gateway_disabled_for_diagnostics": 1}

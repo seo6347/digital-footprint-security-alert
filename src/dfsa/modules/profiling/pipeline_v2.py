@@ -35,6 +35,7 @@ _PROFILE_EXTRACTION_PROMPT = EXTRACTION_PROMPT + (
 DEFAULT_MODEL = "claude-sonnet-5-5"
 IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
 _APPROVAL = ContextVar("profiling_gateway_approval", default=None)
+_IDENTITY_PREVIEW = ContextVar("identity_diagnostics_observer", default=None)
 _RETRYABLE = {"timeout", "server_error", "network_error", "rate_limit"}
 _TERMINAL = {"authentication", "insufficient_credits", "permission", "call_limit"}
 _SAFE_TEXT = re.compile(r"""[\w.,'’‘"“”「」『』 /()&+–\-:：]+""")
@@ -53,9 +54,29 @@ def approved_profiling(*, transport=None, runner=None, observer=None):
         _APPROVAL.reset(token)
 
 
+@contextmanager
+def local_identity_diagnostics(observer):
+    """Run profiling's local Identity preparation without opening a Gateway session."""
+    token = _IDENTITY_PREVIEW.set(observer)
+    try:
+        yield
+    finally:
+        _IDENTITY_PREVIEW.reset(token)
+
+
+@dataclass
+class DocumentIdentity:
+    discovery: identity.Discovery = field(default_factory=identity.Discovery)
+    candidate_regions: int = 0
+    review_units: int = 0
+    reasons: Counter = field(default_factory=Counter)
+
+
 @dataclass
 class Diagnostics:
     identity: Counter = field(default_factory=Counter)
+    document_identity: dict[str, DocumentIdentity] = field(default_factory=dict)
+    contributions: Counter = field(default_factory=Counter)
     omitted: Counter = field(default_factory=Counter)
     calls: Counter = field(default_factory=Counter)
     candidate_count: int = 0
@@ -157,20 +178,38 @@ def _prepare(request, trees, diagnostics):
         for link in identity.region_links(trees[sid].document, region) if link.kind == "alias"
     ]
     names = identity.aliases(subject, context)
-    discovered = {sid: identity.discover(tree, subject, names) for sid, tree in trees.items()}
+    diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
+    discovered = {
+        sid: identity.discover(tree, subject, names, diagnostics.document_identity[sid].discovery)
+        for sid, tree in trees.items()
+    }
     other_names = {region.name for regions in discovered.values() for region in regions
                    if region.name not in names}
     outcomes, pending = {}, []
     for sid, tree in trees.items():
         regions = discovered[sid]
+        trace = diagnostics.document_identity[sid]
         outcome = outcomes[sid] = Outcome(tree.document, IdentityStatus.UNCERTAIN)
         candidates = [region for region in regions if region.name in names]
+        trace.candidate_regions = len(candidates)
         if not candidates:
+            if not trace.discovery.name_present:
+                trace.reasons["target_name_not_found"] += 1
+            elif trace.discovery.target_anchors:
+                trace.reasons["target_region_not_found"] += 1
+            else:
+                trace.reasons["target_anchor_not_found"] += 1
+            if regions:
+                trace.reasons["candidate_name_mismatch"] += 1
+                if len(names) == 1:
+                    trace.reasons["explicit_alias_not_found"] += 1
             if len(regions) == 1 and _person(tree.blocks[regions[0].root]) and subject.email:
                 links = identity.region_links(tree.document, regions[0])
                 addresses = {link.right for link in links if link.kind == "email"}
                 if len(addresses) == 1 and _normalize(str(subject.email)) not in addresses:
                     outcome.status = IdentityStatus.REJECTED
+                    trace.reasons["rule_rejected"] += 1
+            trace.reasons["llm_review_ineligible"] += 1
             diagnostics.identity["rule"] += 1
             continue
         for region in candidates:
@@ -179,22 +218,34 @@ def _prepare(request, trees, diagnostics):
             email_match = subject.email and any(
                 link.kind == "email" and link.right == _normalize(str(subject.email)) for link in local
             )
-            raw_prose = tuple(identity.review_context(tree.document, region))
+            standalone = identity.standalone_profile(tree, region)
+            raw_prose = tuple(identity.review_context(tree.document, region, standalone=standalone))
             organization = re.escape(_normalize(subject.organization))
-            prose = tuple(ref for ref in raw_prose if _safe(ref, other_names)
-                          and re.search(rf"(?<!\w){organization}(?!\w)", _normalize(ref.quote))
-                          and not extraction._MIXED_PROSE.search(ref.quote))
+            related_prose = tuple(ref for ref in raw_prose
+                                  if re.search(rf"(?<!\w){organization}(?!\w)", _normalize(ref.quote)))
+            prose = tuple(
+                ref for ref in related_prose if _safe(ref, other_names)
+                and not extraction._MIXED_PROSE.search(
+                    re.sub(r"\baffiliated with\b", "affiliated", ref.quote, flags=re.I)
+                )
+                and not (standalone and extraction._PRIVATE.search(ref.quote))
+            )
             disambiguation = identity.disambiguates(subject, region, raw_prose)
-            prose_links = list(identity.cited_affiliations(tree.document, region, raw_prose))
+            prose_links = list(identity.cited_affiliations(tree.document, region, raw_prose, standalone=standalone))
             _, prose_conflict = identity.local_status(subject, region, local + prose_links)
-            if prose_conflict or (status == IdentityStatus.CONFIRMED and disambiguation):
+            if prose_conflict or conflict or (status == IdentityStatus.CONFIRMED and disambiguation):
+                trace.reasons["identity_evidence_conflict"] += 1
+                trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
             if status == IdentityStatus.CONFIRMED and (len(candidates) == 1 or email_match):
                 outcome.confirmed.append(region)
+                trace.reasons["rule_confirmed"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
-            if conflict or len(candidates) > 1:
+            if len(candidates) > 1:
+                trace.reasons["multiple_candidate_regions"] += 1
+                trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
             # Keep only identity links relevant to this focus and its possible lab.
@@ -203,8 +254,14 @@ def _prepare(request, trees, diagnostics):
                         if (link.kind == "lab_org" and link.left in labs)
                         or (link.kind == "alias" and region.name in (link.left, link.right)
                             and _normalize(subject.name) in (link.left, link.right))]
-            organizations = {link.right for link in relevant if link.kind == "lab_org"}
+            expected_org = _normalize(subject.organization)
+            organizations = {
+                expected_org if link.matches_organization(expected_org) else link.right
+                for link in relevant if link.kind == "lab_org"
+            }
             if len(organizations) > 1:
+                trace.reasons["identity_evidence_conflict"] += 1
+                trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
             local = [link for link in local if link.kind != "email"]
@@ -212,12 +269,18 @@ def _prepare(request, trees, diagnostics):
                      if all(_safe(ref, other_names) for ref in _refs(trees, link.refs))]
             anchor = identity.references(tree.document, region.anchor_indices)
             cited = frozenset().union(*(link.refs for link in links))
-            if (links or prose) and all(_safe(ref, other_names) for ref in anchor):
+            has_context = related_prose or any(link.kind != "alias" for link in local + relevant)
+            has_safe_context = prose or any(link.kind != "alias" for link in links)
+            if has_safe_context and anchor and all(_safe(ref, other_names) for ref in anchor):
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
                 pending.append((len(cited), _job(subject, trees, (region,), _refs(trees, cited), "identity"),
                                 local, relevant))
+                trace.review_units += len(cited)
+                trace.reasons["llm_review_eligible"] += 1
                 outcome.status = None
             else:
+                trace.reasons["unsafe_review_context" if has_context else "insufficient_independent_evidence"] += 1
+                trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
         if outcome.confirmed:
             outcome.status = IdentityStatus.CONFIRMED
@@ -233,15 +296,17 @@ def _prepare(request, trees, diagnostics):
         if len(candidates) != 1:
             continue
         region = candidates[0]
-        prose = tuple(identity.review_context(outcome.document, region))
+        standalone = identity.standalone_profile(trees[sid], region)
+        prose = tuple(identity.review_context(outcome.document, region, standalone=standalone))
         local = identity.region_links(outcome.document, region)
         _, conflict = identity.local_status(
-            subject, region, local + list(identity.cited_affiliations(outcome.document, region, prose))
+            subject, region, local + list(identity.cited_affiliations(outcome.document, region, prose, standalone=standalone))
         )
         if (not conflict and not identity.disambiguates(subject, region, prose)
                 and identity.linked_profile(outcome.document, region, confirmed_profiles)):
             outcome.status = IdentityStatus.CONFIRMED
             outcome.confirmed.append(region)
+            diagnostics.document_identity[sid].reasons["rule_confirmed_by_profile_link"] += 1
     return outcomes, other_names, sorted(
         (entry for entry in pending if not outcomes[entry[1].source_ids[0]].confirmed),
         key=lambda entry: (entry[0], entry[1].source_ids),
@@ -299,6 +364,9 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         if code is None and len(encode_request(prompt, job.payload, schema, model, tokens)) > MAX_REQUEST_BYTES:
             code = "request_too_large"
         if code is not None:
+            if task == "identity":
+                for sid in job.source_ids:
+                    diagnostics.document_identity[sid].reasons[code] += 1
             _error(errors, job.source_ids, task, code)
             return None
         diagnostics.calls[task] += 1
@@ -309,6 +377,9 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             async with asyncio.timeout(max(0, active_deadline - began)):
                 result = await client.complete(prompt, job.payload, schema, model=model)
         except TimeoutError:
+            if task == "identity":
+                for sid in job.source_ids:
+                    diagnostics.document_identity[sid].reasons["llm_call_failed"] += 1
             if active_deadline == deadline:
                 expired.add(task)
             _error(errors, job.source_ids, task, "timeout")
@@ -322,6 +393,9 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             diagnostics.llm_ms += (monotonic() - began) * 1000
         diagnostics.tokens += result.usage.total_tokens or 0
         if result.error:
+            if task == "identity":
+                for sid in job.source_ids:
+                    diagnostics.document_identity[sid].reasons["llm_call_failed"] += 1
             _error(errors, job.source_ids, task, result.error)
             if result.error in _TERMINAL:
                 terminal = result.error
@@ -341,26 +415,36 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         valid = cited <= allowed and all(check_reference(documents, ref).quote_matches
                                          for ref in answer.identity_evidence)
         outcome.status = IdentityStatus.UNCERTAIN
-        focus_prose = tuple(ref for ref in identity.review_context(outcome.document, region)
+        trace = diagnostics.document_identity[region.document_id]
+        standalone = identity.standalone_profile(trees[region.document_id], region)
+        focus_prose = tuple(ref for ref in identity.review_context(outcome.document, region, standalone=standalone)
                             if ref.location in allowed)
         has_negative = identity.disambiguates(request.subject, region, focus_prose)
-        local = local + list(identity.cited_affiliations(outcome.document, region, focus_prose))
+        local = local + list(identity.cited_affiliations(outcome.document, region, focus_prose, standalone=standalone))
         _, conflicting = identity.local_status(request.subject, region, local)
         positive = identity.proof(request.subject, region, local, context, allowed)
         if (valid and not has_negative and not conflicting and answer.identity == IdentityStatus.CONFIRMED
                 and identity.proof(request.subject, region, local, context, cited)):
             outcome.status = IdentityStatus.CONFIRMED
             outcome.confirmed.append(region)
+            trace.reasons["llm_confirmed"] += 1
+            diagnostics.contributions["llm_confirmed_regions"] += 1
         elif (valid and not positive and not conflicting and answer.identity == IdentityStatus.REJECTED
               and {ref.location for ref in identity.references(outcome.document, region.anchor_indices)} <= cited
               and identity.disambiguates(request.subject, region, (ref for ref in focus_prose if ref.location in cited))):
             outcome.status = IdentityStatus.REJECTED
-        elif not valid or answer.identity != IdentityStatus.UNCERTAIN:
-            diagnostics.omitted["unverified_identity"] += 1
+            trace.reasons["llm_rejected"] += 1
+        else:
+            reason = "llm_uncertain" if valid and answer.identity == IdentityStatus.UNCERTAIN else "llm_proof_unverified"
+            trace.reasons[reason] += 1
+            if reason == "llm_proof_unverified":
+                diagnostics.omitted["unverified_identity"] += 1
 
     facts, contexts, jobs = _extraction_jobs(
         request.subject, trees, outcomes, models["extraction"], tokens, diagnostics, other_names,
     )
+    rule_keys = {fact.key for fact in facts}
+    diagnostics.contributions["rule_exposures"] = len(rule_keys)
     diagnostics.candidate_count += len(facts)
     diagnostics.validated_count += len(facts)
     for job in jobs:
@@ -370,6 +454,7 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             continue
         sent = {ref.location for ref in job.refs}
         diagnostics.candidate_count += len(answer.exposures)
+        diagnostics.contributions["llm_extraction_candidates"] += len(answer.exposures)
         for candidate in answer.exposures:
             verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts)
             if verified is None:
@@ -377,6 +462,8 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             else:
                 facts.append(verified)
                 diagnostics.validated_count += 1
+                diagnostics.contributions["llm_validated_candidates"] += 1
+    diagnostics.contributions["llm_added_unique_exposures"] = len({fact.key for fact in facts} - rule_keys)
     return facts
 
 
@@ -392,6 +479,24 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
     approval = _APPROVAL.get()
     transport, runner, observer = approval or (None, None, None)
     blocked = "gateway_not_approved" if approval is None else "invalid_configuration"
+    preview = _IDENTITY_PREVIEW.get()
+    if preview is not None:
+        planned = 0
+        for _, job, _, _ in pending:
+            sid = job.scopes[0].document_id
+            outcomes[sid].status = IdentityStatus.UNCERTAIN
+            reasons = diagnostics.document_identity[sid].reasons
+            reasons["gateway_disabled_for_diagnostics"] += 1
+            if planned >= IDENTITY_CALLS:
+                reasons["budget_exhausted"] += 1
+            elif len(encode_request(
+                IDENTITY_PROMPT, job.payload, IdentityAnswer, models["identity"], DEFAULT_TOKENS,
+            )) > MAX_REQUEST_BYTES:
+                reasons["request_too_large"] += 1
+            else:
+                planned += 1
+        preview(diagnostics)
+        return _profiling_response(request, outcomes, [], errors)
     try:
         tokens = int(os.getenv("DFSA_LLM_MAX_COMPLETION_TOKENS", str(DEFAULT_TOKENS))) if approval else DEFAULT_TOKENS
         session = MindlogicSession.from_env(model=default, max_completion_tokens=tokens,
@@ -409,6 +514,10 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
     verified = extraction.build_exposures(facts)
     if observer:
         observer(diagnostics)
+    return _profiling_response(request, outcomes, verified, errors)
+
+
+def _profiling_response(request, outcomes, exposures, errors):
     sources = [
         Source(source_id=sid, url=outcome.document.final_url, processing_status=(
             ProcessingStatus.REJECTED if outcome.status == IdentityStatus.REJECTED else ProcessingStatus.SUCCESS
@@ -420,4 +529,4 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
         status = (ModuleStatus.PARTIAL_SUCCESS if any(source.identity_status is not None for source in sources)
                   else ModuleStatus.FAILED)
     return ProfilingResponse(schema_version=request.schema_version, request_id=request.request_id,
-                             status=status, errors=errors, sources=sources, exposures=verified)
+                             status=status, errors=errors, sources=sources, exposures=exposures)

@@ -530,3 +530,36 @@ def test_expired_gateway_deadline_prevents_dispatch(monkeypatch, offline_async_r
             live_v02_transport.current_call_deadline.reset(token)
 
     offline_async_runner.run(exercise())
+
+
+def test_identity_diagnostics_only_reports_safe_reasons_without_gateway(configure, capsys, monkeypatch):
+    from dfsa.modules.profiling.pipeline_v2 import run_profiling
+
+    imports, _, handlers = configure
+    handlers["run_profiling"] = run_profiling
+    monkeypatch.delenv("DFSA_LLM_API_KEY", raising=False)
+    monkeypatch.setattr(live_v02, "GatewayTransport", lambda *args: pytest.fail("Gateway was initialized"))
+    code = live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved", "--site-url", SITE,
+                          "--identity-diagnostics-only"])
+    assert code == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+    assert imports == ["search", "exploration", "profiling"]
+    diagnostics = report["stages"]["profiling"]["output"]["diagnostics"]
+    assert diagnostics["llm_calls"] == {}
+    assert report["stages"]["profiling"]["output"]["exposures"] == {}
+    assert diagnostics["identity_documents"]
+    doc = diagnostics["identity_documents"][0]
+    assert set(doc) == {"document_number", "name_present", "target_anchors", "candidate_regions",
+                        "review_units", "reasons"}
+    assert doc["reasons"]
+    assert SITE not in output and "example@example" not in output
+
+
+@pytest.mark.parametrize("forbidden", ["--details", "--gateway-approved"])
+def test_identity_diagnostics_only_rejects_sensitive_output_and_gateway(forbidden, configure, capsys):
+    imports, _, _ = configure
+    assert live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved", "--site-url", SITE,
+                         "--identity-diagnostics-only", forbidden]) == 2
+    assert "Gateway disabled" in capsys.readouterr().out
+    assert not imports

@@ -192,7 +192,7 @@ def _redact_details(data, secrets, original_html):
     return data
 
 
-def _run(subject, until, transport, *, robots_approved=False, details=False):
+def _run(subject, until, transport, *, robots_approved=False, details=False, identity_diagnostics_only=False):
     selected = STAGES[:STAGES.index(until) + 1]
     reports = {
         stage: {"status": "not_started" if stage in selected else "out_of_scope", "elapsed_ms": None}
@@ -215,6 +215,17 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
             llm_calls=dict(diagnostics.calls), llm_ms=diagnostics.llm_ms,
             llm_tokens=diagnostics.tokens, candidates=diagnostics.candidate_count,
             validated_candidates=diagnostics.validated_count,
+            contributions={key: diagnostics.contributions[key] for key in (
+                "llm_confirmed_regions", "rule_exposures", "llm_extraction_candidates",
+                "llm_validated_candidates", "llm_added_unique_exposures",
+            )},
+            identity_documents=[
+                {"document_number": number, "name_present": trace.discovery.name_present,
+                 "target_anchors": trace.discovery.target_anchors,
+                 "candidate_regions": trace.candidate_regions, "review_units": trace.review_units,
+                 "reasons": dict(trace.reasons)}
+                for number, trace in enumerate(diagnostics.document_identity.values(), 1)
+            ],
         )
 
     def boundary(stage):
@@ -242,11 +253,14 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
                     if stage == "exploration" else nullcontext()
                 )
                 if stage == "profiling":
-                    from dfsa.modules.profiling.pipeline_v2 import approved_profiling
+                    from dfsa.modules.profiling.pipeline_v2 import approved_profiling, local_identity_diagnostics
 
-                    approval = approved_profiling(
-                        transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
-                    )
+                    if identity_diagnostics_only:
+                        approval = local_identity_diagnostics(record_profiling)
+                    else:
+                        approval = approved_profiling(
+                            transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
+                        )
                 with approval:
                     response = function(request)
                 returned.add(stage)
@@ -275,7 +289,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False):
     previous_log_level = logging.root.manager.disable
     try:
         logging.disable(sys.maxsize)
-        with (_new_async_runner() if "profiling" in selected else nullcontext()) as loop:
+        needs_loop = "profiling" in selected and not identity_diagnostics_only
+        with (_new_async_runner() if needs_loop else nullcontext()) as loop:
             if loop is not None:
                 # Windows creates its wakeup socket when initializing the loop.
                 loop.get_loop()
@@ -369,6 +384,8 @@ def main(argv=None):
     parser.add_argument("--site-url", help="Approved HTTPS page or subtree, required for Explorer and later")
     parser.add_argument("--robots-approved", action="store_true", help="Confirm same-host robots.txt approval")
     parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
+    parser.add_argument("--identity-diagnostics-only", action="store_true",
+                        help="Run local Identity preflight with safe counts and no Gateway calls")
     parser.add_argument("--details", action="store_true", help="Show sensitive stage output in a local terminal")
     args = parser.parse_args(argv)
     if not (args.live and args.consent_confirmed and args.scope_approved):
@@ -377,7 +394,10 @@ def main(argv=None):
     if args.until != "search" and not args.robots_approved:
         print("Explorer requires approval for same-host /robots.txt and --robots-approved.")
         return 2
-    if args.until in {"profiling", "analysis"}:
+    if args.identity_diagnostics_only and (args.until != "profiling" or args.details or args.gateway_approved):
+        print("Identity diagnostics require --until profiling with summary output and Gateway disabled.")
+        return 2
+    if args.until in {"profiling", "analysis"} and not args.identity_diagnostics_only:
         if not args.gateway_approved or not os.getenv("DFSA_LLM_API_KEY", "").strip():
             print("Profiling requires --gateway-approved and a configured DFSA_LLM_API_KEY.")
             return 2
@@ -394,7 +414,9 @@ def main(argv=None):
         return 2
 
     report, exit_code = _run(
-        subject, args.until, LiveTransport(scope, gateway_approved=args.gateway_approved), robots_approved=args.robots_approved, details=args.details,
+        subject, args.until, LiveTransport(scope, gateway_approved=args.gateway_approved),
+        robots_approved=args.robots_approved, details=args.details,
+        identity_diagnostics_only=args.identity_diagnostics_only,
     )
     print(json.dumps(report, ensure_ascii=not args.details, indent=2 if args.details else None))
     return exit_code
