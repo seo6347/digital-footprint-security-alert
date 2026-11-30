@@ -23,7 +23,7 @@ from llm_pilot_scoring import EXPOSURE_RATE_FIELDS, extraction_metrics, ratio, s
 
 MODELS = ("gpt-5.4-mini", "claude-haiku-5-5", "gemini-3.8-flash", "claude-sonnet-5-5", "gpt-6.2-sol")
 PILOT_VERSION = 4
-EXTRACTION_SCORING_REVISION = 2
+EXTRACTION_SCORING_REVISION = 3
 PILOT_TOKENS = 4096
 MAX_CALLS = 5
 SCHEMA_ERRORS = {"invalid_json", "schema_error"}

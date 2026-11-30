@@ -93,6 +93,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `tests/e2e/` | v0.1 실제 모듈 Offline E2E 및 v0.1·v0.2 수동 Live runner | 🟡 |
 | `tests/e2e/live_v02.py` | 승인된 v0.2 단계별 Live 실행 진입점 | 🟡 |
 | `tests/e2e/live_llm_pilot.py` | Identity·Extraction 독립 평가용 합성 Gateway 파일럿 v4 | 🟡 |
+| `tests/e2e/batch_llm_pilot.py` | 합성 Gateway 파일럿 전체 모델 비교 및 사례별 재개 | 🟡 |
 | `evaluation/README.md`               | v0.1 평가 준비 이력과 v0.2 검증 범위 | 🟡       |
 | `evaluation/module_a/`               | Module A 품질 평가 위치 — 정유채 담당                    | 🟡       |
 | `evaluation/module_b/`               | Module B 품질 평가 위치 — 서동균 담당                    | 🟡       |

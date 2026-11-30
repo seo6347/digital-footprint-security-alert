@@ -1,6 +1,6 @@
 """Deterministic scores for the checked-in ST3 cases."""
 
-from dfsa.contracts.common import IdentityStatus
+from dfsa.contracts.common import ExposureType, IdentityStatus
 from dfsa.modules.profiling.llm_tasks import check_reference, normalize_value, valid_email_value
 
 EXPOSURE_RATE_FIELDS = {
@@ -77,12 +77,20 @@ def _positions(corpus, fact):
     return frozenset().union(*_evidence_sets(corpus, fact.evidence_sets))
 
 
+def _matching_taxonomy(candidate):
+    if candidate.type == ExposureType.RELATIONSHIP and candidate.subtype is None and candidate.relation == "advisor":
+        # Module C maps both representations to ADVISED_BY.
+        return candidate.type, "advisor", candidate.relation
+    return candidate.type, candidate.subtype, candidate.relation
+
+
 def _value_matches(corpus, candidate, fact):
-    if (candidate.type, candidate.subtype, candidate.relation) != fact.taxonomy:
+    taxonomy = _matching_taxonomy(candidate)
+    if taxonomy != fact.taxonomy:
         return False, False, False
     quotes = tuple(corpus.references[key].quote for path in fact.evidence_sets for key in path)
-    exact = candidate.value == fact.value
-    normalized = normalize_value(candidate.value, candidate.subtype, quotes, sentence_period=fact.sentence_period)
+    exact = candidate.value == fact.value and candidate.subtype == fact.subtype
+    normalized = normalize_value(candidate.value, fact.subtype, quotes, sentence_period=fact.sentence_period)
     if candidate.subtype == "email" and not valid_email_value(normalized):
         return exact, False, False
     canonical = exact or normalized == fact.value
@@ -102,7 +110,8 @@ def _candidate_check(case, candidate, owned, other):
     canonical = {index for index, match in enumerate(matches) if match[2]}
     target_facts = [case.facts[index] for index in sorted(semantic)]
     other_facts = [fact for fact in case.distractors if _value_matches(case.corpus, candidate, fact)[1]]
-    applicable = target_facts + other_facts
+    context_facts = [fact for fact in case.context_facts if _value_matches(case.corpus, candidate, fact)[1]]
+    applicable = target_facts + other_facts + context_facts
     supportive = frozenset().union(*(_positions(case.corpus, fact) for fact in applicable))
 
     def supports(fact):
@@ -111,7 +120,9 @@ def _candidate_check(case, candidate, owned, other):
     # Attribution uses source locations even if the value or quote is wrong.
     wrong_owner = bool(located & other)
     attributed = bool(located & owned) and not wrong_owner
-    statement_supported = any(supports(fact) for fact in applicable)
+    target_supported = any(supports(fact) for fact in target_facts)
+    context_supported = any(supports(fact) for fact in context_facts)
+    statement_supported = target_supported or context_supported or any(supports(fact) for fact in other_facts)
     if statement_supported:
         support_status = "sufficient"
     elif quoted & supportive:
@@ -124,6 +135,9 @@ def _candidate_check(case, candidate, owned, other):
             "target_attribution": attributed, "wrong_owner": wrong_owner, "location_valid": location_valid,
             "quote_matches": quote_matches, "statement_support": statement_supported, "evidence_valid": evidence_valid,
             "statement_support_status": support_status,
+            "out_of_scope_extraction": context_supported and not target_supported,
+            "value_representation_difference": any(candidate.value != case.facts[index].value for index in canonical),
+            "taxonomy_representation_difference": any(candidate.subtype != fact.subtype for fact in applicable),
             "duplicate_citations": sum(check.quote_matches for check in checks) - len(quoted),
             "extra_citations": len(quoted - supportive) if statement_supported else 0,
             "unsupported_fact": not applicable,
@@ -153,7 +167,7 @@ def score_extraction(case, answer):
     critical, seen, duplicates = set(), set(), 0
 
     for index, (row, fact) in enumerate(zip(rows, answer.exposures, strict=True)):
-        key = (fact.type, fact.subtype, fact.relation, frozenset(row["semantic"]) or fact.value)
+        key = (*_matching_taxonomy(fact), frozenset(row["semantic"]) or fact.value)
         duplicate = key in seen
         seen.add(key)
         duplicates += duplicate
@@ -161,8 +175,12 @@ def score_extraction(case, answer):
         notes = []
         if duplicate:
             flags.append("duplicate_exposure")
-        if row["normalized"] and not row["exact"]:
+        if row["value_representation_difference"]:
             flags.append("representation_difference")
+        if row["taxonomy_representation_difference"]:
+            notes.append("taxonomy_representation_difference")
+        if row["out_of_scope_extraction"]:
+            flags.append("out_of_scope_extraction")
         if not row["target_attribution"]:
             flags.append("attribution_failed")
         if not row["evidence_valid"]:

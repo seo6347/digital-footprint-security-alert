@@ -27,8 +27,9 @@ IDENTITY_PROMPT = (
     "A page-wide organization name alone does not identify the person."
 )
 EXTRACTION_PROMPT = (
-    DOCUMENT_RULES + " The subject has already been confirmed at the listed target scopes. "
-    "Extract only distinct facts explicitly attributable to that subject in those scopes. "
+    DOCUMENT_RULES + " The subject has already been confirmed at the listed confirmed_scopes. "
+    "Extract only distinct facts explicitly attributable to the subject within those blocks or their descendants. "
+    "Use all other blocks and documents only as context; do not extract facts from them. "
     "Exclude shared organization information, neighboring people, and inferred relationships. "
     "Return an empty exposures list when there is no attributable fact. For value return the "
     "actual information without the field label or surrounding sentence punctuation. Preserve "
@@ -36,8 +37,9 @@ EXTRACTION_PROMPT = (
     "'Role: Visiting scholar.' with value 'Visiting scholar', and quote 'Email: a@example.invalid.' "
     "with value 'a@example.invalid'. Use the supported type and subtype pairs: identity/name, "
     "identity/role, affiliation/university, affiliation/laboratory, contact/email and "
-    "relationship/advisor. Use null for an unspecified subtype or relation. Set relation to "
-    "advisor only for an explicit advisor. For a publication or an attended event use its title as an "
+    "relationship/advisor. For an explicit advisor use type=relationship, subtype=advisor, relation=advisor. "
+    "Use null for unspecified subtypes or relations. For email, return the bare address without a Markdown "
+    "link or mailto prefix. For a publication or an attended event use its title as an "
     "activity value. Use interest for explicitly stated research topics, account for labeled handles, "
     "and temporal for stated periods. Preserve the displayed account handle and date range."
 )
@@ -114,12 +116,13 @@ _LABELS = {
 _ATOM = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
 _DOMAIN_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _EMAIL = re.compile(rf"{_ATOM}(?:\.{_ATOM})*@(?:{_DOMAIN_LABEL}\.)+{_DOMAIN_LABEL}")
+_MAILTO_VALUE = re.compile(r"\[([^\[\]()\s]+)\]\(mailto:\1\)")
 
 
 def normalize_value(
     value: str, subtype: str | None, source_quotes: tuple[str, ...], *, sentence_period: bool = False,
 ) -> str:
-    """Preserve spelling and trim only a known field label or a source sentence delimiter."""
+    """Preserve spelling while removing known labels, delimiters and identical mailto wrappers."""
     value = value.strip()
     label, separator, remainder = value.partition(":")
     if separator and label.strip().casefold() in {name.casefold() for name in _LABELS.get(subtype, ())}:
@@ -128,6 +131,8 @@ def normalize_value(
         re.search(r"(?<!\w)" + re.escape(value) + r"\s*\Z", quote) for quote in source_quotes
     ):
         value = value[:-1]
+    if subtype == "email" and (link := _MAILTO_VALUE.fullmatch(value)) and valid_email_value(link[1]):
+        value = link[1]
     return value
 
 

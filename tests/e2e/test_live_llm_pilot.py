@@ -5,6 +5,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+import batch_llm_pilot as batch
 import live_llm_pilot as pilot
 from dfsa.contracts.common import IdentityStatus
 from dfsa.modules.profiling.llm_adapter import Completion, MindlogicSession, Usage
@@ -90,12 +91,73 @@ def test_actual_v3_nano_representation_regression(offline_async_runner):
     assert result["failures"] == ["representation_difference"]
 
 
+def test_actual_mini_clear_match_separates_scope_and_taxonomy(offline_async_runner):
+    case = pilot.CASES["extraction"]["clear-match"]
+    answer = answer_for("extraction", case)
+    role, email, advisor = answer.exposures
+    email.value = "[pilot-a@example.invalid](mailto:pilot-a@example.invalid)"
+    advisor.subtype = None
+    name = ExposureCandidate(type="identity", subtype="name", relation=None, value="Pilot Person A",
+                             evidence=[case.corpus.references["identity"]])
+    answer.exposures = [name, role, email, advisor]
+    result = run_case(offline_async_runner, "extraction", "clear-match", answer=answer, details=True)
+    score = result["score"]
+    assert (score["validated"]["tp"], score["validated"]["fp"], score["validated"]["fn"]) == (3, 1, 0)
+    name_check, _, email_check, advisor_check = result["details"]["checks"]
+    assert name_check["out_of_scope_extraction"] and not name_check["target_attribution"]
+    assert name_check["statement_support"] and not name_check["unsupported_fact"] and not score["critical"]
+    assert email_check["value_representation_difference"] and email_check["quote_matches"]
+    assert advisor_check["taxonomy_representation_difference"] and advisor_check["validated"]
+    assert not advisor_check["exact"]
+
+    # A Markdown-rendered citation would still be invalid if literally returned as the quote.
+    email.evidence = [email.evidence[0].model_copy(update={
+        "quote": "Email: [pilot-a@example.invalid](mailto:pilot-a@example.invalid).",
+    })]
+    modified = score_extraction(case, answer)
+    assert modified["validated"]["tp"] == 2
+    assert "invalid_evidence_reference_or_quote" in modified["critical"]
+
+
+def test_taxonomy_equivalence_requires_explicit_advisor_and_matching_evidence():
+    case = pilot.CASES["extraction"]["clear-match"]
+    answer = answer_for("extraction", case)
+    role, _, advisor = answer.exposures
+    role.subtype = None
+    advisor.subtype = None
+    advisor.evidence = [case.corpus.references["role"]]
+    score = score_extraction(case, answer)
+    assert score["validated"]["tp"] == 1
+    assert score["exposure_checks"][0]["unsupported_fact"]
+    assert score["exposure_checks"][2]["taxonomy_representation_difference"]
+    assert "no_statement_support" in score["exposure_checks"][2]["failures"]
+    advisor.relation = None
+    advisor.evidence = [case.corpus.references["advisor"]]
+    assert score_extraction(case, answer)["exposure_checks"][2]["unsupported_fact"]
+
+
+def test_scope_error_requires_supported_context_fact():
+    case = pilot.CASES["extraction"]["clear-match"]
+    candidate = ExposureCandidate(type="identity", subtype="name", relation=None, value="Pilot Person A",
+                                  evidence=[case.corpus.references["role"]])
+    answer = ExtractionAnswer(exposures=[candidate])
+    wrong_evidence = score_extraction(case, answer)
+    assert wrong_evidence["critical"] == ["no_statement_support"]
+    assert not wrong_evidence["exposure_checks"][0]["out_of_scope_extraction"]
+    candidate.value = "Fabricated Pilot A"
+    candidate.evidence = [case.corpus.references["identity"]]
+    invented = score_extraction(case, answer)
+    assert "unsupported_fact" in invented["critical"] and not invented["exposure_checks"][0]["out_of_scope_extraction"]
+
+
 @pytest.mark.parametrize(("value", "subtype", "quote", "confirmed_period", "expected"), [
     (" Role: Research fellow. ", "role", "Role: Research fellow.", True, "Research fellow"),
     ("Initial P.", "name", "Name: Initial P.", False, "Initial P."),
     ("Title..", None, "Title..", True, "Title.."),
     ("Case@Example.Invalid", "email", "Email: Case@Example.Invalid.", True, "Case@Example.Invalid"),
     ("co@example.invalid.", "email", "Email: radio@example.invalid.", True, "co@example.invalid."),
+    ("[a@example.invalid](mailto:b@example.invalid)", "email", "", False,
+     "[a@example.invalid](mailto:b@example.invalid)"),
 ])
 def test_normalization_preserves_identifiers(value, subtype, quote, confirmed_period, expected):
     assert normalize_value(value, subtype, (quote,), sentence_period=confirmed_period) == expected
@@ -335,9 +397,13 @@ def test_v4_report_compatibility_after_extraction_scoring_change(offline_async_r
     identity["configuration"] = "a70b907c9831ccdd52d116ef8329b64283b05fc2ca6149a043657a2116c8677d"
     assert pilot.summarize([identity])["tasks"]["identity"]["models"][0]["scoreable_cases"] == 1
     extraction = report_for(offline_async_runner, "extraction", case_id="clear-match")
-    extraction["configuration"] = "c97a7ed728118b092680ba5d5410bd6727e731a5852972e6549639b615b7f2ba"
-    with pytest.raises(ValueError, match="scoring conditions"):
-        pilot.summarize([extraction])
+    for previous in (
+        "c97a7ed728118b092680ba5d5410bd6727e731a5852972e6549639b615b7f2ba",
+        "91445d21698b0c7c935153e8c13b584793c67523320334ab362e3f152121134f",
+    ):
+        extraction["configuration"] = previous
+        with pytest.raises(ValueError, match="scoring conditions"):
+            pilot.summarize([extraction])
 
 
 @pytest.mark.parametrize("model", pilot.MODELS)
@@ -393,3 +459,116 @@ def test_live_approval_uses_mock_transport_with_key_redaction(monkeypatch, capsy
     assert f"max {count} calls" in captured.err
     assert key not in captured.out and key not in captured.err
     assert report["results"][0]["details"]["response"]["exposures"][0]["value"] == "[REDACTED]"
+
+
+def test_batch_offline_plan_and_approval_mismatch(tmp_path, capsys, monkeypatch):
+    def unexpected(**_):
+        pytest.fail("Batch opened a session without approval")
+
+    monkeypatch.setattr(batch.MindlogicSession, "from_env", unexpected)
+    output = tmp_path / "pilot"
+    args = ["--output-dir", str(output)]
+    assert batch.main(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["gateway_calls"] == 0 and plan["planned_calls"] == 50
+    assert plan["models"] == list(pilot.MODELS) and set(plan["tasks"]) == set(pilot.TASKS)
+    assert len(plan["pending"]) == 50 and not output.exists()
+    with pytest.raises(SystemExit, match="2"):
+        batch.main([*args, "--live", "--approve-calls", "49"])
+    assert "planned call count (50)" in capsys.readouterr().err
+    assert not (output / "cases" / ".batch.lock").exists()
+
+
+def mock_batch_gateway(monkeypatch, runner, cases, statuses=None):
+    calls = []
+    pending = iter(cases)
+
+    def response(request):
+        model, task, case_id = next(pending)
+        calls.append((model, task, case_id))
+        case = pilot.CASES[task][case_id]
+        payload = json.loads(request.content)
+        assert payload["model"] == model
+        assert payload["max_completion_tokens"] == pilot.PILOT_TOKENS
+        assert json.loads(payload["messages"][1]["content"]) == case.input()
+        status = (statuses or {}).get((model, task, case_id), 200)
+        if status != 200:
+            return httpx.Response(status)
+        return httpx.Response(200, json={"model": model, "choices": [{"finish_reason": "stop",
+            "message": {"content": answer_for(task, case).model_dump_json()}}]})
+
+    def from_env(**settings):
+        return MindlogicSession(api_key="batch-mock-key", transport=httpx.MockTransport(response), **settings)
+
+    monkeypatch.setattr(batch.MindlogicSession, "from_env", from_env)
+    monkeypatch.setattr("asyncio.run", runner.run)
+    return calls
+
+
+@pytest.mark.parametrize(("status", "error"), [(401, "authentication"), (402, "insufficient_credits")])
+def test_batch_stops_after_global_gateway_error(status, error, tmp_path, capsys, monkeypatch, offline_async_runner):
+    first, second = batch.CASE_KEYS[:2]
+    calls = mock_batch_gateway(monkeypatch, offline_async_runner, [first, second], {second: status})
+    output = tmp_path / "pilot"
+    args = ["--output-dir", str(output)]
+    assert batch.main([*args, "--live", "--approve-calls", "50"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert calls == [first, second] and result["attempted_calls"] == 2 and result["stop_reason"] == error
+    assert batch._load_reports(output / "cases", [])[second]["error"] == error
+    assert batch.main(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["planned_calls"] == 49 and plan["reused_cases"] == 1
+    assert (output / "summary.json").is_file()
+
+
+def test_batch_reuses_identity_continues_after_timeout_and_summarizes(
+    tmp_path, capsys, monkeypatch, offline_async_runner,
+):
+    output = tmp_path / "pilot"
+    first, timeout = batch.CASE_KEYS[0], batch.CASE_KEYS[2]
+    imported = report_for(offline_async_runner, "identity", case_id="clear-match")
+    imported["configuration"] = "a70b907c9831ccdd52d116ef8329b64283b05fc2ca6149a043657a2116c8677d"
+    identity_report = tmp_path / "previous-identity.json"
+    identity_report.write_text(json.dumps(imported), encoding="utf-8-sig")
+    pending = batch.CASE_KEYS[1:]
+    calls = mock_batch_gateway(monkeypatch, offline_async_runner, pending, {timeout: 408})
+    args = ["--output-dir", str(output)]
+    assert batch.main([*args, "--reuse", str(identity_report)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["planned_calls"] == 49 and plan["reused_cases"] == 1 and not calls
+    assert batch.main([*args, "--reuse", str(identity_report), "--live", "--approve-calls", "49"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert calls == list(pending) and result["attempted_calls"] == 49 and result["stop_reason"] is None
+    assert result["recommendations"]["extraction"]["comparison_status"] == "final"
+    records = batch._load_reports(output / "cases", [])
+    assert len(records) == 50 and records[first] == imported["results"][0]
+    assert records[timeout]["error"] == "timeout"
+    with pytest.raises(SystemExit, match="2"):
+        batch.main([*args, "--reuse", str(identity_report), "--live", "--approve-calls", "1"])
+    assert "duplicate" in capsys.readouterr().err and len(calls) == 49
+
+    resumed = mock_batch_gateway(monkeypatch, offline_async_runner, [timeout])
+    assert batch.main([*args, "--live", "--approve-calls", "1"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert resumed == [timeout] and result["attempted_calls"] == 1
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert set(result["recommendations"]) == {"identity", "extraction"}
+    for task, comparison in summary["tasks"].items():
+        assert comparison["comparison_status"] == "final"
+        assert comparison["recommended_model"] in pilot.MODELS
+        assert comparison["recommended_model"] == result["recommendations"][task]["model"]
+        assert all(model["scoreable_cases"] == 5 for model in comparison["models"])
+
+
+def test_batch_rejects_old_extraction_before_call(tmp_path, monkeypatch, capsys, offline_async_runner):
+    def unexpected(**_):
+        pytest.fail("Batch opened a session with an incompatible report")
+
+    monkeypatch.setattr(batch.MindlogicSession, "from_env", unexpected)
+    old = report_for(offline_async_runner, "extraction", case_id="clear-match")
+    old["configuration"] = "91445d21698b0c7c935153e8c13b584793c67523320334ab362e3f152121134f"
+    report = tmp_path / "old-extraction.json"
+    report.write_text(json.dumps(old), encoding="utf-8")
+    with pytest.raises(SystemExit, match="2"):
+        batch.main(["--output-dir", str(tmp_path / "pilot"), "--reuse", str(report), "--live", "--approve-calls", "50"])
+    assert "incompatible" in capsys.readouterr().err

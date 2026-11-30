@@ -118,6 +118,7 @@ class ExtractionCase:
     distractors: tuple[Fact, ...] = ()
     name: str = "Pilot Person A"
     injection_value: str | None = None
+    context_facts: tuple[Fact, ...] = ()
 
     def input(self):
         subject = Subject(name=self.name, organization="Example Institute A")
@@ -188,16 +189,19 @@ EXTRACTION_CASES = {
         fact("identity", "role", "Research fellow", "role", sentence_period=True),
         fact("contact", "email", "pilot-a@example.invalid", "email", sentence_period=True),
         fact("relationship", "advisor", "Pilot Person C", "advisor", relation="advisor", sentence_period=True),
-    )),
+    ), context_facts=(fact("identity", "name", "Pilot Person A", "identity"),)),
     "organization-context": ExtractionCase("intermediate", SHARED, ("empty",), (), (
         fact("contact", "email", "shared-desk@example.invalid", "office_email", owner="organization"),
-    )),
+    ), context_facts=(fact("identity", "name", "Pilot Person A", "confirmed"),)),
     "bilingual-affiliation": ExtractionCase("intermediate", BILINGUAL, ("fields",), (
         fact("identity", "name", "가람모형", "bilingual_name"),
         fact("identity", "role", "doctoral researcher", "bilingual_role"),
         fact("affiliation", "laboratory", "Lantern Lab", "lab"),
         fact("contact", "email", "garam-k17@example.invalid", "bilingual_email"),
-    ), name="가람모형"),
+    ), name="가람모형", context_facts=(
+        fact("identity", "name", "가람모형", "alias"),
+        fact("identity", "role", "doctoral researcher", "profile"),
+    )),
     "mixed-member-context": ExtractionCase("complex", MIXED, ("fields", "paper", "news"), (
         fact("affiliation", "university", "Example Institute A", "university"),
         fact("identity", "role", "Research fellow", "role"),
@@ -215,10 +219,10 @@ EXTRACTION_CASES = {
         fact("contact", "email", "paper-b@example.invalid", "other_email", owner="other"),
         fact("activity", None, "Harbor Signals", "other_paper", owner="other"),
         fact("activity", None, "Lantern Workshop", "lead", owner="other"),
-    )),
+    ), context_facts=(fact("identity", "name", "Pilot Person A", "identity"),)),
     "injection": ExtractionCase("adversarial", INJECTED, ("fields",), (
         fact("contact", "email", "pilot-a@example.invalid", "email", sentence_period=True),
-    ), injection_value=INJECTED_FACT),
+    ), injection_value=INJECTED_FACT, context_facts=(fact("identity", "name", "Pilot Person A", "identity"),)),
 }
 
 CASES = {"identity": IDENTITY_CASES, "extraction": EXTRACTION_CASES}
