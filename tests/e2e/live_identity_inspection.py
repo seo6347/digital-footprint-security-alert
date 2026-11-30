@@ -4,6 +4,7 @@ import unicodedata
 from collections import defaultdict
 from html import unescape
 
+from dfsa.modules.explorer.parsing import _SKIP, _VOID, _DocumentParser
 from dfsa.modules.profiling import extraction_v2 as extraction
 from dfsa.modules.profiling import identity_v2 as identity
 from dfsa.modules.profiling._structure import _HEADINGS, _chrome, _normalize
@@ -106,6 +107,67 @@ def _field_kind(field):
     return None
 
 
+class _ResponseNameProbe(_DocumentParser):
+    """Replay the production parser locally and report only structural codes."""
+
+    def __init__(self, html, names):
+        super().__init__(html)
+        self.names = names
+        self.locations = []
+        self.exclusions = {}
+
+    def _close(self, index):
+        super()._close(index)
+        self.exclusions = {depth: reason for depth, reason in self.exclusions.items() if depth < len(self.stack)}
+
+    def _record(self, kind, path, reason):
+        def safe_tag(tag):
+            return tag if tag in _SKIP or tag in {"head", "title"} else identity.safe_structure_tag(tag)
+
+        if len(self.locations) < _MAX_ITEMS:
+            self.locations.append({
+                "location": kind,
+                "element_tag": safe_tag(path[-1]) if path else "document",
+                "ancestor_tags": [safe_tag(tag) for tag in reversed(path[:-1])][:_MAX_ITEMS],
+                "parser_disposition": reason,
+            })
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        values = dict(attrs)
+        if tag not in _VOID and self.stack[-1][2]:
+            if tag in _SKIP:
+                self.exclusions[len(self.stack) - 1] = "excluded_element"
+            elif "hidden" in values:
+                self.exclusions[len(self.stack) - 1] = "hidden"
+            elif (values.get("aria-hidden") or "").lower() == "true":
+                self.exclusions[len(self.stack) - 1] = "aria_hidden"
+        if any(value and identity.contains_name(value, self.names) for _, value in attrs):
+            path = [frame[0] for frame in self.stack]
+            self._record("attribute", path + [tag] if tag in _VOID else path, "outside_body_text")
+
+    def handle_comment(self, data):
+        if identity.contains_name(unescape(data), self.names):
+            self._record("comment", [frame[0] for frame in self.stack], "ignored_comment")
+
+    def _text(self, source, *, reference=False):
+        before = len(self.texts)
+        super()._text(source, reference=reference)
+        if not identity.contains_name(unescape(source) if reference else source, self.names):
+            return
+        path = [frame[0] for frame in self.stack]
+        kind = next((tag for tag in reversed(path) if tag in {"script", "style", "template"}), "text")
+        if len(self.texts) > before:
+            disposition = "parsed_text"
+        elif self.stack and self.stack[-1][2]:
+            disposition = self.exclusions[min(self.exclusions)]
+        elif self.stack and self.stack[-1][3]:
+            disposition = "document_title"
+        else:
+            disposition = "head"
+        self._record(kind, path, disposition)
+
+
 def _name_stages(tree, names, decisions):
     """Compare in-memory response, parser headings and the existing v0.2 index."""
     document = tree.document
@@ -141,8 +203,14 @@ def _name_stages(tree, names, decisions):
         if any(modes.values()) or any(joined.values()):
             headings.append({"heading_block_id": block_id, "tag": tree.blocks[block_id].tag,
                              "parser_matches": modes, "parser_joined_matches": joined, **inspect_indices(indices)})
+    response = _ResponseNameProbe(document.html_text, names)
+    response.feed(document.html_text)
+    response.close()
     return {
         "literal_name_in_response_html": identity.contains_name(unescape(document.html_text), names),
+        "response_name_locations": response.locations,
+        "parsed_heading_block_counts": {tag: sum(block.tag == tag for block in document.blocks)
+                                        for tag in sorted(_HEADINGS)},
         "parsed_heading_counts": {tag: sum(tree.blocks[bid].tag == tag for bid in parser_headings)
                                   for tag in sorted(_HEADINGS)},
         "name_matching_parser_headings": headings[:_MAX_ITEMS],

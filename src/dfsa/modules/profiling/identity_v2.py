@@ -228,15 +228,17 @@ _PROFILE_JOIN = re.compile(
     re.I,
 )
 _JOIN_ITEM = re.compile(
-    r"(?P<name>.+?)(?: joined as |[,:–—-]\s+(?:joined as )?| as )(?:an? )?(?P<role>.+?)[.]?", re.I,
+    r"(?P<name>.+?)(?: join(?:ed|s) as |[,:–—-]\s+(?:join(?:ed|s) as )?| as )(?:an? )?(?P<role>.+?)[.]?", re.I,
 )
 _DATE_VALUE = (r"(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
                r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) "
                r"\d{1,2}, \d{4})")
 _JOIN_INTRO = re.compile(
     rf"(?:on (?P<leading_date>{_DATE_VALUE}),\s+)?"
-    r"(?:(?:the )?(?P<deictic>following )?(?:new )?(?:members|students|researchers)) "
-    rf"(?:have )?(?P<activity>joined (?P<lab>[^:;.!?]+?)(?: on (?P<date>{_DATE_VALUE}))?)[.:]?",
+    r"(?:(?P<welcome>we (?:are (?:very )?happy to )?welcome our new (?:lab )?members who )"
+    r"|(?:the )?(?P<deictic>following )?(?:new )?(?:members|students|researchers) )"
+    rf"(?:have )?(?P<activity>joined (?P<lab>[^:;.!?]+?)(?: on (?P<date>{_DATE_VALUE}))?)"
+    r"(?(welcome)[.!]?|[.:]?)",
     re.I,
 )
 
@@ -430,7 +432,9 @@ def _news_record(tree, unit, known_names, expected, by_block):
     if len(intro.indices) != 1:
         return None
     raw = tree.document.texts[intro.indices[0]].raw_text.strip()
-    if not (shared := _JOIN_INTRO.fullmatch(raw)) or not (shared["deictic"] or raw.endswith(":")):
+    if not (shared := _JOIN_INTRO.fullmatch(raw)) or not (
+        shared["welcome"] or shared["deictic"] or raw.endswith(":")
+    ):
         return None
     dates = [shared[key] for key in ("leading_date", "date") if shared[key]]
     if len(dates) > 1 or any(not _valid_join_date(value) for value in dates) or not _laboratory_value(shared["lab"]):

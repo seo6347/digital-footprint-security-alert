@@ -235,7 +235,7 @@ python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scop
 
 이 옵션은 대화형 터미널에서만 작동하며 Gateway와 `--details`를 함께 사용할 수 없습니다. 기본 요약 뒤의 `Local Identity inspection`에서 다음을 비교합니다.
 
-- `name_stages`에서 응답 HTML의 이름 리터럴 존재 여부, 이름이 일치하는 Parser heading·Text ID, 구조 Unit과 Identity 판정을 비교합니다. 인라인 태그로 이름이 나뉘면 heading의 결합 비교를 확인합니다. `excluded_chrome_blocks`는 이름이 Parser에 남았지만 공용 헤더 등의 조상 때문에 인덱스에서 제외됐음을 보여 줍니다. HTML 리터럴 검사는 숨긴 텍스트와 속성도 찾을 수 있으므로 가시 본문을 증명하지 않습니다.
+- `name_stages`에서 응답 HTML의 이름 리터럴 존재 여부, 이름이 일치하는 Parser heading·Text ID, 구조 Unit과 Identity 판정을 비교합니다. 인라인 태그로 이름이 나뉘면 heading의 결합 비교를 확인합니다. `excluded_chrome_blocks`는 이름이 Parser에 남았지만 공용 헤더 등의 조상 때문에 인덱스에서 제외됐음을 보여 줍니다. `parsed_heading_block_counts`는 전체 heading 블록 수, `parsed_heading_counts`는 ParsedText가 연결된 heading 수입니다. `response_name_locations`는 응답의 일치 위치를 본문·속성·주석·제외 요소로 구분하며 태그, 조상 태그와 Parser 처리 코드만 표시합니다. 이름이 인라인 요소나 HTML entity 단위로 나뉘면 응답 위치 목록에서 개별 일치가 없을 수 있습니다. 응답의 이름 리터럴이나 브라우저의 렌더링된 Elements만으로 가시 응답 본문을 확인할 수 없으므로 필요하면 로컬 개발자 도구의 Network Response와 대조합니다.
 - 출발 문서의 `verified_name_links`와 `target_units`에서 검증된 표시문, 명시적 별칭, 인라인 Parser 조각과 상위 Unit의 실제 판정 및 Region 관계를 확인합니다.
 - 도착 문서의 `heading_and_field_structure`에서 제목·이름·소속·역할의 블록 구조, 이어 붙인 텍스트 및 공백을 둔 인라인 텍스트의 이름 비교 결과, `unresolved_heading` Region과 `reasons`를 확인합니다. 알려진 이름으로 검증되지 않은 제목 원문은 표시하지 않습니다.
 - News의 `target_units`에서 목록 항목의 조각 및 좌표, `mention_only` 판정, 기존 명시적 귀속 패턴과 혼합 문맥 신호를 확인합니다. 패턴 불일치는 활동이 존재하지 않는다는 뜻이 아닙니다.

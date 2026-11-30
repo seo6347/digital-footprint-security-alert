@@ -137,9 +137,12 @@ class IdentityCandidate:
     linked_scope: Region | None = None
 
 
-def _safe(reference, other_names=(), *, extraction=False, public_date=None):
+def _safe(reference, other_names=(), *, extraction=False, public_date=None, joining_intro=False):
     text = reference.quote.strip()
-    if (not _SAFE_TEXT.fullmatch(text) or _EXTRA_CLAUSE.search(text)
+    # The verified collective introduction may end with one exclamation mark.
+    # Keep the original quote in the request and in every evidence check.
+    allowed_text = text.removesuffix("!") if joining_intro else text
+    if (not _SAFE_TEXT.fullmatch(allowed_text) or _EXTRA_CLAUSE.search(text)
             or any(match.group() != public_date for match in _CONTACT.finditer(text))):
         return False
     if not extraction and "+" in text:
@@ -152,11 +155,10 @@ def _safe(reference, other_names=(), *, extraction=False, public_date=None):
 
 
 def _region_shareable(ref, other_names, region, *, extraction_job=False):
-    date = None
-    if (region.joining and ref.document_id == region.document_id
-            and ref.text_id in region.joining.intro_indices):
-        date = region.joining.date
-    return (_safe(ref, other_names, extraction=extraction_job, public_date=date)
+    joining_intro = bool(region.joining and ref.document_id == region.document_id
+                         and ref.text_id in region.joining.intro_indices)
+    date = region.joining.date if joining_intro else None
+    return (_safe(ref, other_names, extraction=extraction_job, public_date=date, joining_intro=joining_intro)
             and (not region.minimal or not extraction._PRIVATE.search(ref.quote)))
 
 

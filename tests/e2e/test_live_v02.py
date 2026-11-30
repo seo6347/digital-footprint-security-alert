@@ -713,3 +713,46 @@ def test_identity_stage_probe_distinguishes_parser_exclusion_and_chrome_index_fi
     assert profile["indexed_unit_text_ids"] and profile["discovery_decisions"] == ["anchor"]
     hidden = _name_stages(tree, {"hidden person"}, {})
     assert hidden["literal_name_in_response_html"] and not hidden["name_matching_parser_headings"]
+
+
+
+@pytest.mark.parametrize(
+    ("fragment", "kind", "tag", "reason", "heading_blocks"),
+    [
+        ('<h2><span hidden>Example Person</span></h2>', "text", "span", "hidden", 1),
+        ('<div aria-hidden="TRUE"><header><h2>Example Person</h2>'
+         '<span class="role">Undergraduate Intern</span></header></div>', "text", "h2", "aria_hidden", 0),
+        ('<div data-label="Example Person" data-other="private@example.invalid"></div>',
+         "attribute", "div", "outside_body_text", 0),
+        ('<script type="application/json">{"name": "Example Person"}</script>',
+         "script", "script", "excluded_element", 0),
+        ('<template><h2>Example Person</h2></template>', "template", "h2", "excluded_element", 0),
+        ('<!-- Example Person -->', "comment", "main", "ignored_comment", 0),
+    ],
+)
+def test_identity_stage_probe_classifies_response_matches_without_outputting_values(
+        fragment, kind, tag, reason, heading_blocks):
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling import identity_v2 as identity
+    from live_identity_inspection import _name_stages
+
+    html = f'<main>{fragment}<h3>Short Bio</h3></main>'
+    doc = parse_html(FetchedHTML("src_profile", SITE, SITE, html.encode(), "text/html", "utf-8", 200))
+    stages = _name_stages(identity.index_document(doc), {"example person"}, {})
+    assert stages["literal_name_in_response_html"] is True
+    assert stages["parsed_heading_block_counts"]["h2"] == heading_blocks
+    assert stages["parsed_heading_counts"]["h2"] == 0
+    assert stages["parsed_heading_counts"]["h3"] == 1
+    assert stages["name_matching_parser_headings"] == []
+    assert stages["name_matching_parser_texts"]["parsed_text_ids"] == []
+    assert len(stages["response_name_locations"]) == 1
+    location = stages["response_name_locations"][0]
+    assert location["location"] == kind
+    assert location["element_tag"] == tag
+    assert location["parser_disposition"] == reason
+    if reason == "aria_hidden":
+        assert location["ancestor_tags"][:3] == ["header", "div", "main"]
+        assert not any("Undergraduate Intern" in text.raw_text for text in doc.texts)
+    assert "Example Person" not in str(stages)
+    assert "private@example.invalid" not in str(stages)

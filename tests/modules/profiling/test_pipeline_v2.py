@@ -835,7 +835,7 @@ def test_explicit_bilingual_organization_spelling_is_local_affiliation_evidence(
 
 
 
-def joining_documents(profile_header="header", intro=None):
+def joining_documents(profile_header="header", intro=None, item_verb="joined"):
     directory = linked_div_directory('<span>가상인</span> (Example Person)')
     profile = document(f'''
         <header role="banner"><nav>Site Person navigation</nav><h2>Example Person</h2></header>
@@ -850,7 +850,7 @@ def joining_documents(profile_header="header", intro=None):
     text = intro or "The following new members joined Signal Lab on 2026-04-10:"
     news = document(f'''
         <main><article><h1>Group news</h1><p>{text}</p><ul>
-            <li><span class="news-name">가상인</span> (Example Person) joined as an Undergraduate Intern.</li>
+            <li><span class="news-name">가상인</span> (Example Person) {item_verb} as an Undergraduate Intern.</li>
             <li>Unrelated Person joined as a graduate student. private@example.invalid</li>
         </ul><p>Publication: Unverified Research</p></article></main>
     ''', "src_news")
@@ -858,11 +858,16 @@ def joining_documents(profile_header="header", intro=None):
     return request_for(directory, profile, org, news, subject=subject)
 
 
-@pytest.mark.parametrize("header", ["header", "div"])
-def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, header, monkeypatch,
+@pytest.mark.parametrize(("header", "welcome"), [("header", False), ("div", False), ("header", True)])
+def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, header, welcome, monkeypatch,
                                                                    offline_async_runner):
     monkeypatch.setattr(pipeline.asyncio, "run", offline_async_runner.run)
-    request = joining_documents(profile_header=header)
+    date = "March 1, 2026" if welcome else "2026-04-10"
+    activity = f"joined Signal Lab on {date}"
+    intro_text = (f"We are very happy to welcome our new lab members who {activity}!" if welcome
+                  else f"The following new members {activity}:")
+    request = joining_documents(profile_header=header, intro=intro_text,
+                                item_verb="joins" if welcome else "joined")
     rule_only = pipeline.run_profiling(request)
     previews = []
     with pipeline.local_identity_diagnostics(previews.append):
@@ -871,7 +876,9 @@ def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, 
     assert [source.identity_status for source in rule_only.sources] == ["uncertain"] * 4
     assert not rule_only.exposures
     assert previews[0].document_identity["src_profile"].candidate_regions == 1
-    assert previews[0].document_identity["src_news"].candidate_regions == 1
+    news_preview = previews[0].document_identity["src_news"]
+    assert (news_preview.candidate_regions, news_preview.review_units) == (1, 4)
+    assert news_preview.reasons["llm_review_eligible"] == 1
 
     def answer(data):
         refs = citations(data)
@@ -888,24 +895,27 @@ def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, 
                 assert any(ref["document_id"] == "src_directory" for ref in refs)
             else:
                 assert "joining_context" in data
-                assert any("the following" in ref["quote"].lower() for ref in refs)
+                assert intro_text in quotes
+                assert any(("joins as" if welcome else "joined as") in quote for quote in quotes)
             return completion({"identity": "confirmed", "identity_evidence": refs})
 
         context = data["joining_context"]
         assert context["document_id"] == "src_news"
         intro = [ref for ref in refs if ref["text_id"] in context["shared_text_ids"]]
-        assert all(set(scope["text_ids"]) <= set(context["item_text_ids"]) for scope in data["confirmed_scopes"])
+        assert data["confirmed_scopes"]
+        assert {text_id for scope in data["confirmed_scopes"] for text_id in scope["text_ids"]} == set(context["item_text_ids"])
+        assert {ref["quote"] for ref in intro} == {intro_text}
 
         def candidate(kind, value, subtype=None, evidence=refs):
             return {"type": kind, "subtype": subtype, "relation": None, "value": value, "evidence": evidence}
 
         return completion({"exposures": [
-            candidate("activity", "joined Signal Lab on 2026-04-10"),
-            candidate("temporal", "2026-04-10"),
+            candidate("activity", activity),
+            candidate("temporal", date),
             candidate("affiliation", "Signal Lab", "laboratory"),
             candidate("activity", "Unverified Research"),
-            candidate("temporal", "2026-04-10", evidence=intro),
-            candidate("activity", "joined Signal Lab on 2026-04-10",
+            candidate("temporal", date, evidence=intro),
+            candidate("activity", activity,
                       evidence=[dict(intro[0], quote="changed"), *refs[1:]]),
         ]})
 
@@ -914,15 +924,17 @@ def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, 
     assert [source.identity_status for source in result.sources] == ["uncertain", "confirmed", "uncertain", "confirmed"]
     found = {(item.type, item.value): item for item in result.exposures}
     assert ("identity", "UNDERGRADUATE INTERN") in found
-    assert ("identity", "Undergraduate Intern") in found
+    role = found["identity", "Undergraduate Intern"]
+    assert {ref.source_id for ref in role.sources} == {"src_news"}
+    assert any("Example Person" in ref.evidence for ref in role.sources)
     assert ("activity", "Unverified Research") not in found
-    for key in [("temporal", "2026-04-10"), ("activity", "joined Signal Lab on 2026-04-10")]:
+    for key in [("temporal", date), ("activity", activity)]:
         refs = found[key].sources
         assert {ref.source_id for ref in refs} == {"src_news"}
-        assert any("2026-04-10" in ref.evidence for ref in refs)
+        assert any(ref.evidence == intro_text for ref in refs)
         assert any("Example Person" in ref.evidence for ref in refs)
     lab_refs = {ref.evidence for ref in found["affiliation", "Signal Lab"].sources if ref.source_id == "src_news"}
-    assert any("2026-04-10" in quote for quote in lab_refs) and any("Example Person" in quote for quote in lab_refs)
+    assert intro_text in lab_refs and any("Example Person" in quote for quote in lab_refs)
     assert diagnostics.contributions["llm_confirmed_regions"] == 2
     assert diagnostics.contributions["llm_added_unique_exposures"] == 2
     assert diagnostics.omitted["invalid_reference"] == 1
@@ -948,6 +960,11 @@ def test_joining_confirmation_requires_independent_organization_quote(gateway):
     "The following members joined Signal Lab on 010-1234-5678:",
     "The following members joined Signal Lab on 2026-04-10:</p><h2>Other Group</h2><p>Roles",
     "The following new members joined Signal Lab on 2026-04-10 with Other Person:",
+    "We are very happy to welcome our new lab members who joined Signal Lab on March 1, 2026! "
+    "Other Person private@example.invalid",
+    "We are very happy to welcome our new lab members who joined Signal Lab on March 1, 2026!</p>"
+    "<h2>Another group</h2><p>Roles",
+    "We are very happy to welcome our new lab members who joined Signal Lab on March 1, 2026!!",
 ])
 def test_news_unbound_shared_text_does_not_open_scope(gateway, intro):
     def answer(data):
