@@ -5,12 +5,13 @@ import http.client
 import os
 import re
 import unicodedata
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic, sleep
 from urllib.error import URLError
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin
 from urllib.request import Request
 
 from protego import Protego
@@ -34,10 +35,28 @@ _PERSON_CARDS = {
     "member", "member-card", "member-profile", "person", "person-card", "profile",
     "profile-card", "staff-card", "faculty-card",
 }
+_NEWS_SECTIONS = {"news", "lab news", "소식", "연구실 소식"}
+_NEWS_TOPIC = re.compile(
+    r"\b(?:new (?:lab |team )?members?|(?:members?|students?|researchers?) join(?:s|ed|ing)?|"
+    r"welcome(?:s|d|ing)? (?:new )?(?:members?|students?|researchers?))\b"
+    r"|(?:신규|새로운)\s*구성원|(?:구성원|연구원)\s*(?:합류|환영)", re.I,
+)
+_EDITORIAL_LINK = re.compile(r"\b(?:news|updates?|announcements?|read more|full (?:post|story))\b|소식|공지|기사|더 보기", re.I)
+_ROBOTS_FAILURES = {
+    "robots_unavailable", "robots_timeout", "robots_invalid_response", "robots_body_too_large",
+    "robots_invalid_length", "robots_invalid_encoding",
+}
+_LINK_DIAGNOSTIC_REASONS = {
+    "duplicate_page", "duplicate_redirect", "exploration_limit", "robots_not_approved",
+    "robots_disallowed", "robots_time_window", "robots_request_rate", "robots_delay", "robots_access_denied",
+}
+_NEWS_PRIORITY = 2
+_NEWS_PAGE_CAP = 2
 _PROFILE_LABELS = {"profile", "website", "homepage", "프로필", "홈페이지", "상세 보기"}
 _ROBOTS_AGENT = USER_AGENT.split("/", 1)[0]
 _UNSUPPORTED = {FetchError.UNSUPPORTED_CONTENT_TYPE, FetchError.UNSUPPORTED_ENCODING}
 _approval = ContextVar("explorer_approval", default=None)
+_link_diagnostics = ContextVar("explorer_link_diagnostics", default=(None, None))
 
 
 @dataclass(frozen=True)
@@ -56,6 +75,7 @@ class _Candidate:
     parent: str | None
     depth: int
     rank: int
+    news_candidate: bool = False
 
 
 class _LimitReached(Exception):
@@ -68,13 +88,15 @@ class _AcquiredPage(Exception):
 
 
 @contextmanager
-def approved_exploration(scope, *, robots_approved, network, observer=None):
+def approved_exploration(scope, *, robots_approved, network, observer=None, link_observer=None, diagnostic_url=None):
     """Bind startup approval and transport at the existing callable boundary."""
     token = _approval.set((scope, robots_approved, network, observer))
+    diagnostic_token = _link_diagnostics.set((link_observer, diagnostic_url))
     try:
         yield
     finally:
         _approval.reset(token)
+        _link_diagnostics.reset(diagnostic_token)
 
 
 def _normalize(value):
@@ -92,9 +114,48 @@ def _priority(link, name, card, named_cards, target_cards):
         if card in target_cards and any(label in _PROFILE_LABELS or label in _SECTIONS for label in labels):
             return 0
         return None
-    if any(label in _SECTIONS for label in labels):
+    if any(label in _SECTIONS or label in _NEWS_SECTIONS for label in labels):
         return 1
     return None
+
+
+def _news_links(document):
+    """Select one distinct destination per editorial item on an apparent News index."""
+    item_for_block = {}
+    heading_for_block = {}
+    item_text = defaultdict(list)
+    heading_text = defaultdict(list)
+    for block in document.blocks:
+        parent = block.parent_id
+        if block.tag in {"nav", "header", "footer", "aside"} or item_for_block.get(parent) == -1:
+            item_for_block[block.block_id] = -1
+            continue
+        item_for_block[block.block_id] = (
+            block.block_id if block.tag in {"article", "li"} else item_for_block.get(parent)
+        )
+        heading_for_block[block.block_id] = (
+            block.block_id if block.tag in {"h1", "h2"} else heading_for_block.get(parent)
+        )
+    for text in document.texts:
+        if (item := item_for_block.get(text.block_id)) not in {None, -1}:
+            item_text[item].append(text.raw_text)
+        elif (heading := heading_for_block.get(text.block_id)) is not None:
+            heading_text[heading].append(text.raw_text)
+    labels = [_normalize(part) for part in re.split(r"\s+[|–—-]\s+", document.title or "")]
+    labels.extend(_normalize(" ".join(parts)) for parts in heading_text.values())
+    if not any(label in _NEWS_SECTIONS for label in labels):
+        return set()
+
+    items = defaultdict(list)
+    for link in document.links:
+        if (item := item_for_block.get(link.block_id)) not in {None, -1} and link.text.strip():
+            items[item].append(link)
+    return {
+        links[0].block_id for item, links in items.items()
+        if len({link.href for link in links}) == 1
+        and _NEWS_TOPIC.search(_normalize(" ".join(item_text[item])))
+        and (_NEWS_TOPIC.search(_normalize(links[0].text)) or _EDITORIAL_LINK.search(links[0].text))
+    }
 
 
 def _person_cards(document, name):
@@ -250,7 +311,8 @@ class _Session:
         return self.request(normalized)
 
 
-def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=monotonic, wait=sleep, observer=None):
+def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=monotonic, wait=sleep,
+            observer=None, link_observer=None, diagnostic_url=None):
     """Explore one approved scope; all execution state belongs to this request."""
     session = _Session(scope, robots_approved, network, clock, limits, wait)
     queue = []
@@ -262,6 +324,9 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
     duplicate_redirects = {}
     order = 0
     next_source = 0
+    news_pages = 0
+    link_counts = defaultdict(Counter)
+    watched = diagnostic_url.partition("#")[0] if diagnostic_url and link_observer else None
     name = re.compile(r"(?<!\w)" + re.escape(_normalize(request.subject.name)) + r"(?!\w)")
 
     def enqueue(candidate, priority):
@@ -269,7 +334,16 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
         heapq.heappush(queue, (candidate.depth, priority, candidate.rank, order, candidate))
         order += 1
 
+    def count_link(sid, code, watched_match=False):
+        if link_observer is not None:
+            link_counts[sid][code] += 1
+            if watched_match:
+                link_counts[sid]["watched_" + code] += 1
+
     def record(item, source_id, status, *, final_url=None, reason=None):
+        if item.parent is not None:
+            code = reason if reason in _LINK_DIAGNOSTIC_REASONS else status.value
+            count_link(item.parent, code, item.url == watched)
         history.append(NavigationEntry(
             navigation_id=f"nav_{len(history) + 1:04d}", source_id=source_id,
             parent_source_id=item.parent, root_source_id=item.root, url=item.url,
@@ -278,17 +352,37 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
 
     def children(document, item):
         cards, named, targets = _person_cards(document, name)
+        news_links = _news_links(document) if not item.news_candidate else set()
+        if link_observer is not None:
+            link_counts[document.source_id]["parsed_links"] = len(document.links)
+            link_counts[document.source_id]["news_post_links"] = len(news_links)
         for link in document.links:
-            priority = _priority(link, name, cards.get(link.block_id), named, targets)
-            if priority is None:
+            href = link.href.strip(" ")
+            match = False
+            if watched:
+                try:
+                    match = urldefrag(urljoin(document.final_url, href)).url == watched
+                except ValueError:
+                    pass
+                if match:
+                    link_counts[document.source_id]["watched_parsed_links"] += 1
+            card = cards.get(link.block_id)
+            priority = _priority(link, name, card, named, targets)
+            is_news = priority is None and card is None and link.block_id in news_links
+            if priority is None and not is_news:
+                count_link(document.source_id, "branch_excluded" if card is not None else "relevance_excluded", match)
                 continue
             try:
-                href = link.href.strip(" ")
                 check_url_text(href)
                 url = scope.prepare(urljoin(document.final_url, href))
             except (FetchProblem, ValueError):
+                count_link(document.source_id, "url_policy_excluded", match)
                 continue
-            enqueue(_Candidate(url, item.root, document.source_id, item.depth + 1, item.rank), priority)
+            count_link(document.source_id, "queued", match)
+            if is_news:
+                count_link(document.source_id, "news_queued", match)
+                priority = _NEWS_PRIORITY
+            enqueue(_Candidate(url, item.root, document.source_id, item.depth + 1, item.rank, is_news), priority)
 
     for seed in sorted(request.search_results, key=lambda seed: (seed.rank, seed.source_id)):
         enqueue(_Candidate(seed.url, seed.source_id, None, 0, seed.rank), 0)
@@ -319,6 +413,11 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
             record(item, source_id, NavigationStatus.SKIPPED, reason="exploration_limit")
             continue
 
+        if item.news_candidate:
+            if news_pages >= _NEWS_PAGE_CAP:
+                count_link(item.parent, "news_candidate_budget", item.url == watched)
+                continue
+            news_pages += 1
         seen[key] = source_id
         session.page()
         try:
@@ -353,6 +452,8 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
             else:
                 status = NavigationStatus.UNSUPPORTED if fetched.kind in _UNSUPPORTED else NavigationStatus.FETCH_FAILED
                 record(item, source_id, status, reason=fetched.kind.value)
+                if item.parent is not None and fetched.error.message in _ROBOTS_FAILURES:
+                    count_link(item.parent, fetched.error.message, item.url == watched)
                 errors.append(fetched.error)
             continue
         try:
@@ -384,6 +485,8 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
         status = "failed"
     if observer is not None:
         observer(session.requests, session.robots_requests)
+    if link_observer is not None:
+        link_observer(tuple(dict(link_counts[sid]) for sid in documents))
     return ExplorationResult(
         schema_version=request.schema_version, request_id=request.request_id, status=status,
         documents=tuple(documents.values()), navigation_history=history, errors=errors,
@@ -404,4 +507,6 @@ def run_exploration(request: ExplorationRequest) -> ExplorationResult:
         scope = SiteScope(endpoint) if endpoint else None
         approval = (scope, os.environ.get("DFSA_V02_EXPLORER_ROBOTS_APPROVED") == "1", PinnedHTTPS(), None)
     scope, robots_approved, network, observer = approval
-    return explore(request, scope=scope, robots_approved=robots_approved, network=network, observer=observer)
+    link_observer, diagnostic_url = _link_diagnostics.get()
+    return explore(request, scope=scope, robots_approved=robots_approved, network=network,
+                   observer=observer, link_observer=link_observer, diagnostic_url=diagnostic_url)

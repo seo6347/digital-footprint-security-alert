@@ -440,3 +440,60 @@ def test_shared_page_keeps_both_seed_paths_without_a_second_fetch():
     assert paths[0].source_id == paths[1].source_id == result.documents[-1].source_id
     assert result.attempted_source_ids == ("src_1", "src_2", paths[0].source_id)
     assert [url for url, _, _ in network.calls] == [ROBOTS, PEOPLE, other_seed, shared_url]
+
+
+
+def test_news_recovery_uses_two_unique_low_priority_candidates_after_named_profile():
+    news, profile = HOST + "/pages/news", HOST + "/pages/profile"
+    first, second = HOST + "/pages/updates/one", HOST + "/pages/updates/two"
+    third = HOST + "/pages/updates/three"
+    html = b"""<title>News | Example Lab</title>
+        <nav><a href="/pages/news">News</a></nav>
+        <article><h2><a href="/pages/updates/one">Lab update</a></h2><p>New members joined.</p></article>
+        <article><a href="/pages/updates/one#duplicate">Welcome new members</a></article>
+        <li><a href="/pages/updates/two">Two students join</a></li>
+        <li><a href="/pages/updates/three">Welcome new researchers</a></li>
+        <li><a href="/pages/irrelevant">Software release</a></li>
+        <article><p>Welcome new members</p><a href="/pages/unmarked-profile">Jane Doe</a></article>
+        <li><a href="/outside/update">Welcome new members</a></li>
+        <article class="person-card"><h2>Other Person</h2>
+            <a href="/pages/other-profile">Welcome new members</a></article>
+        <a href="/pages/profile">Alex Kim</a>"""
+    network = Network({
+        news: Reply(html),
+        profile: Reply(b"<h1>Alex Kim</h1>"),
+        first: Reply(b'<title>News</title><p>Alex Kim joined.</p>'
+                     b'<li><a href="/pages/recursive">Welcome new members</a></li>'),
+        second: Reply(b"<p>Update</p>"),
+    })
+    diagnostics = []
+    result = runner.explore(make_request(news), scope=SiteScope(HOST + "/pages/"),
+                            robots_approved=True, network=network, link_observer=diagnostics.extend,
+                            diagnostic_url=third)
+    assert [url for url, _, _ in network.calls] == [ROBOTS, news, profile, first, second]
+    assert result.status == "success" and not result.limit_reached
+    assert any("Alex Kim joined." in doc.html_text for doc in result.documents)
+    counts = diagnostics[0]
+    assert counts["watched_parsed_links"] == counts["watched_news_queued"] == counts["watched_news_candidate_budget"] == 1
+    assert counts["duplicate_page"] == 2
+    assert counts["branch_excluded"] == counts["url_policy_excluded"] == 1
+    assert counts["relevance_excluded"] == 2
+    assert diagnostics[2]["news_post_links"] == 0
+    assert all(url not in str(diagnostics) for url in (news, first, second, third))
+
+
+@pytest.mark.parametrize(("limits", "robots", "reason"), [
+    (runner.Limits(max_depth=0), RULES, "exploration_limit"),
+    (runner.Limits(max_pages=1), RULES, "exploration_limit"),
+    (runner.Limits(max_requests=2), RULES, "exploration_limit"),
+    (runner.Limits(), b"User-agent: DFSA\nAllow: /pages/\nDisallow: /pages/updates/\n", "robots_disallowed"),
+])
+def test_news_expansion_obeys_existing_limits_and_robots(limits, robots, reason):
+    news, post = HOST + "/pages/news", HOST + "/pages/updates/one"
+    html = b'<h1>News</h1><li><a href="/pages/updates/one">Welcome new members</a></li>'
+    network = Network({news: Reply(html)}, robots=robots)
+    diagnostics = []
+    runner.explore(make_request(news), scope=SiteScope(HOST + "/pages/"), robots_approved=True,
+                   network=network, limits=limits, link_observer=diagnostics.extend, diagnostic_url=post)
+    assert [url for url, _, _ in network.calls] == [ROBOTS, news]
+    assert diagnostics[0]["watched_queued"] == diagnostics[0]["watched_" + reason] == 1

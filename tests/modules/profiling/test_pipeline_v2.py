@@ -628,12 +628,12 @@ def linked_div_directory(label):
 
 
 @pytest.mark.parametrize(("sentence", "tamper", "reason"), [
-    ("Example Person is a doctoral student at Example University.", None, "llm_review_scope_unverified"),
+    ("Example Person is a doctoral student at Example University.", None, "llm_confirmed_minimal_scope"),
     ("Example Person is pursuing further studies at Example University.", None, "llm_proof_unverified"),
     ("Example Person is a doctoral student at Example University.", "changed", "llm_proof_unverified"),
     ("Example Person is a doctoral student at Example University.", "incomplete", "llm_proof_unverified"),
 ])
-def test_linked_div_reviews_only_exact_identity_text_without_an_extraction_region(gateway, sentence, tamper, reason):
+def test_linked_div_reviews_only_exact_identity_text_and_limits_extraction(gateway, sentence, tamper, reason):
     directory = linked_div_directory('<span class="first">Example</span> Person')
     profile = document(f"<main><p>{sentence}</p><p>Project: Private Project</p></main>", "src_profile")
 
@@ -652,8 +652,11 @@ def test_linked_div_reviews_only_exact_identity_text_without_an_extraction_regio
 
     result, calls, diagnostics = gateway(request_for(directory, profile), answer)
     assert len(calls) == 1
-    assert [source.identity_status for source in result.sources] == ["uncertain", "uncertain"]
-    assert not result.exposures
+    expected = "confirmed" if reason == "llm_confirmed_minimal_scope" else "uncertain"
+    assert [source.identity_status for source in result.sources] == ["uncertain", expected]
+    assert [(exposure.value, exposure.sources[0].evidence) for exposure in result.exposures] == (
+        [("Example University", sentence)] if expected == "confirmed" else []
+    )
     origin = diagnostics.document_identity["src_directory"]
     assert origin.discovery.name_units == origin.linked_candidate_anchors == 1
     assert next(iter(origin.discovery.layouts))[-3:] == (True, False, "mention_only")
@@ -743,3 +746,89 @@ def test_link_must_match_the_original_href_to_create_unscoped_candidate(gateway)
     result, calls, diagnostics = gateway(request_for(directory, profile), lambda _: pytest.fail("forged link sent"))
     assert not calls and not result.exposures
     assert diagnostics.document_identity["src_directory"].linked_candidate_anchors == 0
+
+
+def test_linked_multiblock_scope_yields_rule_and_hybrid_exposures(gateway, monkeypatch, offline_async_runner):
+    monkeypatch.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+    subject = SUBJECT.model_copy(update={"name": "예시인", "organization": "예시대"})
+    directory = linked_div_directory('<span>예시인</span> (Example Person)')
+    profile = document("""
+        <main><div><h1>Academic Profile</h1><p>Summary</p></div>
+        <dl><dt>Name: Example Person</dt><dd>University: Example University</dd>
+        <dd>Role: doctoral student</dd><dd>Example Person researches systems security.</dd>
+        <dd>Project: Shared Public Project</dd><dd>Email: other@example.invalid</dd>
+        <dd>Example Person presented with Other Person.</dd></dl>
+        <p>Public information</p></main>
+    """, "src_profile")
+    request = request_for(directory, profile, subject=subject)
+    rule_only = pipeline.run_profiling(request)
+    assert all(source.identity_status == "uncertain" for source in rule_only.sources)
+    assert not rule_only.exposures
+
+    def answer(data):
+        assert data["subject"] == {"name": "예시인", "organization": "예시대"}
+        refs = citations(data)
+        assert not any("Other Person" in ref["quote"] or "@" in ref["quote"] for ref in refs)
+        if "focus" in data:
+            assert {ref["quote"] for ref in refs if ref["document_id"] == "src_profile"} == {
+                "Name: Example Person", "University: Example University",
+            }
+            return completion({"identity": "confirmed", "identity_evidence": refs})
+        (ref,) = refs
+        assert ref["quote"] == "Example Person researches systems security."
+        assert data["confirmed_scopes"] == [{
+            "document_id": "src_profile", "block_id": ref["block_id"], "text_ids": [ref["text_id"]],
+        }]
+        outside = next((i, item) for i, item in enumerate(profile.texts) if "Shared Public" in item.raw_text)
+        text_id, original = outside
+        leaked = dict(ref, block_id=original.block_id, text_id=text_id, quote=original.raw_text)
+        return completion({"exposures": [
+            {"type": "interest", "subtype": None, "relation": None,
+             "value": "systems security", "evidence": [ref]},
+            {"type": "activity", "subtype": None, "relation": None,
+             "value": "Shared Public Project", "evidence": [leaked]},
+        ]})
+
+    with pipeline.verified_organization_aliases(["Example University", "Private Alias"]):
+        result, calls, diagnostics = gateway(request, answer)
+    assert len(calls) == 2
+    assert all("Private Alias" not in str(data) for _, data in calls)
+    assert [source.identity_status for source in result.sources] == ["uncertain", "confirmed"]
+    assert {item.value for item in result.exposures} == {
+        "Example Person", "Example University", "doctoral student", "systems security",
+    }
+    assert all(ref.source_id == "src_profile" for item in result.exposures for ref in item.sources)
+    assert diagnostics.omitted["outside_confirmed_scope"] == 1
+    assert diagnostics.contributions["llm_added_unique_exposures"] == 1
+    trace = diagnostics.document_identity["src_profile"]
+    assert trace.incoming_anchors == trace.discovered_regions == 1
+    assert trace.unmatched_region_origins == {"heading_only": 1}
+    assert trace.linked_alias_applied and trace.linked_alias_matched
+    assert trace.reasons["llm_confirmed_minimal_scope"] == 1
+
+
+@pytest.mark.parametrize(("heading", "fields", "reason"), [
+    ("Another Person", "University: Example University", "linked_context_competing_boundary"),
+    ("Academic Profile", "University: Unrelated University", "linked_context_unavailable"),
+    ("Academic Profile", "University: Example University</dd><dd>University: Unrelated University",
+     "linked_context_unavailable"),
+    ("Academic Profile", "Role: doctoral student", "linked_context_unavailable"),
+    ("Academic Profile", "University: Example University with Other Person", "linked_context_unavailable"),
+])
+def test_linked_multiblock_ambiguous_owner_or_organization_stays_local(gateway, heading, fields, reason):
+    directory = linked_div_directory("Example Person")
+    profile = document(f"<div><h1>{heading}</h1><dl><dt>Name: Example Person</dt><dd>{fields}</dd></dl></div>",
+                       "src_profile")
+    result, calls, diagnostics = gateway(request_for(directory, profile), lambda _: pytest.fail("unsafe review"))
+    assert not calls and not result.exposures
+    assert result.sources[-1].identity_status == "uncertain"
+    assert diagnostics.document_identity["src_profile"].reasons[reason] == 1
+
+
+def test_explicit_bilingual_organization_spelling_is_local_affiliation_evidence(monkeypatch, offline_async_runner):
+    monkeypatch.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+    subject = SUBJECT.model_copy(update={"organization": "예시대"})
+    doc = document("<article><h1>Example Person</h1><p>University: Example University (예시대)</p></article>")
+    result = pipeline.run_profiling(request_for(doc, subject=subject))
+    assert result.sources[0].identity_status == "confirmed"
+    assert any(item.value == "Example University (예시대)" for item in result.exposures)

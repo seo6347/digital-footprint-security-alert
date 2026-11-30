@@ -563,3 +563,32 @@ def test_identity_diagnostics_only_rejects_sensitive_output_and_gateway(forbidde
                          "--identity-diagnostics-only", forbidden]) == 2
     assert "Gateway disabled" in capsys.readouterr().out
     assert not imports
+
+
+
+def test_verified_organization_aliases_are_visible_only_to_profiling(configure, capsys, monkeypatch):
+    from dfsa.modules.profiling import pipeline_v2
+    from dfsa.modules.search.query_builder_v2 import build_queries_v2
+
+    _, inputs, handlers = configure
+    alias = "Operator Confirmed University"
+    monkeypatch.setenv("DFSA_V02_VERIFIED_ORGANIZATION_ALIASES_JSON", json.dumps([alias]))
+    original_search, original_profiling = handlers["run_search"], handlers["run_profiling"]
+    queries = []
+
+    def search(request):
+        assert not pipeline_v2._ORGANIZATION_ALIASES.get()
+        queries.extend(build_queries_v2(request.subject))
+        return original_search(request)
+
+    def profiling(request):
+        assert pipeline_v2._ORGANIZATION_ALIASES.get() == (alias,)
+        assert request.subject.organization == inputs[0].subject.organization
+        return original_profiling(request)
+
+    handlers.update(run_search=search, run_profiling=profiling)
+    code, report = invoke("profiling", capsys)
+    assert code == 0
+    assert queries == [f"{inputs[0].subject.name} {inputs[0].subject.organization}"]
+    assert not pipeline_v2._ORGANIZATION_ALIASES.get()
+    assert alias not in json.dumps(report)

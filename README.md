@@ -203,6 +203,12 @@ Gateway 승인이 빠지면 검색 전에 중단합니다. 입력 이메일은 �
 python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --identity-diagnostics-only --site-url "$env:DFSA_V02_EXPLORER_SCOPE"
 ```
 
+조직명 표기 차이를 검증할 때는 확인한 표현을 `DFSA_V02_VERIFIED_ORGANIZATION_ALIASES_JSON`에 JSON 문자열 배열로 설정합니다. Module B에서만 비교에 사용하며, 원본 Subject와 Module A 검색어는 그대로 사용합니다. 별칭 설정은 진단과 Gateway 요청에서 제외합니다. 개인의 소속은 별도의 원문 근거가 필요합니다.
+
+Identity 요약에서 전체 Region, 대상 일치·비일치 Region, 비일치 이름 후보의 유형, 유입 링크 후보 수, 별칭 적용·일치 여부를 확인할 수 있습니다. 하나의 검증된 이름 표시 링크가 연결한 문서에서 명시적으로 귀속된 원문 블록이나 필드의 근거가 검증되면 해당 범위에서만 Exposure를 생성합니다.
+
+Explorer의 `link_diagnostics`는 문서 번호별 링크 판정과 탐색 결과를 집계합니다. 특정 게시글의 경로를 확인하려면 승인된 로컬 환경의 `DFSA_V02_EXPLORER_DIAGNOSTIC_URL`에 해당 링크의 절대 URL을 설정합니다. 일치하는 링크의 `watched_*` 집계만 출력합니다. 이 설정은 탐색 대상을 추가하거나 URL 정책을 바꾸지 않습니다. 대상명이 없는 News 목록은 명시적인 구성원 관련 단서가 있는 게시 항목에서만 최대 두 건을 추가로 검토합니다.
+
 `stages.profiling.output.diagnostics.identity_documents`에서 문서의 처리 순번, 대상 이름 발견 여부, 앵커 및 후보 영역 수, 검토에 쓸 수 있는 원문 단위 수와 고정 원인 코드를 확인합니다. 예를 들어 `target_anchor_not_found`는 본문에서는 이름을 찾았지만 개인 앵커로 인정된 블록을 찾지 못했다는 뜻입니다. `insufficient_independent_evidence`는 적격 앵커 이후 독립 식별 맥락이 부족했고, `unsafe_review_context`는 관련 맥락이 전송 필터를 통과하지 못했다는 뜻입니다. `llm_review_eligible`와 `gateway_disabled_for_diagnostics`가 함께 있으면 정상 승인 실행에서 검토할 후보가 있다는 뜻입니다. 대상·타인의 이름, URL, 원문, 키는 이 출력에 포함되지 않습니다.
 
 각 문서의 `structure`에서 다음 정보를 확인합니다.
@@ -217,7 +223,7 @@ python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scop
 
 이름 링크의 표시문은 상위 블록 텍스트와 따로 검증합니다. `mention_only`는 상위 블록의 판정이며, 같은 위치에서도 `linked_candidate_anchors`가 집계될 수 있습니다. `linked_bilingual_anchors`는 링크 안의 명시적 한영 병기만 집계합니다. 여기서 검증한 별칭은 링크가 실제로 도착한 수집 문서에만 적용하며 주소나 도착 문서의 이름을 보고 별칭을 추정하지 않습니다.
 
-도착 문서에 Region이 없더라도 이름 링크가 하나로 특정되고, 알려진 이름과 입력 소속이 직접 연결된 안전한 학업 문장 하나가 있으면 Identity 검토 후보를 구성합니다. `llm_review_without_region`은 이 경로의 후보를, `linked_context_unavailable` 및 `linked_context_ambiguous`는 이름이 없거나 문장이 혼합되어 있거나 링크 또는 귀속이 모호해 검토에 사용할 수 없음을 나타냅니다. 이 경로가 보내는 원문은 이름 링크의 표시 조각과 해당 문장에 한정됩니다. 인용과 소속 관계가 검증되어도 개인 영역이 없는 문서는 `llm_review_scope_unverified`를 남기고 uncertain을 유지합니다.
+기존 대상 Region이 없는 도착 문서에서 이름 링크가 하나로 특정되고, 대상 소유가 명시된 문장 또는 개인 레코드의 이름·소속 필드를 찾으면 `llm_review_without_region`을 기록합니다. `linked_context_multiple_anchors`는 유입 후보 복수, `linked_context_unmatched_regions`는 대상과 일치하지 않는 Region 존재, `linked_context_competing_boundary`는 귀속 경계가 불명확한 경우입니다. `linked_context_unavailable`는 안전한 검토 문맥을 구성하지 못한 경우입니다. 인용, 독립 식별 근거와 귀속 검증을 통과하면 `llm_confirmed_minimal_scope`를 기록하며, 개별적으로 검증된 텍스트만 추출에 사용합니다.
 
 정상 승인 실행에서는 위 Gateway 승인 명령을 사용합니다. `llm_calls.identity`는 Identity 요청 수이고, `contributions`는 모델로 확정한 영역 수, Rule Exposure 수, LLM 후보·검증 통과 수 및 Rule 결과에 없던 고유 Exposure 수를 구분합니다. 동일인 판단은 원문에서 함께 표시된 한영 이름과 조직의 전체 명칭·약칭을 지원합니다. 이름만 일치하거나 약칭만 일치하거나 같은 사이트에 있다는 사유만으로 확정하지 않습니다.
 

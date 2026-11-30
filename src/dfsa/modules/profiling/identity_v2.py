@@ -69,6 +69,10 @@ def _organization_terms(value):
             return frozenset((_normalize(left),))
         if _ORG_CODE.fullmatch(left) and not _ORG_CODE.fullmatch(right):
             return frozenset((_normalize(right),))
+        for korean, english in ((left, right), (right, left)):
+            if (re.fullmatch(r"[가-힣 ]+대(?:학교)?", korean)
+                    and re.fullmatch(r"[A-Za-z .-]+ (?:University|College)", english, re.I)):
+                return frozenset((_normalize(korean), _normalize(english)))
     return frozenset()
 
 
@@ -104,6 +108,7 @@ class Region:
     name: str
     anchor_indices: tuple[int, ...]
     fields: tuple[Field, ...]
+    minimal: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,8 +119,8 @@ class Link:
     refs: frozenset[tuple[str, int, int]]
     variants: frozenset[str] = frozenset()
 
-    def matches_organization(self, value):
-        return self.right == value or value in self.variants
+    def matches_organization(self, organizations):
+        return self.right in organizations or not self.variants.isdisjoint(organizations)
 
 
 @dataclass(frozen=True)
@@ -384,6 +389,8 @@ def region_links(doc, region):
 
 def standalone_profile(tree, region):
     """Require an explicit profile and no other substantive document body."""
+    if region.minimal:
+        return False
     root = tree.blocks[region.root]
     attributes = dict(root.attributes)
     classes = set((attributes.get("class") or "").casefold().split())
@@ -425,15 +432,16 @@ def cited_affiliations(doc, region, citations, *, standalone=False):
                 yield link
 
 
-def disambiguates(subject, region, refs):
-    name, org = _normalize(subject.name), _normalize(subject.organization)
+def disambiguates(subject, region, refs, organizations=None):
+    organizations = organizations or frozenset({_normalize(subject.organization)})
+    name = _normalize(subject.name)
     if region.name != name:
         return False
     for ref in refs:
         match = _DIFFERENT_PERSON.fullmatch(ref.quote.strip())
         if match and (
             _normalize(match["owner"]) == _normalize(match["target"]) == name
-            and _normalize(match["org"]) == org and _normalize(match["other_org"]) != org
+            and _normalize(match["org"]) in organizations and _normalize(match["other_org"]) not in organizations
             and organization_subtype("", match["other_org"]) == "university"
         ):
             return True
@@ -448,28 +456,29 @@ def aliases(subject, links):
     }
 
 
-def local_status(subject, region, links):
-    name, org = _normalize(subject.name), _normalize(subject.organization)
+def local_status(subject, region, links, organizations=None):
+    organizations = organizations or frozenset({_normalize(subject.organization)})
+    name = _normalize(subject.name)
     email = _normalize(str(subject.email)) if subject.email else None
     emails = {link.right for link in links if link.kind == "email"}
     orgs = [link for link in links if link.kind == "person_org"]
-    if (email and emails - {email}) or len(emails) > 1 or any(not link.matches_organization(org) for link in orgs):
+    if (email and emails - {email}) or len(emails) > 1 or any(not link.matches_organization(organizations) for link in orgs):
         return IdentityStatus.UNCERTAIN, True
     if region.name == name and (orgs or email in emails):
         return IdentityStatus.CONFIRMED, False
     return IdentityStatus.UNCERTAIN, False
 
 
-def proof(subject, region, local, context, cited):
+def proof(subject, region, local, context, cited, organizations=None):
     """Accept a cited name plus affiliation chain of at most three explicit edges."""
-    org = _normalize(subject.organization)
+    organizations = organizations or frozenset({_normalize(subject.organization)})
     context = [link for link in context if link.refs <= cited]
     local = [link for link in local if link.refs <= cited]
     if region.name not in aliases(subject, context + local):
         return False
     labs = {link.right for link in local if link.kind == "person_lab"}
-    return any(link.kind == "person_org" and link.matches_organization(org) for link in local) or any(
-        link.kind == "lab_org" and link.left in labs and link.matches_organization(org) for link in context
+    return any(link.kind == "person_org" and link.matches_organization(organizations) for link in local) or any(
+        link.kind == "lab_org" and link.left in labs and link.matches_organization(organizations) for link in context
     )
 
 
@@ -521,35 +530,131 @@ def candidate_anchors(tree, names, destinations):
             yield CandidateAnchor(matches[0], references(doc, link.text_indices), alias)
 
 
-# An unowned block can supply a named education sentence with the supplied
-# organization and ordinary education words. Proof accepts fewer phrases.
+@dataclass(frozen=True)
+class LinkedReview:
+    scope: Region
+    indices: tuple[int, ...]
+    organization: Link | None
+
+
+def region_origin(tree, region):
+    block = tree.blocks[region.anchor]
+    anchor = next((field for field in region.fields if field.indices == region.anchor_indices), None)
+    if (anchor and anchor.label in _NAME_LABELS | {"author", "speaker"}) or _property(block, "name"):
+        return "explicit_name_field"
+    if _person(tree.blocks[region.root]) or tree.blocks[region.root].tag in {"li", "tr", "article"}:
+        return "person_entry"
+    if block.tag not in _HEADINGS:
+        return "named_statement"
+    return "heading_only" if _generic_heading(region.name) else "unresolved_heading"
+
+
+def _generic_heading(title):
+    return title in _SECTIONS or bool(re.fullmatch(
+        r"(?:(?:academic|member|personal|research) )?profile(?: overview)?|"
+        r"(?:academic |research )?biography|(?:프로필|인물 소개|연구자 소개)", title,
+    ))
+
+
+def _linked_heading_conflict(tree, unit, names):
+    """An unmatched heading can hide a competing owner even if no Region was created."""
+    containers = tree.roots(unit)
+    boundary = containers[0] if containers else next(
+        (bid for bid in tree.paths[unit.block_id] if tree.blocks[bid].tag in {"main", "body"}),
+        tree.paths[unit.block_id][-1],
+    )
+    return any(
+        tree.inside(other.block_id, boundary)
+        and tree.blocks[other.block_id].tag in _HEADINGS
+        and (containers or tree.blocks[other.block_id].parent_id == boundary)
+        and not _generic_heading(other.value)
+        and not _known_display_name(other.value, names)
+        for other in tree.units
+    )
+
+
+# A candidate can use explicit fields without requiring an English sentence.
+# Unstructured prose still needs an exact name and a bounded education phrase.
 _EDUCATION_WORDS = frozenset(
     "a an as at currently degree doctoral enrolled further graduate in is phd postgraduate "
     "program programme pursuing student studies study undergraduate".split()
 )
 
 
-def unscoped_review(tree, names, organization):
-    """Find individually attributable Identity sentences, without opening a region."""
-    org = _normalize(organization)
-    named_units = [unit for unit in tree.units if contains_name(unit.value, names)]
-    if len(named_units) != 1:
-        return None
-    refs = references(tree.document, named_units[0].indices)
-    if len(refs) != 1:
-        return None
-    text = _normalize(refs[0].quote.strip().removesuffix("."))
-    match = _REVIEW_PROSE.fullmatch(text)
-    if not match or match["owner"] not in names or not text.endswith(" at " + org):
-        return None
-    phrase = text[len(match["owner"]) + 1:-len(org)].split()
-    return refs[0] if set(phrase) <= _EDUCATION_WORDS else None
+def unscoped_review(tree, names, organizations, regions, reasons):
+    doc = tree.document
+    by_block = {}
+    for unit in tree.units:
+        by_block.setdefault(unit.block_id, []).append(unit)
+    named = [(unit, field) for unit in tree.units
+             if (field := _field(tree, unit, by_block)) and contains_name(field.value, names)]
+    for unit, field in named:
+        owner = _known_display_name(field.value, names)
+        if not owner or field.label not in _NAME_LABELS:
+            continue
+        # One record with sibling fields. Main, body and arbitrary ancestors
+        # cannot turn adjacent text into a person's fields.
+        parent = tree.blocks[unit.block_id].parent_id
+        if parent is None:
+            continue
+        container = tree.blocks[parent]
+        if container.tag not in {"dl", "li", "tr"} and not _person(container):
+            continue
+        path = tree.paths[unit.block_id]
+        if any(_shared_container(tree.blocks[bid]) or bid in tree.ambiguous_lists for bid in path):
+            continue
+        if any(not tree.inside(other.block_id, parent) for other, _ in named):
+            continue
+        if _linked_heading_conflict(tree, unit, names) or any(tree.inside(region.anchor, parent) or (
+                region_origin(tree, region) != "heading_only" and tree.inside(parent, region.root))
+               for region in regions):
+            reasons["linked_context_competing_boundary"] = 1
+            continue
+        siblings = [item for item in tree.units if tree.inside(item.block_id, parent)]
+        record = tuple(_field(tree, item, by_block) for item in siblings)
+        if any(item is None or tree.blocks[sibling.block_id].parent_id != parent
+               for sibling, item in zip(siblings, record)):
+            continue
+        affiliations = [item for item in record if item.label in _ORG_LABELS]
+        if len(affiliations) != 1 or sum(item.label in _NAME_LABELS for item in record) != 1:
+            continue
+        org = affiliations[0]
+        link = _link(doc, "person_org", owner, org.value, field.indices + org.indices)
+        if not link or not link.matches_organization(organizations):
+            continue
+        yield LinkedReview(Region(doc.source_id, unit.block_id, parent, owner, field.indices,
+                                  record, minimal=True), field.indices + org.indices, link)
 
-
-def supports_unscoped_affiliation(reference, names, organization):
-    match = _STUDENT_AFFILIATION.fullmatch(reference.quote.strip())
-    return bool(match and _normalize(match["owner"]) in names
-                and _normalize(match["org"]) == _normalize(organization))
+    if len(named) != 1:
+        return
+    unit, field = named[0]
+    if (field.label or len(field.indices) != 1
+            or any(_shared_container(tree.blocks[bid]) for bid in tree.paths[unit.block_id])
+            or any(tree.inside(unit.block_id, region.root) and region_origin(tree, region) != "heading_only"
+                   for region in regions)):
+        return
+    if _linked_heading_conflict(tree, unit, names):
+        reasons["linked_context_competing_boundary"] = 1
+        return
+    raw = field.value.strip().removesuffix(".")
+    match = _REVIEW_PROSE.fullmatch(raw)
+    if not match or (owner := _normalize(match["owner"])) not in names:
+        return
+    proof = _STUDENT_AFFILIATION.fullmatch(raw)
+    tail = raw[len(match["owner"]) + 1:]
+    separators = tuple(re.finditer(r" at ", tail, re.I))
+    if not separators:
+        return
+    separator = separators[-1]
+    phrase, organization = tail[:separator.start()], tail[separator.end():]
+    if not set(_normalize(phrase).split()) <= _EDUCATION_WORDS:
+        return
+    link = _link(doc, "person_org", owner, organization, field.indices)
+    if not link or not link.matches_organization(organizations):
+        return
+    owned_field = Field("affiliation", organization, field.indices)
+    yield LinkedReview(Region(doc.source_id, unit.block_id, unit.block_id, owner, field.indices,
+                              (owned_field,), minimal=True), field.indices, link if proof else None)
 
 
 def document_link_counts(doc, names, document_urls):

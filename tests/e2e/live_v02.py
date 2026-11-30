@@ -8,7 +8,7 @@ import os
 import re
 import sys
 from collections import Counter
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from importlib import import_module
 from pathlib import Path
 from time import perf_counter
@@ -192,7 +192,8 @@ def _redact_details(data, secrets, original_html):
     return data
 
 
-def _run(subject, until, transport, *, robots_approved=False, details=False, identity_diagnostics_only=False):
+def _run(subject, until, transport, *, robots_approved=False, details=False,
+         identity_diagnostics_only=False, organization_aliases=(), diagnostic_url=None):
     selected = STAGES[:STAGES.index(until) + 1]
     reports = {
         stage: {"status": "not_started" if stage in selected else "out_of_scope", "elapsed_ms": None}
@@ -208,6 +209,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
     phase = "runner_setup"
 
     profiling_diagnostics = {}
+    explorer_link_diagnostics = []
 
     def record_profiling(diagnostics):
         document_numbers = {sid: number for number, sid in enumerate(diagnostics.document_identity, 1)}
@@ -227,6 +229,12 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
                  "reasons": dict(trace.reasons),
                  "structure": {
                      "name_units": trace.discovery.name_units,
+                     "discovered_regions": trace.discovered_regions,
+                     "unmatched_regions": trace.discovered_regions - trace.candidate_regions,
+                     "unmatched_region_origins": dict(trace.unmatched_region_origins),
+                     "incoming_candidate_anchors": trace.incoming_anchors,
+                     "linked_alias_applied": trace.linked_alias_applied,
+                     "linked_alias_matched": trace.linked_alias_matched,
                      "linked_candidate_anchors": trace.linked_candidate_anchors,
                      "linked_bilingual_anchors": trace.linked_bilingual_anchors,
                      "linked_review_sources": trace.linked_review_sources,
@@ -269,11 +277,14 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
                     approved_exploration(
                         transport.scope, robots_approved=robots_approved,
                         network=transport.network(), observer=transport.record_exploration,
+                        link_observer=explorer_link_diagnostics.extend, diagnostic_url=diagnostic_url,
                     )
                     if stage == "exploration" else nullcontext()
                 )
                 if stage == "profiling":
-                    from dfsa.modules.profiling.pipeline_v2 import approved_profiling, local_identity_diagnostics
+                    from dfsa.modules.profiling.pipeline_v2 import (
+                        approved_profiling, local_identity_diagnostics, verified_organization_aliases,
+                    )
 
                     if identity_diagnostics_only:
                         approval = local_identity_diagnostics(record_profiling)
@@ -281,7 +292,10 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
                         approval = approved_profiling(
                             transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
                         )
-                with approval:
+                with ExitStack() as contexts:
+                    contexts.enter_context(approval)
+                    if stage == "profiling":
+                        contexts.enter_context(verified_organization_aliases(organization_aliases))
                     response = function(request)
                 returned.add(stage)
                 phase = "response_validation"
@@ -359,6 +373,11 @@ def _run(subject, until, transport, *, robots_approved=False, details=False, ide
             if final is not None:
                 elapsed = getattr(final.execution_time, f"{stage}_ms")
             reports[stage] = _report_completed(stage, response, elapsed)
+            if stage == "exploration" and explorer_link_diagnostics:
+                reports[stage]["output"]["link_diagnostics"] = [
+                    {"document_number": number, **counts}
+                    for number, counts in enumerate(explorer_link_diagnostics, 1)
+                ]
             if stage == "profiling" and profiling_diagnostics:
                 reports[stage]["output"]["diagnostics"] = profiling_diagnostics
             if details:
@@ -429,6 +448,11 @@ def main(argv=None):
         if scope is None and args.until != "search":
             raise LivePolicyError("Explorer requires an approved HTTPS site")
         subject = Subject.model_validate_json(os.environ["DFSA_V02_LIVE_SUBJECT_JSON"])
+        organization_aliases = json.loads(os.environ.get("DFSA_V02_VERIFIED_ORGANIZATION_ALIASES_JSON", "[]"))
+        if not isinstance(organization_aliases, list) or any(
+            not isinstance(alias, str) or not alias.strip() for alias in organization_aliases
+        ):
+            raise ValueError("Invalid organization aliases")
     except (KeyError, ValueError, LivePolicyError):
         print("Invalid live configuration. Set the subject environment variable and approved HTTPS scope.")
         return 2
@@ -436,7 +460,8 @@ def main(argv=None):
     report, exit_code = _run(
         subject, args.until, LiveTransport(scope, gateway_approved=args.gateway_approved),
         robots_approved=args.robots_approved, details=args.details,
-        identity_diagnostics_only=args.identity_diagnostics_only,
+        identity_diagnostics_only=args.identity_diagnostics_only, organization_aliases=organization_aliases,
+        diagnostic_url=os.environ.get("DFSA_V02_EXPLORER_DIAGNOSTIC_URL"),
     )
     print(json.dumps(report, ensure_ascii=not args.details, indent=2 if args.details else None))
     return exit_code
