@@ -2,10 +2,11 @@
 
 import unicodedata
 from collections import defaultdict
+from html import unescape
 
 from dfsa.modules.profiling import extraction_v2 as extraction
 from dfsa.modules.profiling import identity_v2 as identity
-from dfsa.modules.profiling._structure import _HEADINGS, _normalize
+from dfsa.modules.profiling._structure import _HEADINGS, _chrome, _normalize
 from dfsa.modules.profiling.llm_tasks import Reference, check_reference
 from dfsa.modules.profiling.pipeline_v2 import _CONTACT
 
@@ -105,6 +106,50 @@ def _field_kind(field):
     return None
 
 
+def _name_stages(tree, names, decisions):
+    """Compare in-memory response, parser headings and the existing v0.2 index."""
+    document = tree.document
+    indexed = {index: unit for unit in tree.units for index in unit.indices}
+    parser_headings = defaultdict(list)
+    parser_matches = []
+    for index, text in enumerate(document.texts):
+        path = tree.paths[text.block_id]
+        heading = next((bid for bid in path if tree.blocks[bid].tag in _HEADINGS), None)
+        if heading is not None:
+            parser_headings[heading].append(index)
+        if identity.contains_name(text.raw_text, names) and len(parser_matches) < _MAX_ITEMS:
+            parser_matches.append(index)
+
+    def inspect_indices(indices):
+        units = {indexed[i] for i in indices if i in indexed}
+        excluded = {bid for i in indices if i not in indexed and document.texts[i].raw_text.strip()
+                    for bid in tree.paths[document.texts[i].block_id] if _chrome(tree.blocks[bid])}
+        unit_ids = sorted(unit.indices[0] for unit in units)[:_MAX_ITEMS]
+        return {
+            "parsed_text_ids": indices[:_MAX_ITEMS],
+            "indexed_unit_text_ids": unit_ids,
+            "discovery_decisions": [decisions[unit_id] for unit_id in unit_ids if unit_id in decisions],
+            "excluded_chrome_blocks": [{"block_id": bid, "tag": identity.safe_structure_tag(tree.blocks[bid].tag)}
+                                       for bid in sorted(excluded)[:_MAX_ITEMS]],
+        }
+
+    headings = []
+    for block_id, indices in parser_headings.items():
+        parts = [document.texts[i].raw_text for i in indices]
+        modes = _match_modes("".join(parts), names)
+        joined = _match_modes(" ".join(parts), names)
+        if any(modes.values()) or any(joined.values()):
+            headings.append({"heading_block_id": block_id, "tag": tree.blocks[block_id].tag,
+                             "parser_matches": modes, "parser_joined_matches": joined, **inspect_indices(indices)})
+    return {
+        "literal_name_in_response_html": identity.contains_name(unescape(document.html_text), names),
+        "parsed_heading_counts": {tag: sum(tree.blocks[bid].tag == tag for bid in parser_headings)
+                                  for tag in sorted(_HEADINGS)},
+        "name_matching_parser_headings": headings[:_MAX_ITEMS],
+        "name_matching_parser_texts": inspect_indices(parser_matches),
+    }
+
+
 def _inspect_document(tree, subject_name, names, anchors, regions, trace, organizations, secrets):
     doc = tree.document
     primary = frozenset({_normalize(subject_name)})
@@ -123,6 +168,7 @@ def _inspect_document(tree, subject_name, names, anchors, regions, trace, organi
     }
     hits, structure = [], []
     decision_by_text = trace.pop("unit_decisions")
+    trace["name_stages"] = _name_stages(tree, names, decision_by_text)
     for unit in tree.units:
         field = identity._field(tree, unit, by_block)
         decision = decision_by_text.get(unit.indices[0])

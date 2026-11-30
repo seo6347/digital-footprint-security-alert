@@ -31,7 +31,10 @@ _PROFILE_EXTRACTION_PROMPT = EXTRACTION_PROMPT + (
     "to bind those statements to the subject. If a section heading establishes the type, cite "
     "both the heading and the body text. Report only explicitly stated positive claims, preserving "
     "their exact separate values when presented as a list. When a confirmed scope lists text_ids, "
-    "use only those original texts and require explicit attribution."
+    "use only those original texts and require explicit attribution. In a joining announcement, "
+    "an immediately preceding collective introduction can support the named list item only when "
+    "both the individual item and the introduction are cited. Preserve literal roles, dates, "
+    "laboratory names and joining activity."
 )
 DEFAULT_MODEL = "claude-sonnet-5-5"
 IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
@@ -134,9 +137,10 @@ class IdentityCandidate:
     linked_scope: Region | None = None
 
 
-def _safe(reference, other_names=(), *, extraction=False):
+def _safe(reference, other_names=(), *, extraction=False, public_date=None):
     text = reference.quote.strip()
-    if not _SAFE_TEXT.fullmatch(text) or _CONTACT.search(text) or _EXTRA_CLAUSE.search(text):
+    if (not _SAFE_TEXT.fullmatch(text) or _EXTRA_CLAUSE.search(text)
+            or any(match.group() != public_date for match in _CONTACT.finditer(text))):
         return False
     if not extraction and "+" in text:
         return False
@@ -145,6 +149,15 @@ def _safe(reference, other_names=(), *, extraction=False):
         re.search(rf"(?<!\w){re.escape(name)}(?!\w)", normalized) if name.isascii() else name in normalized
         for name in other_names
     )
+
+
+def _region_shareable(ref, other_names, region, *, extraction_job=False):
+    date = None
+    if (region.joining and ref.document_id == region.document_id
+            and ref.text_id in region.joining.intro_indices):
+        date = region.joining.date
+    return (_safe(ref, other_names, extraction=extraction_job, public_date=date)
+            and (not region.minimal or not extraction._PRIVATE.search(ref.quote)))
 
 
 def _scopes(region, docs, sent):
@@ -190,6 +203,15 @@ def _job(subject, docs, scopes, refs, *, focus=None):
     sources = ((focus[0],) if focus is not None
                else tuple(dict.fromkeys(region.document_id for region in scopes)))
     return Job(sources, refs, _payload(subject, docs, scopes, refs, focus=focus))
+
+
+def _joining_payload(region, refs):
+    sent = {ref.text_id for ref in refs if ref.document_id == region.document_id}
+    return {
+        "document_id": region.document_id,
+        "item_text_ids": [index for index in region.anchor_indices if index in sent],
+        "shared_text_ids": [index for index in region.joining.intro_indices if index in sent],
+    }
 
 
 def _refs(trees, locations):
@@ -352,7 +374,7 @@ def _prepare(request, trees, diagnostics, organizations):
             # Keep only identity links relevant to this focus and its possible lab.
             labs = {link.right for link in local if link.kind == "person_lab"}
             relevant = [link for link in (*context, *linked_aliases.get(sid, ()))
-                        if (link.kind == "lab_org" and link.left in labs)
+                        if (link.kind == "lab_org" and link.matches_lab(labs))
                         or (link.kind == "alias" and region.name in (link.left, link.right)
                             and _normalize(subject.name) in (link.left, link.right))]
             expected_org = _normalize(subject.organization)
@@ -365,20 +387,35 @@ def _prepare(request, trees, diagnostics, organizations):
                 trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
+            if region.minimal and len(labs) != 1:
+                trace.reasons["identity_evidence_conflict"] += 1
+                diagnostics.identity["rule"] += 1
+                continue
             local = [link for link in local if link.kind != "email"]
             links = [link for link in local + relevant
-                     if all(_safe(ref, other_names) for ref in _refs(trees, link.refs))]
+                     if all(_region_shareable(ref, other_names, region) for ref in _refs(trees, link.refs))]
             anchor = identity.references(tree.document, region.anchor_indices)
             cited = frozenset().union(*(link.refs for link in links))
             has_context = related_prose or any(link.kind != "alias" for link in local + relevant)
             has_safe_context = prose or any(link.kind != "alias" for link in links)
+            if region.minimal:
+                # New profile and announcement scopes require a complete, safe
+                # affiliation chain before their original texts can be shared.
+                possible_refs = frozenset().union(*(link.refs for link in (*local, *relevant)))
+                has_context = identity.proof(subject, region, local, relevant, possible_refs, organizations)
+                has_safe_context = has_context and identity.proof(
+                    subject, region, local, relevant, cited, organizations,
+                )
             if has_safe_context and anchor and all(_safe(ref, other_names) for ref in anchor):
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
                 job = _job(subject, trees, (), _refs(trees, cited), focus=(sid, region.anchor))
+                if region.joining is not None:
+                    job.payload["joining_context"] = _joining_payload(region, job.refs)
                 pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant)))
                 trace.review_units += len(cited)
                 trace.reasons["llm_review_eligible"] += 1
-                outcome.status = None
+                if not region.minimal:
+                    outcome.status = None
             else:
                 trace.reasons["unsafe_review_context" if has_context else "insufficient_independent_evidence"] += 1
                 trace.reasons["llm_review_ineligible"] += 1
@@ -397,6 +434,8 @@ def _prepare(request, trees, diagnostics, organizations):
         if len(candidates) != 1:
             continue
         region = candidates[0]
+        if region.minimal:
+            continue
         standalone = identity.standalone_profile(trees[sid], region)
         prose = tuple(identity.review_context(outcome.document, region, standalone=standalone))
         local = identity.region_links(outcome.document, region)
@@ -476,6 +515,16 @@ def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other
         doc = outcome.document
         for region in outcome.confirmed:
             facts.extend(extraction.statements(doc, region))
+            if region.joining:
+                joining = extraction.joining_context(doc, region)
+                if joining and all(_region_shareable(ref, other_names, region, extraction_job=True)
+                                   for ref in joining.refs):
+                    job = _job(subject, trees, (region,), joining.refs)
+                    job.payload["joining_context"] = _joining_payload(region, job.refs)
+                    jobs.append(job)
+                    contexts[joining.body.location] = joining
+                else:
+                    diagnostics.omitted["context_not_shareable"] += 1
             for context in extraction.prose_context(doc, trees[doc.source_id], region):
                 if context is None or not all(_safe(ref, other_names, extraction=True) for ref in context.refs):
                     diagnostics.omitted["context_not_shareable"] += 1

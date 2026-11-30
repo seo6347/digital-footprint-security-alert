@@ -679,3 +679,37 @@ def test_interactive_focused_inspection_prints_after_default_summary(configure, 
     report, inspection = capsys.readouterr().out.split("Local Identity inspection")
     assert "target_units" not in report and "target_units" in inspection
     assert json.loads(inspection)[-1] == {"document_number": 99, "status": "not_acquired"}
+
+
+
+def test_identity_stage_probe_distinguishes_parser_exclusion_and_chrome_index_filter():
+    from dfsa.contracts import Subject
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling import identity_v2 as identity
+    from dfsa.modules.profiling._structure import _Document
+    from live_identity_inspection import _name_stages
+
+    html = '''
+        <header role="banner"><h2>Example Person</h2></header>
+        <main><h2 hidden>Hidden Person</h2><article><header>
+        <h2><span class="given">Example</span> Person</h2><span class="role-marker">Intern</span>
+        </header><h3>Research Interests</h3></article></main>
+    '''
+    doc = parse_html(FetchedHTML("src_profile", SITE, SITE, html.encode(), "text/html", "utf-8", 200))
+    assert any(text.raw_text == "Example Person" for text in doc.texts)
+    assert all("Hidden Person" not in text.raw_text for text in doc.texts)
+    assert any(text.raw_text == "Intern" and doc.blocks[text.block_id].tag == "span" for text in doc.texts)
+    tree = identity.index_document(doc)
+    legacy_tree = _Document(doc)
+    assert tree.units == legacy_tree.units
+    subject = Subject(name="Example Person", organization="Example University")
+    decisions = identity.Discovery(unit_decisions={})
+    identity.discover(tree, subject, {"example person"}, decisions)
+    stages = _name_stages(tree, {"example person"}, decisions.unit_decisions)
+    assert stages["literal_name_in_response_html"]
+    banner, profile = stages["name_matching_parser_headings"]
+    assert banner["excluded_chrome_blocks"] and not banner["indexed_unit_text_ids"]
+    assert profile["indexed_unit_text_ids"] and profile["discovery_decisions"] == ["anchor"]
+    hidden = _name_stages(tree, {"hidden person"}, {})
+    assert hidden["literal_name_in_response_html"] and not hidden["name_matching_parser_headings"]

@@ -235,11 +235,14 @@ python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scop
 
 이 옵션은 대화형 터미널에서만 작동하며 Gateway와 `--details`를 함께 사용할 수 없습니다. 기본 요약 뒤의 `Local Identity inspection`에서 다음을 비교합니다.
 
+- `name_stages`에서 응답 HTML의 이름 리터럴 존재 여부, 이름이 일치하는 Parser heading·Text ID, 구조 Unit과 Identity 판정을 비교합니다. 인라인 태그로 이름이 나뉘면 heading의 결합 비교를 확인합니다. `excluded_chrome_blocks`는 이름이 Parser에 남았지만 공용 헤더 등의 조상 때문에 인덱스에서 제외됐음을 보여 줍니다. HTML 리터럴 검사는 숨긴 텍스트와 속성도 찾을 수 있으므로 가시 본문을 증명하지 않습니다.
 - 출발 문서의 `verified_name_links`와 `target_units`에서 검증된 표시문, 명시적 별칭, 인라인 Parser 조각과 상위 Unit의 실제 판정 및 Region 관계를 확인합니다.
 - 도착 문서의 `heading_and_field_structure`에서 제목·이름·소속·역할의 블록 구조, 이어 붙인 텍스트 및 공백을 둔 인라인 텍스트의 이름 비교 결과, `unresolved_heading` Region과 `reasons`를 확인합니다. 알려진 이름으로 검증되지 않은 제목 원문은 표시하지 않습니다.
 - News의 `target_units`에서 목록 항목의 조각 및 좌표, `mention_only` 판정, 기존 명시적 귀속 패턴과 혼합 문맥 신호를 확인합니다. 패턴 불일치는 활동이 존재하지 않는다는 뜻이 아닙니다.
 
 제한된 원문은 검증된 이름 링크와 대상 이름 조각에 한해 터미널에 표시됩니다. 그 밖의 본문, 제목 값, 연락처, URL, API 키는 이 진단에 포함되지 않습니다. 구조만으로 의미나 소유자를 구분할 수 없으면 사용자가 로컬 브라우저에서 해당 블록을 확인합니다. 집중 진단 출력은 파일로 저장하거나 공유하지 않습니다.
+
+프로필 대표 heading과 직접 연결된 역할은 소속 근거 검증 이후 좁은 범위에서 사용합니다. 연구실 합류 원문과 별도 조직 문서의 연구실–대학 관계는 서로 다른 근거로 인용합니다. News에서 대상 항목 바로 앞의 소개가 그 목록 전체에 명시적으로 적용될 때만 공유 근거로 사용합니다. 공유 연구실·합류 활동·날짜 Exposure는 대상 항목과 소개 원문을 함께 인용합니다.
 
 정상 승인 실행에서는 위 Gateway 승인 명령을 사용합니다. `llm_calls.identity`는 Identity 요청 수이고, `contributions`는 모델로 확정한 영역 수, Rule Exposure 수, LLM 후보·검증 통과 수 및 Rule 결과에 없던 고유 Exposure 수를 구분합니다. 동일인 판단은 원문에서 함께 표시된 한영 이름과 조직의 전체 명칭·약칭을 지원합니다. 이름만 일치하거나 약칭만 일치하거나 같은 사이트에 있다는 사유만으로 확정하지 않습니다.
 

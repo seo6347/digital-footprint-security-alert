@@ -832,3 +832,168 @@ def test_explicit_bilingual_organization_spelling_is_local_affiliation_evidence(
     result = pipeline.run_profiling(request_for(doc, subject=subject))
     assert result.sources[0].identity_status == "confirmed"
     assert any(item.value == "Example University (예시대)" for item in result.exposures)
+
+
+
+def joining_documents(profile_header="header", intro=None):
+    directory = linked_div_directory('<span>가상인</span> (Example Person)')
+    profile = document(f'''
+        <header role="banner"><nav>Site Person navigation</nav><h2>Example Person</h2></header>
+        <main><article>
+          <{profile_header}><h2>Example Person</h2><span class="role-marker">UNDERGRADUATE INTERN</span></{profile_header}>
+          <h3 id="short-bio">Short Bio</h3><p>I am an undergraduate intern who joined Signal Lab.</p>
+          <section><h3>Research Interests</h3><p>Distributed computing.</p></section>
+          <section><h3>Contact</h3><p>Private Person private@example.invalid</p></section>
+        </article></main>
+    ''', "src_profile")
+    org = document("<main><p>Signal Lab is a laboratory at Example University.</p></main>", "src_org")
+    text = intro or "The following new members joined Signal Lab on 2026-04-10:"
+    news = document(f'''
+        <main><article><h1>Group news</h1><p>{text}</p><ul>
+            <li><span class="news-name">가상인</span> (Example Person) joined as an Undergraduate Intern.</li>
+            <li>Unrelated Person joined as a graduate student. private@example.invalid</li>
+        </ul><p>Publication: Unverified Research</p></article></main>
+    ''', "src_news")
+    subject = SUBJECT.model_copy(update={"name": "가상인"})
+    return request_for(directory, profile, org, news, subject=subject)
+
+
+@pytest.mark.parametrize("header", ["header", "div"])
+def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, header, monkeypatch,
+                                                                   offline_async_runner):
+    monkeypatch.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+    request = joining_documents(profile_header=header)
+    rule_only = pipeline.run_profiling(request)
+    previews = []
+    with pipeline.local_identity_diagnostics(previews.append):
+        preflight = pipeline.run_profiling(request)
+    assert [source.identity_status for source in preflight.sources] == ["uncertain"] * 4
+    assert [source.identity_status for source in rule_only.sources] == ["uncertain"] * 4
+    assert not rule_only.exposures
+    assert previews[0].document_identity["src_profile"].candidate_regions == 1
+    assert previews[0].document_identity["src_news"].candidate_regions == 1
+
+    def answer(data):
+        refs = citations(data)
+        quotes = {ref["quote"] for ref in refs}
+        assert not any(word in str(data) for word in (
+            "Unrelated Person", "private@example", "Site Person", "Unverified Research", "Distributed computing",
+        ))
+        if "focus" in data:
+            assert "Signal Lab is a laboratory at Example University." in quotes
+            if data["focus"]["document_id"] == "src_profile":
+                assert "I am an undergraduate intern who joined Signal Lab." in quotes
+                assert "Example Person" in quotes
+                assert "Short Bio" not in quotes
+                assert any(ref["document_id"] == "src_directory" for ref in refs)
+            else:
+                assert "joining_context" in data
+                assert any("the following" in ref["quote"].lower() for ref in refs)
+            return completion({"identity": "confirmed", "identity_evidence": refs})
+
+        context = data["joining_context"]
+        assert context["document_id"] == "src_news"
+        intro = [ref for ref in refs if ref["text_id"] in context["shared_text_ids"]]
+        assert all(set(scope["text_ids"]) <= set(context["item_text_ids"]) for scope in data["confirmed_scopes"])
+
+        def candidate(kind, value, subtype=None, evidence=refs):
+            return {"type": kind, "subtype": subtype, "relation": None, "value": value, "evidence": evidence}
+
+        return completion({"exposures": [
+            candidate("activity", "joined Signal Lab on 2026-04-10"),
+            candidate("temporal", "2026-04-10"),
+            candidate("affiliation", "Signal Lab", "laboratory"),
+            candidate("activity", "Unverified Research"),
+            candidate("temporal", "2026-04-10", evidence=intro),
+            candidate("activity", "joined Signal Lab on 2026-04-10",
+                      evidence=[dict(intro[0], quote="changed"), *refs[1:]]),
+        ]})
+
+    result, calls, diagnostics = gateway(request, answer)
+    assert len(calls) == 3, diagnostics.document_identity["src_news"].reasons
+    assert [source.identity_status for source in result.sources] == ["uncertain", "confirmed", "uncertain", "confirmed"]
+    found = {(item.type, item.value): item for item in result.exposures}
+    assert ("identity", "UNDERGRADUATE INTERN") in found
+    assert ("identity", "Undergraduate Intern") in found
+    assert ("activity", "Unverified Research") not in found
+    for key in [("temporal", "2026-04-10"), ("activity", "joined Signal Lab on 2026-04-10")]:
+        refs = found[key].sources
+        assert {ref.source_id for ref in refs} == {"src_news"}
+        assert any("2026-04-10" in ref.evidence for ref in refs)
+        assert any("Example Person" in ref.evidence for ref in refs)
+    lab_refs = {ref.evidence for ref in found["affiliation", "Signal Lab"].sources if ref.source_id == "src_news"}
+    assert any("2026-04-10" in quote for quote in lab_refs) and any("Example Person" in quote for quote in lab_refs)
+    assert diagnostics.contributions["llm_confirmed_regions"] == 2
+    assert diagnostics.contributions["llm_added_unique_exposures"] == 2
+    assert diagnostics.omitted["invalid_reference"] == 1
+    assert diagnostics.omitted["unsupported_statement"] == 2
+
+
+def test_joining_confirmation_requires_independent_organization_quote(gateway):
+    def answer(data):
+        assert "focus" in data
+        return completion({"identity": "confirmed", "identity_evidence": [
+            ref for ref in citations(data) if ref["document_id"] != "src_org"
+        ]})
+
+    result, calls, _ = gateway(joining_documents(), answer)
+    assert len(calls) == 2
+    assert all(source.identity_status == "uncertain" for source in result.sources)
+    assert not result.exposures
+
+
+@pytest.mark.parametrize("intro", [
+    "The earlier group joined Signal Lab on 2026-04-10:",
+    "The following members joined Signal Lab on 2026-02-31:",
+    "The following members joined Signal Lab on 010-1234-5678:",
+    "The following members joined Signal Lab on 2026-04-10:</p><h2>Other Group</h2><p>Roles",
+    "The following new members joined Signal Lab on 2026-04-10 with Other Person:",
+])
+def test_news_unbound_shared_text_does_not_open_scope(gateway, intro):
+    def answer(data):
+        assert data["focus"]["document_id"] == "src_profile"
+        return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+
+    result, calls, _ = gateway(joining_documents(intro=intro), answer)
+    assert len(calls) == 1 and result.sources[-1].identity_status == "uncertain"
+    assert all(ref.source_id != "src_news" for item in result.exposures for ref in item.sources)
+
+
+
+@pytest.mark.parametrize("competing", [
+    '<section class="person-card"><h3>Unrelated Person</h3><p>Role: Lecturer</p></section>',
+    '<section><h3>Biography</h3><p>Name: Unrelated Person</p></section>',
+    '<p>Lab: Other Lab</p>',
+    '<p>I never joined Signal Lab.</p>',
+])
+def test_profile_joining_omits_ambiguous_or_conflicting_owner(gateway, competing):
+    request = joining_documents()
+    profile = request.documents[1]
+    html = profile.html_text.replace("</article>", competing + "</article>")
+    revised = document(html, profile.source_id)
+    request = request.model_copy(update={"documents": (*request.documents[:1], revised, request.documents[2])})
+
+    result, calls, _ = gateway(request, lambda _: pytest.fail("ambiguous profile sent"))
+    assert not calls and not result.exposures
+    assert result.sources[1].identity_status == "uncertain"
+
+
+
+@pytest.mark.parametrize("declares_pair", [True, False])
+def test_profile_lab_acronym_needs_an_explicit_original_correspondence(gateway, declares_pair):
+    request = joining_documents()
+    profile, about = request.documents[1:3]
+    short = document(profile.html_text.replace("Signal Lab", "SL"), profile.source_id)
+    relation = "Signal Lab (SL)" if declares_pair else "Signal Lab"
+    organization = document(f"<p>{relation} is a laboratory at Example University.</p>", about.source_id)
+    request = request.model_copy(update={"documents": (request.documents[0], short, organization)})
+
+    def answer(data):
+        assert declares_pair
+        assert any(ref["quote"] == "Signal Lab (SL) is a laboratory at Example University." for ref in citations(data))
+        return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+
+    result, calls, _ = gateway(request, answer)
+    assert len(calls) == int(declares_pair)
+    assert result.sources[1].identity_status == ("confirmed" if declares_pair else "uncertain")
+    assert any(item.value == "SL" for item in result.exposures) == declares_pair

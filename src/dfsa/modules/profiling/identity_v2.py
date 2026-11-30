@@ -1,9 +1,12 @@
 
 """Bounded person regions and original-text identity proofs."""
 
+from __future__ import annotations
+
 import re
 from collections import Counter
 from dataclasses import dataclass, field as dataclass_field
+from datetime import date, datetime
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from dfsa.contracts.common import IdentityStatus
@@ -109,6 +112,7 @@ class Region:
     anchor_indices: tuple[int, ...]
     fields: tuple[Field, ...]
     minimal: bool = False
+    joining: Joining | None = None
 
 
 @dataclass(frozen=True)
@@ -118,9 +122,13 @@ class Link:
     right: str
     refs: frozenset[tuple[str, int, int]]
     variants: frozenset[str] = frozenset()
+    lab_variants: frozenset[str] = frozenset()
 
     def matches_organization(self, organizations):
         return self.right in organizations or not self.variants.isdisjoint(organizations)
+
+    def matches_lab(self, names):
+        return self.left in names or not self.lab_variants.isdisjoint(names)
 
 
 @dataclass(frozen=True)
@@ -211,11 +219,234 @@ def _known_display_name(raw, known_names, preferred=None):
         return next((name for name in pair if name in known_names), None)
     return None
 
+_ROLE_VALUE = re.compile(
+    r"(?:(?:undergraduate|graduate|research) intern|intern|(?:PhD|doctoral|graduate|master['’]s) student|"
+    r"postdoctoral fellow|research (?:assistant|fellow|engineer)|software engineer|lecturer)", re.I,
+)
+_PROFILE_JOIN = re.compile(
+    r"(?P<owner>.+?)(?: joined |(?: is | am )(?:an? )?(?P<role>.+?) who joined )(?P<lab>[^.?!;]+)[.]?",
+    re.I,
+)
+_JOIN_ITEM = re.compile(
+    r"(?P<name>.+?)(?: joined as |[,:–—-]\s+(?:joined as )?| as )(?:an? )?(?P<role>.+?)[.]?", re.I,
+)
+_DATE_VALUE = (r"(?:\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+               r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?) "
+               r"\d{1,2}, \d{4})")
+_JOIN_INTRO = re.compile(
+    rf"(?:on (?P<leading_date>{_DATE_VALUE}),\s+)?"
+    r"(?:(?:the )?(?P<deictic>following )?(?:new )?(?:members|students|researchers)) "
+    rf"(?:have )?(?P<activity>joined (?P<lab>[^:;.!?]+?)(?: on (?P<date>{_DATE_VALUE}))?)[.:]?",
+    re.I,
+)
+
+
+
+@dataclass(frozen=True)
+class Joining:
+    intro_indices: tuple[int, ...]
+    activity: str
+    laboratory: str
+    date: str | None
+
+
+def _valid_join_date(value):
+    try:
+        if value[0].isdigit():
+            date.fromisoformat(value)
+        else:
+            fmt = "%b %d, %Y" if len(value.split()[0]) == 3 else "%B %d, %Y"
+            datetime.strptime(value, fmt)
+    except ValueError:
+        return False
+    return True
+
+
+def _laboratory_value(value):
+    return bool(_ORG_CODE.fullmatch(value) or (
+        organization_subtype("", value) == "laboratory"
+        and re.fullmatch(r"[\w &'-]+", value)
+        and re.search(r"(?:\b(?:lab|laboratory)|연구실)$", value, re.I)
+        and not re.search(r"\b(?:with|alongside|joined|never|not)\b", value, re.I)
+    ))
+
+
+def _declared_section(tree, unit, representative):
+    """A lower heading needs an actual body boundary or a labelled section."""
+    tag = tree.blocks[unit.block_id].tag
+    if tag not in _HEADINGS or int(tag[1]) <= int(tree.blocks[representative.block_id].tag[1]):
+        return False
+    if any(tree.blocks[bid].tag == "header" for bid in tree.paths[unit.block_id][1:]):
+        return False
+    block = tree.blocks[unit.block_id]
+    parent = tree.blocks[block.parent_id]
+    if parent.tag == "section" and tree.first_children.get(parent.block_id) == block.block_id:
+        return True
+    # A flat anchored section must introduce a body block. ID tokens alone
+    # never imply ownership of fields in that body.
+    marker = (dict(block.attributes).get("id") or "").casefold()
+    following = tree.next_siblings.get(block.block_id)
+    return bool(marker and marker == "-".join(unit.value.split()) and following is not None
+                and tree.blocks[following].tag in {"p", "ul", "ol"})
+
+
+def _profile_records(tree, subject, known_names, by_block):
+    """Read an exact name and individually attributable fields in a local header."""
+    doc = tree.document
+    expected = _normalize(subject.name)
+    sections = set()
+    records = {}
+    for unit in tree.units:
+        if tree.blocks[unit.block_id].tag not in _HEADINGS:
+            continue
+        name_field = _field(tree, unit, by_block)
+        name = _known_display_name(name_field.value, known_names, expected) if name_field else None
+        if not name:
+            continue
+        path = tree.paths[unit.block_id]
+        header = next((bid for bid in path if tree.blocks[bid].tag == "header"), None)
+        native_header = header is not None
+        if header is None:
+            # A heading and a role in the first, bounded block can be a
+            # profile header even on a page without a semantic header tag.
+            header = tree.blocks[unit.block_id].parent_id
+            if header is None or tree.blocks[header].tag not in {"div", "section"}:
+                continue
+            if next((item for item in tree.units if tree.inside(item.block_id, header)), None) != unit:
+                continue
+        if not any(tree.blocks[bid].tag == "main" for bid in path):
+            continue
+        root = tree.blocks[header].parent_id
+        if root is None or tree.blocks[root].tag not in {"main", "article", "section", "div"}:
+            continue
+        if any(_shared_container(tree.blocks[bid]) or tree.blocks[bid].tag in {"li", "tr", "ul", "ol"}
+               for bid in path):
+            continue
+
+        contents = [item for item in tree.units if tree.inside(item.block_id, root)]
+        headings = [item for item in contents if tree.blocks[item.block_id].tag in _HEADINGS and item != unit]
+        section_ids = {
+            item.block_id for item in headings
+            if not _known_display_name(item.value, known_names) and _declared_section(tree, item, unit)
+        }
+        if any(item.block_id not in section_ids for item in headings):
+            continue
+        if any(item != unit and (field := _field(tree, item, by_block)) and field.label in _NAME_LABELS
+               for item in contents):
+            continue
+        if any(bid not in {root, header} and (_person(tree.blocks[bid]) or _shared_container(tree.blocks[bid]))
+               for bid in tree.descendants[root]):
+            continue
+
+        roles = []
+        for item in contents:
+            if item == unit or not tree.inside(item.block_id, header):
+                continue
+            field = _field(tree, item, by_block)
+            if not field:
+                continue
+            if field.label == "role" and _ROLE_VALUE.fullmatch(field.value):
+                roles.append(field)
+            elif not field.label and _ROLE_VALUE.fullmatch(field.value) and all(
+                tree.blocks[doc.texts[i].block_id].tag in _INLINE
+                for i in item.indices if doc.texts[i].raw_text.strip()
+            ):
+                roles.append(Field("role", field.value, item.indices))
+        if not native_header and len(roles) != 1:
+            continue
+        affiliations = []
+        for item in contents:
+            if tree.blocks[item.block_id].tag != "p" or tree.inside(item.block_id, header):
+                continue
+            if len(item.indices) != 1:
+                continue
+            raw = doc.texts[item.indices[0]].raw_text.strip()
+            if not (joined := _PROFILE_JOIN.fullmatch(raw)):
+                continue
+            owner, role, laboratory = (joined[key] for key in ("owner", "role", "lab"))
+            if not _laboratory_value(laboratory) or (role and not _ROLE_VALUE.fullmatch(role)):
+                continue
+            if _normalize(owner) == "i":
+                parent = tree.blocks[item.block_id].parent_id
+                preceding = tree.previous_siblings.get(item.block_id)
+                heading = tree.first_children.get(parent) if parent != root else preceding
+                declared_bio = any(
+                    section.block_id == heading
+                    and (set(section.value.split()) & {"bio", "biography"})
+                    and set(section.value.split()) <= {"short", "brief", "bio", "biography"}
+                    for section in headings if section.block_id in section_ids
+                )
+                if not declared_bio:
+                    continue
+            elif _known_display_name(owner, known_names, expected) != name:
+                continue
+            affiliations.append(Field("lab", laboratory, item.indices))
+
+        # A header-only identity mention still needs the ordinary verification path.
+        if not affiliations:
+            continue
+        lab_names = {_normalize(field.value) for field in affiliations}
+        local_fields = [_field(tree, item, by_block) for item in contents]
+        if any(field and (
+            field.label in _LAB_LABELS and _normalize(field.value) not in lab_names
+            or (subject.email and field.label in {"email", "e-mail", "이메일", "전자 우편"}
+                and valid_email_value(field.value.removesuffix("."))
+                and _normalize(field.value.removesuffix(".")) != _normalize(str(subject.email)))
+            or (not field.label and contains_name(field.value, lab_names)
+                and re.search(r"\b(?:not|never|no longer)\b|n['’]t\b", field.value, re.I)
+                and re.search(r"\b(?:join\w*|affiliat\w*)\b", field.value, re.I))
+        ) for field in local_fields):
+            continue
+        fields = (Field("name", name_field.value, unit.indices), *roles[:1], *affiliations)
+        sections.update(section_ids)
+        if len(roles) > 1:
+            fields = tuple(field for field in fields if field.label != "role")
+        records[unit.block_id] = Region(doc.source_id, unit.block_id, header, name, unit.indices, fields, minimal=True)
+    return records, sections
+
+
+def _news_record(tree, unit, known_names, expected, by_block):
+    """Bind one named item to an immediately preceding, explicitly collective statement."""
+    if tree.blocks[unit.block_id].tag != "li":
+        return None
+    raw_item = "".join(tree.document.texts[i].raw_text for i in unit.indices).strip()
+    if not (item := _JOIN_ITEM.fullmatch(raw_item)):
+        return None
+    owner = _known_display_name(item["name"], known_names, expected)
+    if not owner or not _ROLE_VALUE.fullmatch(item["role"]):
+        return None
+    item_id = unit.block_id
+    parent = tree.blocks[item_id].parent_id
+    if parent is None or tree.blocks[parent].tag not in {"ul", "ol"}:
+        return None
+    if any(tree.blocks[bid].tag in {"ul", "ol", "li"} for bid in tree.paths[parent][1:]):
+        return None
+    if any(other != unit and tree.inside(other.block_id, item_id) for other in tree.units):
+        return None
+    previous = tree.previous_siblings.get(parent)
+    if previous is None or tree.blocks[previous].tag != "p" or len(by_block.get(previous, ())) != 1:
+        return None
+    intro = by_block[previous][0]
+    if len(intro.indices) != 1:
+        return None
+    raw = tree.document.texts[intro.indices[0]].raw_text.strip()
+    if not (shared := _JOIN_INTRO.fullmatch(raw)) or not (shared["deictic"] or raw.endswith(":")):
+        return None
+    dates = [shared[key] for key in ("leading_date", "date") if shared[key]]
+    if len(dates) > 1 or any(not _valid_join_date(value) for value in dates) or not _laboratory_value(shared["lab"]):
+        return None
+    joining = Joining(intro.indices, shared["activity"], shared["lab"], dates[0] if dates else None)
+    return Region(tree.document.source_id, item_id, item_id, owner, unit.indices,
+                  (Field("role", item["role"], unit.indices),), minimal=True, joining=joining)
+
+
 def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
     by_block = {}
     for unit in tree.units:
         by_block.setdefault(unit.block_id, []).append(unit)
     expected = _normalize(subject.name)
+    profiles, sections = _profile_records(tree, subject, known_names, by_block)
+    explicit_records = list(profiles.values())
     names = []
     seen_containers = set()
     link_units = {}
@@ -242,7 +473,7 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
                 and any(url in acquired_urls and url != tree.document.final_url for url in destinations))
         )
         name = _name(unit, tree, expected)
-        if name in _SECTIONS:
+        if name in _SECTIONS or unit.block_id in sections:
             name = None
         field = _field(tree, unit, by_block)
         if not field:
@@ -260,7 +491,13 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
             match = _PERSON_STATEMENT.fullmatch(field.value) or _ALIAS_STATEMENT.fullmatch(field.value)
             if match and _normalize(match[1]) in known_names:
                 name = _normalize(match[1])
-        if name:
+        news = _news_record(tree, unit, known_names, expected, by_block)
+        if news is not None:
+            explicit_records.append(news)
+            name = news.name
+        elif unit.block_id in profiles:
+            name = profiles[unit.block_id].name
+        elif name:
             names.append((unit, name))
         if diagnostic and (displayed or contains_name(field.value, known_names)
                            or contains_name(joined, known_names)):
@@ -285,7 +522,10 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
                 bilingual=bool(_name_pair(field.value) or _name_pair(joined)),
             )
 
-    regions = []
+    if diagnostic:
+        for record in explicit_records:
+            diagnostic.region_events["bounded_joining_item" if record.joining else "bounded_profile_header"] += 1
+    regions = explicit_records.copy()
     for anchor, name in names:
         events = diagnostic.region_events if diagnostic and name in known_names else None
         roots = tree.roots(anchor)
@@ -301,7 +541,8 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
                     events["shared_container_boundary"] += 1
                 break
             descendants = tree.descendants[candidate]
-            if any(other != anchor and other.block_id in descendants for other, _ in names):
+            if (any(other != anchor and other.block_id in descendants for other, _ in names)
+                    or any(region.anchor in descendants for region in explicit_records)):
                 if events is not None:
                     events["competing_name_boundary"] += 1
                 break
@@ -347,7 +588,15 @@ def _link(doc, kind, left, right, indices):
     if not refs or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs):
         return None
     variants = _organization_terms(right) if kind in {"person_org", "lab_org"} else frozenset()
-    return Link(kind, _normalize(left), _normalize(right), frozenset(ref.location for ref in refs), variants)
+    lab_variants = frozenset()
+    if kind == "lab_org" and (pair := _PARENTHETICAL.fullmatch(left.strip())):
+        long, short = (part.strip() for part in pair.groups())
+        if _ORG_CODE.fullmatch(long):
+            long, short = short, long
+        if _ORG_CODE.fullmatch(short) and organization_subtype("", long) == "laboratory":
+            lab_variants = frozenset((_normalize(long), _normalize(short)))
+    return Link(kind, _normalize(left), _normalize(right), frozenset(ref.location for ref in refs),
+                variants, lab_variants)
 
 
 def context_links(tree):
@@ -365,10 +614,19 @@ def context_links(tree):
 
 def region_links(doc, region):
     links = []
+    if region.joining is not None:
+        link = _link(doc, "person_lab", region.name, region.joining.laboratory,
+                     region.anchor_indices + region.joining.intro_indices)
+        if link:
+            links.append(link)
     for field in region.fields:
         if field.indices == region.anchor_indices:
             spaced = " ".join(doc.texts[index].raw_text for index in field.indices)
             pair = _name_pair(field.value) or _name_pair(spaced)
+            if region.joining:
+                raw_item = "".join(doc.texts[i].raw_text for i in field.indices).strip()
+                if item := _JOIN_ITEM.fullmatch(raw_item):
+                    pair = _name_pair(item["name"])
             if pair and (link := _link(doc, "alias", pair[0], pair[1], field.indices)):
                 links.append(link)
         label, right = field.label, field.value
@@ -481,7 +739,7 @@ def proof(subject, region, local, context, cited, organizations=None):
         return False
     labs = {link.right for link in local if link.kind == "person_lab"}
     return any(link.kind == "person_org" and link.matches_organization(organizations) for link in local) or any(
-        link.kind == "lab_org" and link.left in labs and link.matches_organization(organizations) for link in context
+        link.kind == "lab_org" and link.matches_lab(labs) and link.matches_organization(organizations) for link in context
     )
 
 

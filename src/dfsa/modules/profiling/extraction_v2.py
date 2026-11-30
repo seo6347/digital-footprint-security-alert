@@ -2,7 +2,7 @@
 """Produce and validate request-local Exposure evidence in confirmed regions."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from dfsa.contracts.common import ExposureType
@@ -10,7 +10,7 @@ from dfsa.contracts.profiling import Exposure, ExposureSource
 
 from ._structure import _HEADINGS, _normalize
 from .identity_v2 import (
-    _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references, standalone_profile,
+    Joining, _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references, standalone_profile,
 )
 from .llm_tasks import Reference, check_reference, normalize_value, valid_email_value
 
@@ -136,6 +136,25 @@ class ProseContext:
         return self.anchors + headings + (self.body,)
 
 
+@dataclass(frozen=True)
+class JoiningContext:
+    item: tuple[Reference, ...]
+    body: Reference
+    joining: Joining
+
+    @property
+    def refs(self):
+        return (*self.item, self.body)
+
+
+def joining_context(doc, region):
+    item = references(doc, region.anchor_indices)
+    intro = references(doc, region.joining.intro_indices)
+    if item and len(intro) == 1:
+        return JoiningContext(item, intro[0], region.joining)
+    return None
+
+
 def _section_heading(tree, region, block_id, headings):
     """Bind a body paragraph to a local typed heading, never across sections."""
     if tree.blocks[block_id].tag != "p":
@@ -207,6 +226,8 @@ def statements(doc, region):
         if taxonomy[0] == "account" and not _account_link_matches(doc, field):
             continue
         if fact := _fact(doc, *taxonomy, field.value, field.indices):
+            if region.joining is not None:
+                fact = replace(fact, evidence=references(doc, field.indices))
             yield fact
 
 
@@ -331,13 +352,29 @@ def validate_candidate(candidate, documents, sent, contexts):
     value = _value(candidate.value, candidate.subtype, tuple(ref.quote for ref in refs))
     if candidate.relation is not None or not value or _normalize(value) in _GENERIC:
         return None, "unsupported_statement"
+    # Shared text supplies a date, laboratory or event only with the entire
+    # individually owned item cited. The introduction is never itself a scope.
+    for location in cited:
+        context = contexts.get(location)
+        if not isinstance(context, JoiningContext):
+            continue
+        joining = context.joining
+        allowed = {
+            (ExposureType.AFFILIATION, "laboratory"): joining.laboratory,
+            (ExposureType.ACTIVITY, None): joining.activity,
+            (ExposureType.TEMPORAL, None): joining.date,
+        }
+        if (value == allowed.get((candidate.type, candidate.subtype))
+                and {ref.location for ref in context.refs} == cited
+                and not any(_NEGATED.search(ref.quote) for ref in context.refs)):
+            return Fact(candidate.type.value, candidate.subtype, None, value, context.refs), None
     supporting = {}
     for ref in refs:
         context = contexts.get(ref.location)
-        if context is None or value not in ref.quote or _NEGATED.search(ref.quote):
+        if not isinstance(context, ProseContext) or value not in ref.quote or _NEGATED.search(ref.quote):
             continue
         if any(
-            other.root == context.root and other.body.document_id == ref.document_id
+            isinstance(other, ProseContext) and other.root == context.root and other.body.document_id == ref.document_id
             and _NEGATED.search(other.body.quote)
             and re.search(rf"(?<!\w){re.escape(value)}(?!\w)", other.body.quote, re.I)
             for other in contexts.values()
