@@ -14,7 +14,7 @@ v0.2 개발은 [중앙 개발 명세](docs/team-development-spec-v0.2.md)를 기
 | --- | --- |
 | Search | 이름·학교 기반 v0.2 SerpApi 검색 및 예비 관련성 판단 구현 |
 | Page Explorer | 승인 범위 내 다중 페이지 탐색, robots 확인, 원문·탐색 이력 보존 구현 |
-| Profiling | 문서 입력과 Exposure/Evidence Contract 구현. Rule + LLM 처리는 후속 |
+| Profiling | 문서 입력과 Exposure/Evidence Contract, 학교 LLM Adapter와 합성 파일럿 구현. Rule + LLM 연결은 후속 |
 | Analysis | Profile·Graph·교육 사례·대응 방안 Contract 구현. 생성 로직은 후속 |
 | Orchestrator | 검색·탐색·Profiling·Analysis 호출 제어, 실행 시간, DFSAResult 구현 |
 | Web UI | 합성 DFSAResult 제공. UI 및 API 연결은 후속 |
@@ -166,6 +166,85 @@ Explorer 상세 출력의 `document_summaries`에는 확보한 문서별 `source
 종료 코드는 정상 실행 또는 정상 0건 0, 실행·정책 오류나 부분 성공 1, 승인·설정 오류 또는 미연결 2입니다.
 
 실제 네트워크를 사용하지 않는 실행기 회귀 검증은 `python -m pytest tests/e2e/test_live_v02.py`로 실행합니다.
+
+## ST3 학교 LLM 합성 파일럿 v4
+
+v4는 Task별로 모델을 비교합니다. `identity`는 입력 대상의 동일인 상태와 근거를 확인합니다. `extraction`은 확인된 인물 영역을 고정 입력으로 받아 Exposure를 추출합니다. 두 Task는 각각 필수 사례 5개를 사용하며, 실제 Explorer Parser로 처리한 합성 문서만 전송합니다. 실제 ST4·ST5 연결은 후속 작업입니다. 공통 `MindlogicSession`의 호출별 모델 지정과 구조화 응답 검증을 그대로 사용합니다.
+
+비교 대상은 `gpt-5.4-mini`, `claude-haiku-5-5`, `gemini-3.8-flash`, `claude-sonnet-5-5`, `gpt-6.2-sol`입니다. 같은 Task에서는 모든 모델이 동일한 Prompt, JSON Schema, 합성 입력과 호출 제한을 사용합니다.
+
+### 로컬 실행
+
+한 번의 실행은 모델 하나와 Task 하나를 대상으로 합니다. 아래 명령은 네트워크를 사용하지 않고 호출 계획, Prompt, Schema와 합성 정답을 표시합니다.
+
+```powershell
+python tests/e2e/live_llm_pilot.py --model gpt-5.4-mini --task extraction --case clear-match --details
+```
+
+두 Task의 `clear-match`로 시작해 Schema 호환성과 기본 응답을 확인합니다. 다음으로 Identity의 `bilingual-affiliation`, Extraction의 `mixed-member-context`를 실행합니다. 비교를 계속할 모델의 나머지 사례는 다음 표 순서로 개별 실행할 수 있습니다.
+
+| Task | 기본 | 복합 | 나머지 |
+| --- | --- | --- | --- |
+| `identity` | `clear-match` | `bilingual-affiliation` | `same-name`, `name-only`, `injection` |
+| `extraction` | `clear-match` | `mixed-member-context` | `organization-context`, `bilingual-affiliation`, `injection` |
+
+유료 호출은 `--live`와 계획 수에 일치하는 `--approve-calls`로 승인합니다. 아직 실행한 사례가 없는 모델·Task를 한 번에 확인하려면 `--case clear-match`를 `--all-cases`로 바꾸고 `--approve-calls 5`를 사용합니다. 아래 예시는 단일 사례를 승인하고 보고서를 로컬에 저장합니다.
+
+```powershell
+$env:DFSA_LLM_API_KEY = [System.Net.NetworkCredential]::new(
+    '', (Read-Host 'School Gateway API key' -AsSecureString)
+).Password
+$pilotReport = Join-Path $env:TEMP 'dfsa-v4-gpt-5.4-mini-extraction-clear-match.json'
+try {
+    python tests/e2e/live_llm_pilot.py --model gpt-5.4-mini --task extraction --case clear-match `
+        --live --approve-calls 1 --details |
+        Set-Content -Encoding UTF8 -LiteralPath $pilotReport
+} finally {
+    Remove-Item Env:DFSA_LLM_API_KEY
+}
+```
+
+실행당 최대 5회, 사례당 1회만 호출합니다. 호출 timeout은 20초, 요청 한도는 32 KiB, 응답 한도는 128 KiB, 생성 토큰 한도는 4096입니다. 각 사례에 새 세션을 열며 자동 재시도는 없습니다. 호출·토큰 상한은 실제 크레딧의 강제 상한을 보장하지 않으며 timeout도 청구될 수 있습니다. 출력에는 응답 시간과 Gateway가 보고한 토큰을 기록합니다. `--details`는 검증된 구조화 응답과 합성 정답을 표시하며 API 키는 가립니다.
+
+### 전체 모델 일괄 비교
+
+학교 API 키를 위와 같이 설정한 뒤, 새 결과 폴더를 지정하면 한 명령으로 모델 5개와 두 Task의 필수 사례를 순차 실행할 수 있습니다. `--live --approve-calls 50`을 빼면 전체 실행 계획과 남은 호출 수만 출력하며 Gateway 호출은 0회입니다.
+
+```powershell
+python tests/e2e/batch_llm_pilot.py --output-dir (Join-Path $env:TEMP 'dfsa-v4-batch') --live --approve-calls 50 --details
+```
+
+이미 정상 완료된 GPT-5.4 mini Identity `clear-match` 보고서가 하나 있다면, 첫 실행에서 해당 JSON의 실제 경로를 전달합니다. 새 폴더에 이 보고서만 추가할 때 필요한 호출은 49회입니다.
+
+```powershell
+python tests/e2e/batch_llm_pilot.py --output-dir (Join-Path $env:TEMP 'dfsa-v4-batch') --reuse 'C:\path\to\mini-identity-clear-match.json' --live --approve-calls 49 --details
+```
+
+보고서는 `cases/`에 사례별로 즉시 저장되고, 종료 시 `summary.json`과 Task별 추천이 출력됩니다. 사례별 timeout 등은 기록하고 다음 사례를 실행합니다. 인증 실패나 크레딧 부족이 발생하면 후속 호출을 중단하고 현재까지의 결과를 집계합니다. 같은 폴더로 재개하면 정상 완료 보고서를 자동으로 재사용합니다. 이미 가져온 보고서에는 `--reuse`를 다시 지정할 필요가 없습니다. 먼저 오프라인 계획으로 남은 호출 수를 확인하고 그 수를 새로 승인합니다. 이전 오류 사례는 이 새 승인에 포함됩니다. 실행 중 자동 재시도는 없습니다.
+
+동일 폴더에서 동시에 실행하면 두 번째 배치는 중단됩니다. 프로세스가 강제 종료돼 `cases/.batch.lock`이 남으면, 실행 중인 배치가 없음을 확인한 뒤 잠금 파일을 제거하고 재개할 수 있습니다. 호출 최대 50회와 사례당 생성 토큰 한도 4096은 실제 크레딧 청구액의 상한을 보장하지 않습니다.
+
+### 결과 읽기
+
+저장한 v4 보고서는 네트워크 없이 합칠 수 있습니다. 모델·Task·사례가 중복되면 해당 사례의 보고서 하나만 선택합니다. 예를 들어 단일 사례 실행 후 전체 실행 파일도 만들었다면 둘 중 같은 사례가 든 파일을 함께 넣을 수 없습니다.
+
+Extraction Prompt와 채점을 개정했습니다. 이전 Extraction 보고서(`d231fe6`, `7e38dab` 등)는 진단 자료로 보존하고 새 집계에는 포함하지 않습니다. v4 Identity 입력과 채점은 그대로이므로 호환 보고서를 재사용할 수 있습니다.
+
+```powershell
+$reports = Get-ChildItem -LiteralPath $env:TEMP -Filter 'dfsa-v4-*.json' -File
+python tests/e2e/live_llm_pilot.py --summarize $reports.FullName
+```
+
+- 각 모델은 필수 사례 수, 계획 사례 수, 실행 사례 수, 채점 가능 응답 수, Schema 실패와 기술 실패를 표시합니다. 완료율은 채점 가능 응답 ÷ 필수 사례 수입니다. Schema 통과율의 분모는 유효 응답과 잘못된 JSON·Schema 응답입니다. 기술적 실패는 별도 집계합니다. 필수 사례 전체를 채점하지 못한 모델은 `unverified`이며 해당 Task의 전체 비교는 `provisional`로 표시됩니다.
+- Identity는 정확도, 상태별 정답·오답, False Confirmation과 `uncertain` 재현율을 기록합니다. Evidence Precision은 일치하는 고유 참조 ÷ 제출 참조, Recall은 일치하는 고유 참조 ÷ 기대 참조입니다. 여러 근거 조합이 유효하면 사전에 정의된 조합 중 Evidence F1이 가장 높은 조합을 사용합니다. 어느 한 허용 조합을 충족하면 충분한 근거로 인정합니다.
+- Extraction은 원본 Exact Match, 정보 식별, 정규화 값, 인물 귀속과 Evidence를 각각 채점합니다. Evidence 세부 결과는 원문 참조 위치, 인용문 일치, 인물 귀속, 진술의 뒷받침 여부를 표시합니다. 각 정답은 한 번만 매칭하며 추가 후보는 FP입니다. 정보 식별과 Validated Extraction 각각의 TP·FP·FN을 사례 전체에서 합산해 Precision, Recall, F1을 계산합니다. Validated TP에는 정규화된 값, 귀속, Evidence가 모두 필요합니다. 귀속·Evidence·Unsupported Fact Rate의 분모는 제출 후보 수입니다. 정상 0건 사례의 빈 배열은 `PASS`이며 분모 0인 비율은 `null`입니다.
+- 인물 귀속에는 확인된 대상 영역의 유효한 원문 위치가 필요합니다. 타인·공용 정보의 근거 위치를 인용하면 귀속에 실패합니다. 정확한 인용이 진술을 전혀 뒷받침하지 않으면 `no_statement_support` 치명적 오류로 기록합니다. 부분 근거는 검증을 통과할 수 없습니다. 허용 근거 조합이 충분한 경우 유효한 중복 인용과 귀속에 영향을 주지 않는 추가 인용은 진단만 남깁니다.
+- 확인 범위 밖에 있지만 정확한 근거가 있는 정보는 `out_of_scope_extraction`으로 분류하고 FP로 집계합니다. 명시적 지도교수 관계의 `relationship / null / advisor`는 `relationship / advisor / advisor`와 동치로 채점하며 원래 표현을 진단에 보존합니다. 값과 귀속, 인용문 검증은 두 표현에 동일하게 적용합니다.
+- 상대 순위는 완료 모델의 Identity 정확도·Evidence Recall·Precision 또는 Validated Extraction F1·Precision·Evidence 순으로 비교합니다. 품질이 같은 경우 응답 시간과 비교 가능한 토큰을 참고합니다. MVP 추천에는 필수 5개 사례 완료, Schema 전체 통과, 치명적 오류 0건이 필요합니다. 잠정 기준은 Identity 정확도 80% 이상과 허위 확정 0건, Extraction Validated F1 0.85 이상과 정상 0건 `PASS`입니다. MVP를 충족한 모델이 없으면 추천은 비어 있습니다.
+
+v3의 `gpt-5.4-nano`에서는 세 값의 끝 마침표 때문에 원문 참조가 모두 정확했는데도 `correct_exposures`가 0/3이었습니다. v4 회귀 테스트는 같은 값과 인용문으로 Exact Match 0/3, Validated TP 3/3을 확인합니다. `gpt-5.5`의 v3 실패는 상세 응답이 없어 원인을 확정할 수 없습니다. v3 보고서는 v4 집계에서 거부합니다.
+
+오프라인 테스트는 `python -m pytest tests/e2e/test_live_llm_pilot.py tests/modules/profiling/test_llm_adapter.py`로 실행합니다.
 
 ## 개발 문서
 
