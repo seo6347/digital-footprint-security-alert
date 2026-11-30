@@ -15,7 +15,8 @@ _ORG_LABELS = {"affiliation", "organization", "university", "소속", "대학교
 _LAB_LABELS = {"lab", "laboratory", "연구실"}
 _ALIAS_LABELS = {"alias", "english name", "korean name", "영문 이름", "한글 이름"}
 _SECTIONS = {"education", "experience", "publications", "research", "research interests",
-             "contact", "affiliation", "profile", "연구", "연락처", "연구 관심 분야"}
+             "contact", "affiliation", "profile", "연구", "연락처", "연구 관심 분야",
+             "research topics", "projects", "연구 주제", "프로젝트", "논문"}
 _FIELDS = re.compile(r"\s*([^:：\n]+?)\s*[:：]\s*(.+?)\s*", re.S)
 _PERSON_STATEMENT = re.compile(
     r"(.+?) (?:is (?:a member of|affiliated with)|works at|studies at) (.+?)[.]?", re.I

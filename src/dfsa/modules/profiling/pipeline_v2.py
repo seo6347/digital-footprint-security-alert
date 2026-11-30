@@ -26,12 +26,18 @@ from .llm_tasks import (
     EXTRACTION_PROMPT, IDENTITY_PROMPT, ExtractionAnswer, IdentityAnswer, Reference, check_reference,
 )
 
+_PROFILE_EXTRACTION_PROMPT = EXTRACTION_PROMPT + (
+    " A standalone profile may use first person or omit the name. Use the confirmed scope "
+    "to bind those statements to the subject. If a section heading establishes the type, cite "
+    "both the heading and the body text. Report only explicitly stated positive claims, preserving "
+    "their exact separate values when presented as a list."
+)
 DEFAULT_MODEL = "claude-sonnet-5-5"
 IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
 _APPROVAL = ContextVar("profiling_gateway_approval", default=None)
 _RETRYABLE = {"timeout", "server_error", "network_error", "rate_limit"}
 _TERMINAL = {"authentication", "insufficient_credits", "permission", "call_limit"}
-_SAFE_TEXT = re.compile(r"""[\w.,'’‘"“”「」『』 /()&–\-:：]+""")
+_SAFE_TEXT = re.compile(r"""[\w.,'’‘"“”「」『』 /()&+–\-:：]+""")
 _CONTACT = re.compile(r"(?:https?[:/]|www\.|\b\w+\.(?:com|org|net|edu)\b|\d[\d ().-]{6,}\d)", re.I)
 _EXTRA_CLAUSE = re.compile(r"\.\s+\S")
 
@@ -73,9 +79,11 @@ class Job:
     payload: dict
 
 
-def _safe(reference, other_names=()):
+def _safe(reference, other_names=(), *, extraction=False):
     text = reference.quote.strip()
-    if not text or not _SAFE_TEXT.fullmatch(text) or _CONTACT.search(text) or _EXTRA_CLAUSE.search(text):
+    if not _SAFE_TEXT.fullmatch(text) or _CONTACT.search(text) or _EXTRA_CLAUSE.search(text):
+        return False
+    if not extraction and "+" in text:
         return False
     normalized = _normalize(text)
     return not any(
@@ -243,31 +251,34 @@ def _prepare(request, trees, diagnostics):
 def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other_names):
     facts, jobs = [], []
     scopes, refs = {}, {}
-    owners = {}
+    contexts = {}
     for outcome in outcomes.values():
+        doc = outcome.document
         for region in outcome.confirmed:
-            facts.extend(extraction.statements(outcome.document, region))
-            for ref in extraction.prose_context(outcome.document, region):
-                if ref is None or not _safe(ref, other_names):
+            facts.extend(extraction.statements(doc, region))
+            for context in extraction.prose_context(doc, trees[doc.source_id], region):
+                if context is None or not all(_safe(ref, other_names, extraction=True) for ref in context.refs):
                     diagnostics.omitted["context_not_shareable"] += 1
                     continue
-                if ref.location in owners:
+                location = context.body.location
+                if location in contexts:
                     continue
                 key = (region.document_id, region.root)
+                bundle = {ref.location: ref for ref in context.refs}
                 next_scopes = {**scopes, key: region}
-                next_refs = {**refs, ref.location: ref}
+                next_refs = {**refs, **bundle}
                 proposed = _job(subject, trees, tuple(next_scopes.values()), tuple(next_refs.values()), "extraction")
                 if scopes and len(encode_request(
-                    EXTRACTION_PROMPT, proposed.payload, ExtractionAnswer, model, tokens,
+                    _PROFILE_EXTRACTION_PROMPT, proposed.payload, ExtractionAnswer, model, tokens,
                 )) > MAX_REQUEST_BYTES:
                     jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values()), "extraction"))
-                    scopes, refs = {key: region}, {ref.location: ref}
+                    scopes, refs = {key: region}, bundle
                 else:
                     scopes, refs = next_scopes, next_refs
-                owners[ref.location] = region.name
+                contexts[location] = context
     if scopes:
         jobs.append(_job(subject, trees, tuple(scopes.values()), tuple(refs.values()), "extraction"))
-    return facts, owners, jobs
+    return facts, contexts, jobs
 
 
 async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client, models, tokens, blocked,
@@ -347,20 +358,20 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         elif not valid or answer.identity != IdentityStatus.UNCERTAIN:
             diagnostics.omitted["unverified_identity"] += 1
 
-    facts, owners, jobs = _extraction_jobs(
+    facts, contexts, jobs = _extraction_jobs(
         request.subject, trees, outcomes, models["extraction"], tokens, diagnostics, other_names,
     )
     diagnostics.candidate_count += len(facts)
     diagnostics.validated_count += len(facts)
     for job in jobs:
-        answer = await call(job, "extraction", EXTRACTION_PROMPT, ExtractionAnswer, EXTRACTION_CALLS,
+        answer = await call(job, "extraction", _PROFILE_EXTRACTION_PROMPT, ExtractionAnswer, EXTRACTION_CALLS,
                             start + SESSION_SECONDS)
         if answer is None:
             continue
-        sent_owners = {ref.location: owners[ref.location] for ref in job.refs}
+        sent = {ref.location for ref in job.refs}
         diagnostics.candidate_count += len(answer.exposures)
         for candidate in answer.exposures:
-            verified, reason = extraction.validate_candidate(candidate, documents, sent_owners)
+            verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts)
             if verified is None:
                 diagnostics.omitted[reason] += 1
             else:

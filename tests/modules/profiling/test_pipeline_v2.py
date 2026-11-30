@@ -330,3 +330,103 @@ def test_affiliation_and_academic_supervision_taxonomy(gateway):
     org, _, _ = gateway(request_for(org_doc, subject=subject), lambda _: pytest.fail("unexpected Gateway call"))
     affiliation, = [exposure for exposure in org.exposures if exposure.type == "affiliation"]
     assert affiliation.subtype is None
+
+
+def test_standalone_profile_adds_multiblock_and_first_person_facts(gateway, monkeypatch, offline_async_runner):
+    doc = document("""
+        <article class="profile"><h1>Example Person</h1><p>University: Example University</p>
+        <p>I am a doctoral student.</p>
+        <p>I am currently pursuing a PhD.</p>
+        <p>I work at Example Lab.</p>
+        <p>Since 2022, I have worked on model evaluation.</p>
+        <p>My research focuses on machine learning and security.</p>
+        <p>I specialize in AI for healthcare.</p>
+        <p>I specialize in privacy by design.</p>
+        <p>현재 인공지능 및 정보보호 분야를 연구하고 있습니다.</p>
+        <section><h2>Research topics</h2><p>C++ Programming</p><p>Compiler Verification</p><p>Other Person researches data science.</p></section>
+        <section><h2>Publications</h2><p>“Reliable AI Systems”</p></section>
+        <p>My research focuses on Program Analysis.</p>
+        <p>I am not interested in Program Analysis.</p>
+        <p>My research includes work with Other Person.</p>
+        <p>I live in Private City and study optimization.</p>
+        <p>I research health privacy. Email private@example.invalid.</p></article>
+    """)
+    request = request_for(doc)
+    with monkeypatch.context() as offline:
+        offline.setattr(pipeline.asyncio, "run", offline_async_runner.run)
+        rules = pipeline.run_profiling(request)
+    assert {exp.value for exp in rules.exposures} == {"Example Person", "Example University"}
+
+    def answer(data):
+        refs = {ref["quote"]: ref for ref in citations(data)}
+        assert "Example Person" in refs
+        assert all(secret not in str(data) for secret in ("Other Person", "Private City", "private@example.invalid"))
+
+        def candidate(type_, value, *quotes, subtype=None):
+            return {"type": type_, "subtype": subtype, "relation": None, "value": value,
+                    "evidence": [refs[quote] for quote in quotes]}
+
+        listed = "My research focuses on machine learning and security."
+        return completion({"exposures": [
+            candidate("identity", "doctoral student", "I am a doctoral student.", subtype="role"),
+            candidate("identity", "PhD", "I am currently pursuing a PhD.", subtype="role"),
+            candidate("affiliation", "Example Lab", "I work at Example Lab.", subtype="laboratory"),
+            candidate("temporal", "2022", "Since 2022, I have worked on model evaluation."),
+            candidate("interest", "machine learning", listed),
+            candidate("interest", "security", listed),
+            candidate("interest", "AI for healthcare", "I specialize in AI for healthcare."),
+            candidate("interest", "privacy by design", "I specialize in privacy by design."),
+            candidate("interest", "인공지능", "현재 인공지능 및 정보보호 분야를 연구하고 있습니다."),
+            candidate("interest", "정보보호", "현재 인공지능 및 정보보호 분야를 연구하고 있습니다."),
+            candidate("interest", "C++ Programming", "Research topics", "C++ Programming"),
+            candidate("interest", "Compiler Verification", "Compiler Verification"),
+            candidate("interest", "Compiler Verification", "Publications", "Compiler Verification"),
+            candidate("activity", "Reliable AI Systems", "Publications", "“Reliable AI Systems”"),
+            candidate("interest", "Program Analysis", "My research focuses on Program Analysis."),
+            candidate("interest", "Program Analysis", "I am not interested in Program Analysis."),
+            candidate("activity", "machine learning", listed),
+        ]})
+
+    result, calls, diagnostics = gateway(request, answer)
+    assert len(calls) == 1 and "confirmed_scopes" in calls[0][1]
+    added = {exp.value: exp for exp in result.exposures if exp.value not in {e.value for e in rules.exposures}}
+    assert set(added) == {
+        "doctoral student", "Example Lab", "2022", "machine learning", "security", "AI for healthcare",
+        "privacy by design", "인공지능", "정보보호", "C++ Programming", "Reliable AI Systems",
+    }
+    assert {source.evidence for source in added["C++ Programming"].sources} == {
+        "Research topics", "C++ Programming",
+    }
+    assert diagnostics.omitted["unsupported_statement"] == 6
+
+
+def test_member_directory_never_uses_first_person_attribution(gateway):
+    doc = document("""
+        <main><article class="profile"><h2>Example Person</h2><p>University: Example University</p>
+        <p>My research focuses on C++ Programming.</p>
+        <p>Example Person researches systems security.</p></article>
+        <article class="profile"><h2>Other Person</h2><p>My research focuses on AI.</p></article></main>
+    """)
+
+    def answer(data):
+        ref, = citations(data)
+        assert ref["quote"] == "Example Person researches systems security."
+        return completion({"exposures": [{
+            "type": "interest", "subtype": None, "relation": None,
+            "value": "systems security", "evidence": [ref],
+        }]})
+
+    result, calls, _ = gateway(request_for(doc), answer)
+    assert len(calls) == 1
+    assert [exposure.value for exposure in result.exposures if exposure.type == "interest"] == ["systems security"]
+
+
+def test_single_rendered_directory_entry_does_not_enable_implicit_context(gateway):
+    doc = document("""
+        <main class="people"><article class="profile"><h2>Example Person</h2>
+        <p>University: Example University</p><p>My research focuses on C++ Programming.</p>
+        </article></main>
+    """)
+    result, calls, _ = gateway(request_for(doc), lambda _: pytest.fail("directory prose was sent"))
+    assert result.sources[0].identity_status == "confirmed"
+    assert not calls and all(exposure.type != "interest" for exposure in result.exposures)
