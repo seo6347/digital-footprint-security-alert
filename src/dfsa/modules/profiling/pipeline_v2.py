@@ -77,9 +77,9 @@ def approved_profiling(*, transport=None, runner=None, observer=None):
 
 
 @contextmanager
-def local_identity_diagnostics(observer, *, inspect_documents=None):
+def local_identity_diagnostics(observer, *, inspect_documents=None, structure_documents=()):
     """Run profiling's local Identity preparation without opening a Gateway session."""
-    token = _IDENTITY_PREVIEW.set((observer, inspect_documents))
+    token = _IDENTITY_PREVIEW.set((observer, inspect_documents, frozenset(structure_documents)))
     try:
         yield
     finally:
@@ -298,8 +298,12 @@ def _prepare(request, trees, diagnostics, organizations):
     preview = _IDENTITY_PREVIEW.get()
     inspect_documents = preview[1] if preview else None
     if inspect_documents is not None:
-        for trace in diagnostics.document_identity.values():
-            trace.discovery.unit_decisions = {}
+        structure_documents = preview[2]
+        for number, trace in enumerate(diagnostics.document_identity.values(), 1):
+            if not structure_documents:
+                trace.discovery.unit_decisions = {}
+            elif number in structure_documents:
+                trace.discovery.directory_structure = []
     incoming = defaultdict(list)
     incoming_owners = defaultdict(set)
     primary_name = identity.aliases(subject, ())
@@ -1026,7 +1030,7 @@ def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
                 reasons["request_too_large"] += 1
             else:
                 planned += 1
-        observer, _ = preview
+        observer = preview[0]
         observer(diagnostics)
         return _profiling_response(request, outcomes, [], errors)
     try:

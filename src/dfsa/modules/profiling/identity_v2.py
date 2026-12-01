@@ -210,6 +210,7 @@ class Discovery:
     layouts: Counter = dataclass_field(default_factory=Counter)
     region_events: Counter = dataclass_field(default_factory=Counter)
     unit_decisions: dict[int, str] | None = None
+    directory_structure: list[dict] | None = None
 
 
 # Emit standard tag names only. Custom tags and attributes can contain identifiers.
@@ -1069,6 +1070,22 @@ def directory_link_owners(tree, destinations):
     return _person_links(tree, _acquired_links(tree, destinations))
 
 
+def _directory_nested_boundaries(tree, root):
+    for bid in tree.descendants[root]:
+        if bid == root:
+            continue
+        child = tree.blocks[bid]
+        for reason, matches in (
+            ("nested_chrome", _chrome(child)),
+            ("nested_person", _person(child)),
+            ("nested_shared", _shared_container(child)),
+            ("nested_structural_boundary", child.tag in {"article", "li", "tr", "address"}),
+            ("nested_named_list", bid in tree.named_lists),
+        ):
+            if matches:
+                yield reason
+
+
 def _directory_records(tree, names, expected, by_block, destinations, diagnostic):
     doc = tree.document
     links = tuple(_person_links(tree, _visible_links(tree)))
@@ -1094,9 +1111,17 @@ def _directory_records(tree, names, expected, by_block, destinations, diagnostic
         return
     indices = tuple(ref.text_id for ref in references(doc, link.text_indices))
     authority = urlsplit(destination).netloc.lower()
+    structure = diagnostic.directory_structure if diagnostic else None
     for root in tree.paths[link.block_id]:
         block = tree.blocks[root]
-        if _shared_container(block) or _chrome(block) or block.tag in {"main", "body", "html", "document"}:
+        if _shared_container(block):
+            events["directory_ancestor_shared"] += 1
+            break
+        if _chrome(block):
+            events["directory_ancestor_chrome"] += 1
+            break
+        if block.tag in {"main", "body", "html", "document"}:
+            events["directory_ancestor_page_root"] += 1
             break
         if block.tag != "div":
             continue
@@ -1115,13 +1140,56 @@ def _directory_records(tree, names, expected, by_block, destinations, diagnostic
             continue
         events["directory_repeat_found"] += 1
         descendants = tree.descendants[root]
-        if (any(peer is not link and peer.block_id in descendants for peer, _, _, _ in links)
-                or any(bid != root and (
-                    _chrome(tree.blocks[bid]) or _person(tree.blocks[bid]) or _shared_container(tree.blocks[bid])
-                    or tree.blocks[bid].tag in {"article", "li", "tr", "address"} or bid in tree.named_lists
-                ) for bid in descendants)):
+        additional_person_links = sum(peer is not link and peer.block_id in descendants for peer, _, _, _ in links)
+        nested = _directory_nested_boundaries(tree, root)
+        blocked_by = "nested_person_link" if additional_person_links else next(nested, None)
+        row = None
+        if structure is not None and len(structure) < 12:
+            nested_counts = Counter(nested)
+            if blocked_by and not additional_person_links:
+                nested_counts[blocked_by] += 1
+            path = tree.paths[link.block_id]
+            row = {
+                "link_to_card_tags": [safe_structure_tag(tree.blocks[bid].tag)
+                                      for bid in path[:min(path.index(root) + 1, 12)]],
+                "card_depth": path.index(root),
+                "block_tags": dict(Counter(
+                    tag if tag == "address" else safe_structure_tag(tag)
+                    for tag in (tree.blocks[bid].tag for bid in descendants)
+                )),
+                "additional_links": sum(other is not link and other.block_id in descendants for other in doc.links),
+                "additional_person_links": additional_person_links,
+                "name_original_verified": True,
+                "nested_boundaries": dict(nested_counts),
+                "accepted_fields": {"name": 1},
+                "observations": {},
+                "decision": "blocked",
+            }
+            structure.append(row)
+
+        def note(reason):
+            events[f"directory_{reason}"] += 1
+            if row is not None:
+                observations = row["observations"]
+                observations[reason] = observations.get(reason, 0) + 1
+
+        if blocked_by:
+            note(blocked_by)
             break
         fields = []
+
+        def accept(field):
+            fields.append(field)
+            if row is not None:
+                if field.label in _LAB_LABELS or organization_subtype(field.label, field.value) == "laboratory":
+                    kind = "laboratory"
+                elif field.label in _ORG_LABELS:
+                    kind = "organization"
+                else:
+                    kind = "role"
+                accepted = row["accepted_fields"]
+                accepted[kind] = accepted.get(kind, 0) + 1
+
         for unit in tree.units:
             if unit.block_id not in descendants:
                 continue
@@ -1129,27 +1197,50 @@ def _directory_records(tree, names, expected, by_block, destinations, diagnostic
                 remaining = tuple(i for i in unit.indices if i not in indices and doc.texts[i].raw_text.strip())
                 raw = "".join(doc.texts[i].raw_text for i in remaining).strip()
                 if _ROLE_VALUE.fullmatch(raw):
-                    fields.append(Field("role", raw, remaining))
+                    accept(Field("role", raw, remaining))
                 elif raw:
+                    note("inline_remainder_role_mismatch")
                     break
                 continue
             field = _field(tree, unit, by_block)
-            if (tree.blocks[unit.block_id].tag in _HEADINGS
-                    or field and (field.label in _NAME_LABELS | _ALIAS_LABELS
-                                  or _PERSON_STATEMENT.fullmatch(field.value))):
+            if tree.blocks[unit.block_id].tag in _HEADINGS:
+                note("heading_present")
                 break
-            if field and field.label in _ORG_LABELS | _LAB_LABELS:
+            if not field:
+                continue
+            if field.label in _NAME_LABELS:
+                note("additional_name")
+                break
+            if field.label in _ALIAS_LABELS:
+                note("additional_alias")
+                break
+            if _PERSON_STATEMENT.fullmatch(field.value):
+                note("person_statement")
+                break
+            if field.label in _ORG_LABELS | _LAB_LABELS:
                 if field.label in _LAB_LABELS or organization_subtype(field.label, field.value) == "laboratory":
-                    if not _laboratory_value(field.value) or _NON_ORGANIZATION.search(field.value):
+                    if not _laboratory_value(field.value):
+                        note("lab_invalid_format")
                         break
-                fields.append(field)
-            elif field and field.label in {"role", "title", ""} and _ROLE_VALUE.fullmatch(field.value):
-                fields.append(field if field.label else replace(field, label="role"))
-            elif field and not field.label and _link_owner((field.value,)):
+                    if _NON_ORGANIZATION.search(field.value):
+                        note("lab_disallowed_terms")
+                        break
+                accept(field)
+            elif field.label in {"role", "title", ""} and _ROLE_VALUE.fullmatch(field.value):
+                accept(field if field.label else replace(field, label="role"))
+            elif field.label in {"role", "title"}:
+                note("role_format_mismatch")
+            elif not field.label and _link_owner((field.value,)):
+                note("unlabeled_person_like")
                 break
         else:
             if not fields:
+                note("no_eligible_person_fields")
+                if row is not None:
+                    row["decision"] = "skipped"
                 continue
+            if row is not None:
+                row["decision"] = "approved"
             events["directory_region_created"] += 1
             if diagnostic:
                 diagnostic.target_anchors += 1

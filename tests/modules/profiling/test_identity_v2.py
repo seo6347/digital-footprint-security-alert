@@ -60,6 +60,64 @@ def test_directory_card_discovery_checks_exact_boundary_and_unique_acquired_targ
                for field in card.fields for ref in references(doc, field.indices))
 
 
+@pytest.mark.parametrize(("inline", "body", "reason", "fallback"), [
+    ("", '<a href="/elsewhere">Other Person</a>', "nested_person_link", False),
+    ("", '<div class="person"></div>', "nested_person", False),
+    ("", '<div role="navigation"></div>', "nested_chrome", False),
+    ("", '<div class="team"></div>', "nested_shared", False),
+    *[("", f"<{tag}></{tag}>", "nested_structural_boundary", False)
+      for tag in ("article", "li", "tr", "address")],
+    ("", "<dl><dt>Name</dt><dd>Other Person</dd></dl>", "nested_named_list", False),
+    ("Other Person", "", "inline_remainder_role_mismatch", False),
+    ("", "<p>Role: Unrecognized</p>", "role_format_mismatch", True),
+    ("", "<h3>Research</h3>", "heading_present", False),
+    ("", "<p>Name: Other Person</p>", "additional_name", False),
+    ("", "<p>Alias: Other Person</p>", "additional_alias", False),
+    ("", "<p>Other Person works at Other University.</p>", "person_statement", False),
+    ("", "<p>Lab: 12345</p>", "lab_invalid_format", False),
+    ("", "<p>Lab: Contact Laboratory</p>", "lab_disallowed_terms", False),
+    ("", "<p>Other Person</p>", "unlabeled_person_like", False),
+    ("", "", "no_eligible_person_fields", True),
+])
+def test_directory_structure_reports_the_actual_branch_without_changing_discovery(inline, body, reason, fallback):
+    doc = document(f"""
+      <main><div class="directory">
+      <div><div><a class="label" href="/profile">Example Person</a>{inline}</div>{body}</div>
+      <div><div><a class="label" href="/peer">Peer Person</a></div></div>
+      </div></main>
+    """)
+    tree = index_document(doc)
+    ordinary, inspected = Discovery(), Discovery(directory_structure=[])
+    options = {"final_documents": {"https://example.invalid/profile": ("profile",)}}
+    names = aliases(SUBJECT, ())
+    assert discover(tree, SUBJECT, names, ordinary, **options) == discover(tree, SUBJECT, names, inspected, **options)
+    assert ordinary.target_anchors == inspected.target_anchors == 0
+    assert ordinary.region_events == inspected.region_events
+    assert inspected.region_events[f"directory_{reason}"] == 1
+    assert inspected.region_events["directory_boundary_blocked"] == 1
+    (row,) = inspected.directory_structure
+    assert row["link_to_card_tags"] == ["a", "div", "div"]
+    assert row["name_original_verified"] and row["accepted_fields"] == {"name": 1}
+    assert row["observations"][reason] == 1
+    assert row["decision"] == ("skipped" if fallback else "blocked")
+    assert inspected.region_events["directory_ancestor_shared"] == int(fallback)
+
+
+@pytest.mark.parametrize(("wrap", "reason"), [
+    ("", "directory_ancestor_page_root"),
+    ('class="directory"', "directory_ancestor_shared"),
+])
+def test_directory_structure_explains_parent_cutoff_without_a_repeat(wrap, reason):
+    tree = index_document(document(
+        f'<main><div {wrap}><div><a href="/profile">Example Person</a></div></div></main>',
+    ))
+    trace = Discovery(directory_structure=[])
+    assert not discover(tree, SUBJECT, aliases(SUBJECT, ()), trace,
+                        final_documents={"https://example.invalid/profile": ("profile",)})
+    assert trace.region_events[reason] == trace.region_events["directory_boundary_blocked"] == 1
+    assert not trace.directory_structure
+
+
 def test_image_attribute_evidence_checks_document_block_and_original_span():
     doc = document('<header><img class="mark" src="/mark.png" alt="SDL-EU"></header>'
                    '<footer><img class="mark" src="/mark.png" alt="Signal Data Laboratory &#64; EU">'

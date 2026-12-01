@@ -1,8 +1,11 @@
 """Narrow, terminal-only view of existing Identity preflight state."""
 
+import json
+import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from html import unescape
+from html.parser import HTMLParser
 
 from dfsa.modules.explorer.parsing import _SKIP, _VOID, _DocumentParser
 from dfsa.modules.profiling import extraction_v2 as extraction
@@ -355,3 +358,308 @@ def inspect_identity_documents(output, selected, subject_name, secrets,
         ))
     output.extend({"document_number": number, "status": "not_acquired"}
                   for number in sorted(selected - set(numbers.values())))
+
+
+_SCRIPT_LIMIT = 32
+_DATA_ELEMENT_LIMIT = 256
+_HTML_LIMIT = 2 * 1024 * 1024
+_PAYLOAD_LIMIT = 64 * 1024
+_JSON_DEPTH = 24
+_JSON_CONTAINERS = 512
+_SCRIPT_CLOSE = re.compile(r"</script\s*>", re.I)
+_PERSON_TYPES = {"Person", "https://schema.org/Person", "http://schema.org/Person"}
+_PROFILE_FIELDS = {
+    "name": "name", "fullname": "name",
+    "role": "role", "jobtitle": "role",
+    "affiliation": "affiliation", "worksfor": "affiliation",
+    "bio": "short_bio", "shortbio": "short_bio", "description": "short_bio",
+    "researchinterests": "research_interests",
+    "contact": "contact", "contactpoint": "contact", "email": "contact", "telephone": "contact",
+}
+
+
+def _field_key(key):
+    return _PROFILE_FIELDS.get(key.casefold().replace("-", "").replace("_", ""))
+
+
+class _ProbeError(ValueError):
+    pass
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise _ProbeError("duplicate_json_key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_):
+    raise _ProbeError("invalid_json")
+
+
+def _bounded_json(raw):
+    depth = containers = 0
+    quoted = escaped = False
+    for char in raw:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            containers += 1
+            if depth > _JSON_DEPTH:
+                raise _ProbeError("json_depth_limit")
+            if containers > _JSON_CONTAINERS:
+                raise _ProbeError("json_container_limit")
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                raise _ProbeError("invalid_json")
+    return json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+
+
+def _person_type(value):
+    return isinstance(value, str) and value in _PERSON_TYPES
+
+
+def _has_person_type(types):
+    return any(_person_type(item) for item in (types if isinstance(types, list) else (types,)))
+
+
+def _field_present(kind, value):
+    if isinstance(value, str):
+        return bool(value.strip())
+    items = value if isinstance(value, list) else (value,)
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            return True
+        if not isinstance(item, dict) or _has_person_type(item.get("@type")):
+            continue
+        keys = ("name",) if kind == "affiliation" else ("email", "telephone") if kind == "contact" else ()
+        if any(isinstance(item.get(key), str) and item[key].strip() for key in keys):
+            return True
+    return False
+
+
+class _StructuredResponseProbe(HTMLParser):
+    """Inspect declared local data without promoting it to ParsedText or Evidence."""
+
+    CDATA_CONTENT_ELEMENTS = ("script", "style", "textarea", "title", "iframe", "xmp")
+
+    def __init__(self, html, names):
+        super().__init__(convert_charrefs=False)
+        self.html = html
+        self.names = names
+        self.lines = [0] + [match.end() for match in re.finditer("\n", html)]
+        self.formats = defaultdict(Counter)
+        self.target_fields = {}
+        self.issues = Counter()
+        self.script = None
+        self.script_count = self.data_count = 0
+
+    def position(self):
+        line, column = self.getpos()
+        return self.lines[line - 1] + column
+
+    def record(self, kind, pairs):
+        fields = [(field, value) for key, value in pairs if (field := _field_key(key))]
+        names = {_normalize(value) for key, value in fields
+                 if key == "name" and isinstance(value, str) and value.strip()}
+        if not names:
+            return
+        counts = self.formats[kind]
+        counts["named_records"] += 1
+        if names.isdisjoint(self.names):
+            return
+        if names - self.names:
+            counts["conflicting_name_records"] += 1
+            return
+        counts["matching_records"] += 1
+        if counts["matching_records"] == 1:
+            self.target_fields[kind] = {key: any(field == key and _field_present(key, value) for field, value in fields)
+                                        for key in dict.fromkeys(_PROFILE_FIELDS.values())}
+        else:
+            self.target_fields.pop(kind, None)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.script_count += 1
+            if self.script_count > _SCRIPT_LIMIT:
+                self.issues["script_count_limit"] += 1
+                return
+            types = [value for key, value in attrs if key == "type"]
+            sources = [value for key, value in attrs if key == "src"]
+            if len(types) > 1 or len(sources) > 1:
+                self.issues["duplicate_script_attribute"] += 1
+                return
+            mime = ((types[0] or "") if types else "").split(";", 1)[0].strip().casefold()
+            kind = {
+                "application/ld+json": "json_ld", "application/json": "declared_json",
+                "": "javascript", "module": "javascript", "text/javascript": "javascript",
+                "application/javascript": "javascript",
+            }.get(mime, "other_script")
+            if sources:
+                self.formats["external_script"]["elements"] += 1
+                return
+            self.formats[kind]["elements"] += 1
+            start, raw_tag = self.position(), self.get_starttag_text()
+            if not self.html.startswith(raw_tag, start):
+                self.issues["original_range_unverified"] += 1
+                return
+            self.script = (kind, start + len(raw_tag))
+            return
+
+        data = [(key[5:], value) for key, value in attrs if key.startswith("data-")]
+        if not data:
+            return
+        self.data_count += 1
+        if self.data_count > _DATA_ELEMENT_LIMIT:
+            self.issues["data_element_limit"] += 1
+            return
+        self.formats["data_attributes"]["elements"] += 1
+        if len(dict(data)) != len(data):
+            self.issues["duplicate_data_attribute"] += 1
+            return
+        raw_tag = self.get_starttag_text()
+        if len(raw_tag) > _PAYLOAD_LIMIT:
+            self.issues["payload_size_limit"] += 1
+            return
+        if not self.html.startswith(raw_tag, self.position()):
+            self.issues["original_range_unverified"] += 1
+            return
+        self.record("data_attributes", data)
+
+    def handle_endtag(self, tag):
+        if tag != "script" or self.script is None:
+            return
+        kind, start = self.script
+        self.script = None
+        end = self.position()
+        if not 0 <= start <= end <= len(self.html) or not _SCRIPT_CLOSE.match(self.html, end):
+            self.issues["original_range_unverified"] += 1
+            return
+        self.formats[kind]["source_ranges_verified"] += 1
+        if end - start > _PAYLOAD_LIMIT:
+            self.issues["payload_size_limit"] += 1
+            return
+        raw = self.html[start:end]
+        if kind == "javascript":
+            self.formats[kind]["target_literal_hits"] += identity.contains_name(raw, self.names)
+            return
+        if kind not in {"json_ld", "declared_json"}:
+            return
+        try:
+            root = _bounded_json(raw)
+        except _ProbeError as exc:
+            self.issues[exc.args[0]] += 1
+            return
+        except (ValueError, RecursionError):
+            self.issues["invalid_json"] += 1
+            return
+        self.formats[kind]["parsed"] += 1
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, dict):
+                if kind == "declared_json" or _has_person_type(node.get("@type")):
+                    self.record(kind, node.items())
+                pending.extend(value for value in node.values() if isinstance(value, (dict, list)))
+            elif isinstance(node, list):
+                pending.extend(value for value in node if isinstance(value, (dict, list)))
+
+
+def _inspect_declarative_people(tree, probe):
+    scopes, people, properties = set(), set(), {}
+    for bid, block in tree.blocks.items():
+        attrs = dict(block.attributes)
+        if "itemscope" in attrs:
+            scopes.add(bid)
+            if len(attrs) == len(block.attributes) and any(
+                _person_type(value) for value in (attrs.get("itemtype") or "").split()
+            ):
+                people.add(bid)
+        if len(attrs) == len(block.attributes) and (prop := attrs.get("itemprop")) and _field_key(prop):
+            properties[bid] = (prop, attrs.get("content"))
+    if not people:
+        return
+    kind = "declarative_person"
+    probe.formats[kind]["elements"] = len(people)
+    if len(people) > _DATA_ELEMENT_LIMIT:
+        probe.issues["declarative_person_limit"] += 1
+        return
+    by_scope = defaultdict(list)
+    owner = {bid: next((node for node in path if node in scopes), None) for bid, path in tree.paths.items()}
+    text_by_property = defaultdict(list)
+    for index, text in enumerate(tree.document.texts):
+        scope = owner[text.block_id]
+        if scope not in people:
+            continue
+        for bid in tree.paths[text.block_id]:
+            if bid == scope:
+                break
+            if bid in properties:
+                text_by_property[bid].append(index)
+                break
+    for bid, (key, content) in properties.items():
+        scope = owner[bid]
+        if scope not in people or bid == scope:
+            continue
+        refs = identity.references(tree.document, text_by_property[bid])
+        if refs and not all(check_reference({tree.document.source_id: tree.document}, ref).quote_matches for ref in refs):
+            probe.issues["original_range_unverified"] += 1
+            continue
+        value = content or "".join(tree.document.texts[i].raw_text for i in text_by_property[bid])
+        if len(value) > _PAYLOAD_LIMIT:
+            probe.issues["payload_size_limit"] += 1
+            continue
+        by_scope[scope].append((key, value))
+    for pairs in by_scope.values():
+        probe.record(kind, pairs)
+
+
+def _structured_response(tree, names):
+    if len(tree.document.html_text) > _HTML_LIMIT:
+        return {"formats": {}, "issues": {"html_size_limit": 1}}
+    probe = _StructuredResponseProbe(tree.document.html_text, names)
+    try:
+        probe.feed(probe.html)
+        probe.close()
+    except (ValueError, AssertionError, RecursionError):
+        probe.issues["invalid_html_probe"] += 1
+    if probe.script is not None:
+        probe.issues["unterminated_script"] += 1
+    _inspect_declarative_people(tree, probe)
+    formats = {}
+    for kind, counts in sorted(probe.formats.items()):
+        entry = formats[kind] = dict(counts)
+        if counts["matching_records"] > 1 or counts["conflicting_name_records"]:
+            entry["ambiguous_target"] = True
+        elif kind in probe.target_fields:
+            entry["unique_target_fields"] = probe.target_fields[kind]
+    return {"formats": formats, "issues": dict(probe.issues)}
+
+
+def inspect_identity_structure(output, selected, trees, names, incoming, discovered, diagnostics, organizations):
+    missing = set(selected)
+    for number, (sid, tree) in enumerate(trees.items(), 1):
+        if number not in selected:
+            continue
+        missing.remove(number)
+        trace = diagnostics.document_identity[sid]
+        output.append({
+            "document_number": number,
+            "directory_candidates": trace.discovery.directory_structure or [],
+            "directory_candidates_truncated": (
+                trace.discovery.region_events["directory_repeat_found"] > len(trace.discovery.directory_structure or ())
+            ),
+            "structured_response": _structured_response(tree, names[sid]),
+        })
+    output.extend({"document_number": number, "status": "not_acquired"} for number in sorted(missing))

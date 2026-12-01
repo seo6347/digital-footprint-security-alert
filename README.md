@@ -305,11 +305,23 @@ Gateway 전송·보존 조건을 검토하고 승인한 환경에서는 기존 `
 python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --gateway-approved --site-url "$env:DFSA_V02_EXPLORER_SCOPE" --test-seed-url "$env:DFSA_V02_TEST_SEED_URL"
 ```
 
-시작 URL, 링크, 리디렉션에 기존 HTTPS 범위와 robots·DNS·TLS·요청 제한을 적용합니다. Gateway 승인과 전송·호출 제한도 동일합니다. 시작 URL은 승인 범위를 넓히지 않습니다. 이 모드는 요약 전용이며 `--details`와 `--identity-inspect-documents`를 함께 사용할 수 없습니다.
+시작 URL, 링크, 리디렉션에 기존 HTTPS 범위와 robots·DNS·TLS·요청 제한을 적용합니다. Gateway 승인과 전송·호출 제한도 동일합니다. 시작 URL은 승인 범위를 넓히지 않습니다. 이 모드는 요약 전용이며 `--details`와 원문 검사 옵션인 `--identity-inspect-documents`를 함께 사용할 수 없습니다.
 
 요약에는 `mode: profiling_test_seed`, `stages.search.status: skipped`, `seed_count: 1`, `search_requests: 0`, `st6_integration: false`가 표시되며 `pipeline_status`는 `null`입니다. 시작 URL, 참조 ID, 개인정보 원문, 인용문 및 Gateway 요청·응답은 요약에 포함되지 않습니다. 수집 문서가 없으면 Profiling은 `not_started`입니다. 문서가 수집된 경우 `stages.profiling.output.diagnostics.identity_documents[].proof_validation`에서 최종 Proof와 Scope 생성을 확인하고, 같은 `diagnostics`의 `contributions`에서 ST5 후보와 검증된 Exposure에 대한 기여를 확인합니다.
 
 이 모드는 승인된 시작 URL 이후의 ST4·ST5 기능 검증용입니다. Module A의 URL 발견과 Module C를 포함하는 ST6 통합 검증에는 기존 검색 기반 실행을 사용합니다.
+
+#### People과 Personal Profile 구조 검사
+
+기본 사전 진단에서 확인한 문서 번호를 사용합니다. `--identity-inspect-structure`는 Gateway 없는 Profiling 사전 진단에서 서로 다른 양의 문서 번호 1~3개를 받습니다. 이 옵션은 수집된 응답을 메모리에서 재사용합니다.
+
+```powershell
+python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --identity-diagnostics-only --site-url "$env:DFSA_V02_EXPLORER_SCOPE" --test-seed-url "$env:DFSA_V02_TEST_SEED_URL" --identity-inspect-structure 1 2
+```
+
+- `identity_documents[].structure.region_events`의 `directory_boundary_blocked`에 세부 원인 집계가 함께 표시됩니다. `directory_ancestor_*`는 상위 경계, `directory_nested_*`는 추가 인물 링크와 중첩 경계, `directory_heading_present`, `directory_additional_*`, `directory_person_statement`, `directory_unlabeled_person_like`는 경쟁 소유자 가능성이 있는 필드를 나타냅니다. `directory_inline_remainder_role_mismatch`는 즉시 중단, `directory_role_format_mismatch`는 지원 형식에서 벗어난 별도 역할 필드 관측, `directory_no_eligible_person_fields`는 해당 후보를 건너뛴 사유입니다. 연구실 필드는 `directory_lab_invalid_format`과 `directory_lab_disallowed_terms`로 구분합니다.
+- `diagnostics.structure_inspection[].directory_candidates`는 반복 후보의 표준 태그 경로, 링크·경계 개수, 이름 검증 결과 및 채택 필드 개수를 표시합니다. `structured_response`는 JSON-LD의 Person 객체, `application/json` 객체, 같은 요소의 `data-*` 속성, 명시적인 Person 마이크로데이터를 구분합니다. 이름에 맞는 레코드가 유일할 때 같은 레코드의 이름·역할·소속·소개·연구 관심사·연락처 유무를 표시합니다. 여러 일치 레코드나 이름 충돌은 `ambiguous_target`으로 표시합니다. 일반 JavaScript는 이름 리터럴 적중 횟수만 집계하고 외부 스크립트는 선언 여부만 셉니다. 이 결과는 Identity 및 Exposure의 Evidence로 쓰이지 않습니다.
+- 문서당 디코딩된 HTML 2 Mi 문자, 스크립트 32개, 데이터 속성 요소와 선언적 Person 영역 각 256개, 개별 스크립트 본문·태그 또는 선언 필드 64 Ki 문자, JSON 깊이 24와 객체·배열 합계 512개를 상한으로 사용합니다. People 구조 상세는 문서당 반복 후보 최대 12개입니다. 출력은 문서 번호, 허용된 태그, 고정 코드, 개수와 불리언으로 구성됩니다. 원문·값·URL·참조 ID·offset 및 예외 원문은 표시되지 않습니다.
 
 ## ST3 학교 LLM 합성 파일럿 v4
 
