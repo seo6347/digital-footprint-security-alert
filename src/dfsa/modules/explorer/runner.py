@@ -20,6 +20,7 @@ from dfsa.contracts import ErrorDetail, ExplorationRequest, ExplorationResult, N
 from ._types import FetchError, FetchFailure, FetchProblem, ParseFailure
 from .fetch import fetch_html
 from .parsing import parse_html
+from .provenance import make_http_snapshot
 from .transport import USER_AGENT, DeadlineExceeded, PinnedHTTPS, SiteScope, remaining
 from .url_policy import check_url_text
 
@@ -250,7 +251,8 @@ class _Session:
         return self.request(normalized)
 
 
-def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=monotonic, wait=sleep, observer=None):
+def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=monotonic, wait=sleep,
+            observer=None, snapshot_observer=None):
     """Explore one approved scope; all execution state belongs to this request."""
     session = _Session(scope, robots_approved, network, clock, limits, wait)
     queue = []
@@ -358,6 +360,10 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
         try:
             remaining(session.page_deadline, clock)
             document = parse_html(fetched)
+            snapshot = None
+            if snapshot_observer is not None and not isinstance(document, ParseFailure):
+                remaining(session.page_deadline, clock)
+                snapshot = make_http_snapshot(document)
             remaining(session.page_deadline, clock)
         except DeadlineExceeded:
             if clock() >= session.deadline:
@@ -375,6 +381,8 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
             session.successful.add(final_key)
             seen[final_key] = source_id
             record(item, source_id, NavigationStatus.SUCCESS, final_url=document.final_url)
+            if snapshot is not None:
+                snapshot_observer(snapshot)
             children(document, item)
 
     status = "success"
