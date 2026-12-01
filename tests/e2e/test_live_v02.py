@@ -551,9 +551,62 @@ def test_identity_diagnostics_only_reports_safe_reasons_without_gateway(configur
     assert diagnostics["identity_documents"]
     doc = diagnostics["identity_documents"][0]
     assert set(doc) == {"document_number", "name_present", "target_anchors", "candidate_regions",
-                        "review_units", "reasons", "affiliation", "structure"}
+                        "review_units", "reasons", "affiliation", "proof_validation", "structure"}
+    assert doc["proof_validation"] == {}
     assert doc["reasons"]
     assert SITE not in output and "example@example" not in output
+
+
+def test_hybrid_summary_reports_proof_failure_without_evidence(configure, v02_fixtures, capsys, monkeypatch):
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling.pipeline_v2 import run_profiling
+
+    _, _, handlers = configure
+    html = """
+        <header><img class="mark" src="/private-mark.svg" alt="SDL-EU"></header>
+        <main><p>The following new members joined SDL:</p>
+        <ul><li>Sample Researcher joined as an intern.</li></ul></main>
+        <footer><img class="mark" src="/private-mark.svg" alt="Signal Data Laboratory @ EU">
+        <p>Signal Data Laboratory at Example University</p><p>© 2026 SDL-EU. All rights reserved.</p></footer>
+    """
+
+    def explore(request):
+        response = v02_fixtures["stage_responses"](request.request_id)[1]
+        original = response.documents[0]
+        document = parse_html(FetchedHTML(original.source_id, original.original_url, original.final_url,
+                                          html.encode(), "text/html", "utf-8", 200))
+        return response.model_copy(update={"documents": (document,)})
+
+    def answer(request):
+        payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+        org = payload["organization_context"]
+        refs = [{"document_id": doc["document_id"], "block_id": unit["block_id"],
+                 "text_id": unit["text_id"], "quote": unit["text"]}
+                for doc in payload["documents"] for unit in doc["texts"]]
+        org["header_alt"]["quote"] = "private-response@example.invalid"
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+            "identity": "confirmed", "lab_alias_matches": True, "identity_evidence": refs,
+            "organization_evidence": [org["header_alt"], org["footer_alt"]],
+        })}}]})
+
+    handlers.update(run_exploration=explore, run_profiling=run_profiling)
+    monkeypatch.setattr(live_v02, "GatewayTransport", lambda _: httpx.MockTransport(answer))
+    code, report = invoke("profiling", capsys)
+    assert code == 0
+    output = report["stages"]["profiling"]["output"]
+    diagnostics = output["diagnostics"]
+    assert diagnostics["llm_calls"] == {"identity": 1}
+    assert output["exposures"] == {}
+    (doc,) = diagnostics["identity_documents"]
+    assert doc["reasons"]["llm_proof_unverified"] == 1
+    assert doc["proof_validation"]["image_original_mismatch"] == 1
+    assert "identity_proof_checked" not in doc["proof_validation"]
+    serialized = json.dumps(report)
+    assert all(value not in serialized for value in (
+        "Sample Researcher", "Signal Data Laboratory", "SDL-EU", "private-mark.svg", "synthetic-key",
+        "private-response@example.invalid", "src_profile", "text_id", "block_id", SITE,
+    ))
 
 
 @pytest.mark.parametrize("forbidden", ["--details", "--gateway-approved"])

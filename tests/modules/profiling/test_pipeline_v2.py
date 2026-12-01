@@ -665,6 +665,11 @@ def test_linked_div_reviews_only_exact_identity_text_and_limits_extraction(gatew
     dest = diagnostics.document_identity["src_profile"]
     assert not dest.candidate_regions and dest.review_units == 3
     assert dest.reasons["llm_review_without_region"] == dest.reasons[reason] == 1
+    assert dest.proof_validation["text_refs_required"] == 3
+    assert dest.proof_validation["text_refs_missing"] == (2 if tamper == "incomplete" else 0)
+    assert dest.proof_validation["identity_proof_checked"] == int(tamper is None)
+    assert dest.proof_validation["identity_proof_failed"] == int(tamper is None and expected == "uncertain")
+    assert dest.proof_validation["confirmed_scope_created"] == int(expected == "confirmed")
 
 
 @pytest.mark.parametrize("profile_html", [
@@ -1033,6 +1038,7 @@ def test_footer_identity_evidence_is_not_shared_with_st5(
         1, 1, 3 if inline_alias else 4,
     )
     assert trace.reasons["llm_review_eligible"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+    assert not trace.proof_validation
     assert trace.affiliation["person_lab"] == 1
     assert trace.affiliation["organization_name_matches"] == 2
     assert trace.affiliation["shareable_organization_links"] == trace.affiliation["shareable_proof"] == 1
@@ -1208,6 +1214,12 @@ def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeyp
         "llm_confirmed_regions": 1, "rule_exposures": 1, "llm_extraction_candidates": 3,
         "llm_validated_candidates": 2, "llm_added_unique_exposures": 2,
     }
+    assert diagnostics.document_identity["src_news"].proof_validation == {
+        "answer_confirmed": 1, "lab_alias_matches_true": 1,
+        "text_refs_required": 5, "text_refs_returned": 5,
+        "image_refs_required": 2, "image_refs_returned": 2,
+        "organization_recheck_checked": 1, "identity_proof_checked": 1, "confirmed_scope_created": 1,
+    }
 
 
 @pytest.mark.parametrize("updates", [
@@ -1236,9 +1248,24 @@ def test_logo_review_blocks_incomplete_conflicting_or_unsafe_context(gateway, up
     assert result.sources[0].identity_status == "uncertain" and not result.exposures
 
 
-@pytest.mark.parametrize("tamper", ["verdict", "alt", "omit_alt", "block", "duplicate", "copyright", "relationship",
-                                     "anchor"])
-def test_logo_confirmation_rejects_missing_or_modified_evidence(gateway, tamper):
+@pytest.mark.parametrize(("tamper", "expected"), [
+    ("verdict", {"lab_alias_matches_false": 1}),
+    ("alt", {"image_original_mismatch": 1}),
+    ("omit_header", {"image_refs_missing": 1, "header_alt_missing": 1}),
+    ("omit_footer", {"image_refs_missing": 1, "footer_alt_missing": 1}),
+    ("block", {"image_ref_id_mismatch": 1, "image_refs_missing": 1, "header_alt_missing": 1}),
+    ("image_document", {"image_ref_id_mismatch": 1, "image_refs_missing": 1, "header_alt_missing": 1}),
+    ("duplicate", {"image_ref_duplicate": 1, "image_refs_missing": 1, "footer_alt_missing": 1}),
+    ("copyright", {"copyright_missing": 1, "text_refs_missing": 1}),
+    ("relationship", {"lab_org_missing": 1, "text_refs_missing": 1}),
+    ("anchor", {"anchor_missing": 1, "person_lab_missing": 1, "text_refs_missing": 1}),
+    ("intro", {"person_lab_missing": 1, "text_refs_missing": 1}),
+    ("text_id", {"text_ref_id_mismatch": 1}),
+    ("text_quote", {"text_original_mismatch": 1}),
+    ("uncertain", {"answer_uncertain": 1}),
+    ("rejected", {"answer_rejected": 1}),
+])
+def test_logo_confirmation_rejects_missing_or_modified_evidence(gateway, tamper, expected):
     def answer(data):
         response = confirmed_logo_answer(data)
         attrs, refs = response["organization_evidence"], response["identity_evidence"]
@@ -1246,17 +1273,28 @@ def test_logo_confirmation_rejects_missing_or_modified_evidence(gateway, tamper)
             response["lab_alias_matches"] = False
         elif tamper == "alt":
             attrs[0] = dict(attrs[0], quote="OTHER-EU")
-        elif tamper == "omit_alt":
+        elif tamper == "omit_header":
+            attrs.pop(0)
+        elif tamper == "omit_footer":
             attrs.pop()
         elif tamper == "block":
-            attrs[0] = dict(attrs[0], block_id=attrs[1]["block_id"])
+            attrs[0] = dict(attrs[0], block_id=-1)
+        elif tamper == "image_document":
+            attrs[0] = dict(attrs[0], document_id="src_unsubmitted")
         elif tamper == "duplicate":
             attrs[1] = attrs[0]
+        elif tamper == "text_id":
+            refs[0] = dict(refs[0], text_id=-1)
+        elif tamper == "text_quote":
+            refs[0] = dict(refs[0], quote="Changed quote")
+        elif tamper in {"uncertain", "rejected"}:
+            response["identity"] = tamper
         else:
             ids = {
                 "copyright": data["organization_context"]["copyright_text_ids"],
                 "relationship": data["organization_context"]["lab_organization_text_ids"],
                 "anchor": data["joining_context"]["item_text_ids"],
+                "intro": data["joining_context"]["shared_text_ids"],
             }[tamper]
             refs.remove(next(ref for ref in refs if ref["text_id"] in ids))
         return completion(response)
@@ -1264,7 +1302,59 @@ def test_logo_confirmation_rejects_missing_or_modified_evidence(gateway, tamper)
     with pipeline.verified_organization_aliases(["Sample University"]):
         result, calls, diagnostics = gateway(logo_review_request(), answer)
     assert len(calls) == 1 and result.sources[0].identity_status == "uncertain" and not result.exposures
-    assert diagnostics.document_identity["src_news"].reasons["llm_proof_unverified"] == 1
+    trace = diagnostics.document_identity["src_news"]
+    reason = "llm_uncertain" if tamper == "uncertain" else "llm_proof_unverified"
+    assert trace.reasons[reason] == 1
+    assert diagnostics.omitted["unverified_identity"] == int(tamper != "uncertain")
+    counts = trace.proof_validation
+    assert all(counts[key] == value for key, value in expected.items())
+    proof_reached = tamper in {"copyright", "relationship", "anchor", "intro"}
+    assert counts["identity_proof_checked"] == counts["identity_proof_failed"] == int(proof_reached)
+    assert not counts["confirmed_scope_created"] and not diagnostics.calls["extraction"]
+
+
+@pytest.mark.parametrize("failure", ["organization", "organization_conflict", "affiliation", "negative"])
+def test_logo_confirmation_reports_post_response_revalidation_failures(gateway, monkeypatch, failure):
+    answered = False
+    review = pipeline.identity.organization_review
+    local_status = pipeline.identity.local_status
+    disambiguates = pipeline.identity.disambiguates
+
+    def review_organization(trees, sources, links, lab, organizations, stages):
+        if answered and failure in {"organization", "organization_conflict"}:
+            if failure == "organization_conflict":
+                stages["logo_conflicts"] += 1
+            return None
+        return review(trees, sources, links, lab, organizations, stages)
+
+    def check_affiliation(*args):
+        if answered and failure == "affiliation":
+            return pipeline.IdentityStatus.UNCERTAIN, True
+        return local_status(*args)
+
+    def check_negative(*args):
+        return (answered and failure == "negative") or disambiguates(*args)
+
+    monkeypatch.setattr(pipeline.identity, "organization_review", review_organization)
+    monkeypatch.setattr(pipeline.identity, "local_status", check_affiliation)
+    monkeypatch.setattr(pipeline.identity, "disambiguates", check_negative)
+
+    def answer(data):
+        nonlocal answered
+        answered = True
+        return completion(confirmed_logo_answer(data))
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(logo_review_request(), answer)
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures and len(calls) == 1
+    assert diagnostics.omitted["unverified_identity"] == 1 and not diagnostics.calls["extraction"]
+    counts = diagnostics.document_identity["src_news"].proof_validation
+    assert counts["organization_recheck_checked"] == 1
+    assert counts["organization_recheck_failed"] == int(failure.startswith("organization"))
+    assert counts["organization_conflict"] == int(failure == "organization_conflict")
+    assert counts["conflicting_affiliation"] == int(failure == "affiliation")
+    assert counts["negative_identity_evidence"] == int(failure == "negative")
+    assert not (counts["identity_proof_checked"] or counts["identity_proof_failed"] or counts["confirmed_scope_created"])
 
 
 def test_logo_review_blocks_conflicting_alt_on_another_document_of_same_origin(gateway):

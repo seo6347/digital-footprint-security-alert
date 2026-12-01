@@ -268,6 +268,21 @@ Personal Profile의 이름이 정적 HTTP 응답에서 `script` 안에만 있고
 
 정상 승인 실행에서는 위 Gateway 승인 명령을 사용합니다. `llm_calls.identity`는 Identity 요청 수이고, `contributions`는 모델로 확정한 영역 수, Rule Exposure 수, LLM 후보·검증 통과 수 및 Rule 결과에 없던 고유 Exposure 수를 구분합니다. 동일인 판단은 원문에서 함께 표시된 한영 이름과 조직의 전체 명칭·약칭을 지원합니다. 이름만 일치하거나 약칭만 일치하거나 같은 사이트에 있다는 사유만으로 확정하지 않습니다.
 
+승인된 Gateway 실행 후 `identity_documents[].proof_validation`에서 문서별 응답 검증을 확인합니다. 집계는 기존 `affiliation`의 요청 전 검사와 분리합니다. `--identity-diagnostics-only`에서는 이 집계가 비어 있습니다. 보고서는 참조 ID, 원문, URL, 요청 또는 응답을 이 집계에 포함하지 않습니다. 표시되지 않은 카운터는 0입니다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `answer_confirmed`, `answer_uncertain`, `answer_rejected` | Schema 검증을 통과한 응답의 모델 판정 건수 |
+| `lab_alias_matches_true`, `lab_alias_matches_false` | 로고 검토 응답의 약칭 대응 판정 건수 |
+| `image_refs_required`, `image_refs_returned`, `image_refs_missing` | 필수 고유 위치 수, 반환 인용 수, 반환에 빠진 필수 고유 위치 수 |
+| `image_ref_id_mismatch`, `image_ref_duplicate`, `image_original_mismatch` | 선택한 위치 집합 밖의 인용 수, 중복 수, 선택한 위치에서 원문 검증에 실패한 인용 수 |
+| `text_refs_required`, `text_refs_returned`, `text_refs_missing` | 필수 고유 위치 수, 반환 인용 수, 반환에 빠진 필수 고유 위치 수. 로고 경로는 기존 Proof의 연결 근거, 링크 기반 최소 Scope 경로는 전송한 위치 전체를 센다. 일반 Region에는 고정 필수 인용 집합이 없다. |
+| `text_ref_id_mismatch`, `text_original_mismatch` | 전송한 위치 집합 밖의 텍스트 인용 수, 전송한 위치에서 원문 검증에 실패한 인용 수 |
+| `anchor_missing`, `person_lab_missing`, `lab_org_missing`, `copyright_missing`, `header_alt_missing`, `footer_alt_missing` | 로고 검토에서 해당 유형의 필수 위치가 하나 이상 빠진 응답 수. 링크 기반 최소 Scope도 Anchor 누락을 센다. 한 위치가 여러 유형을 뒷받침해도 전체 고유 위치 누락 수에는 한 번만 집계한다. |
+| `organization_recheck_checked`, `organization_recheck_failed`, `organization_conflict` | 응답 후 조직 후보를 다시 구성한 횟수, 원래 후보 재현에 실패한 횟수, 그중 로고·조직 근거 충돌이 확인된 횟수 |
+| `conflicting_affiliation`, `negative_identity_evidence` | 로컬에서 상충 소속·식별자 또는 명시적인 다른 사람 근거를 확인한 응답 수 |
+| `identity_proof_checked`, `identity_proof_failed`, `confirmed_scope_created` | 응답 인용으로 최종 Proof를 실행한 횟수, 그중 실패한 횟수, 실제 확정 영역을 추가한 횟수. 앞선 검사에서 차단되면 최종 Proof 실패로 세지 않는다. |
+
 ## ST3 학교 LLM 합성 파일럿 v4
 
 v4는 Task별로 모델을 비교합니다. `identity`는 입력 대상의 동일인 상태와 근거를 확인합니다. `extraction`은 확인된 인물 영역을 고정 입력으로 받아 Exposure를 추출합니다. 두 Task는 각각 필수 사례 5개를 사용하며, 실제 Explorer Parser로 처리한 합성 문서만 전송합니다. 실제 Hybrid Profiling은 위 ST4·ST5 절차로 검증합니다. 공통 `MindlogicSession`의 호출별 모델 지정과 구조화 응답 검증을 그대로 사용합니다.

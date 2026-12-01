@@ -110,6 +110,7 @@ class DocumentIdentity:
     linked_review_sources: int = 0
     affiliation: Counter = field(default_factory=Counter)
     reasons: Counter = field(default_factory=Counter)
+    proof_validation: Counter = field(default_factory=Counter)
 
 
 @dataclass
@@ -577,19 +578,88 @@ def _organization_payload(review):
     }
 
 
-def _cited_organization(candidate, answer, trees, documents, local, organizations, other_names):
+def _identity_citations(candidate, answer, documents, allowed, counts):
+    counts[f"answer_{answer.identity.value}"] += 1
+    refs = answer.identity_evidence
+    counts["text_refs_returned"] += len(refs)
+    cited = {ref.location for ref in refs}
+    required = set()
+    if (scope := candidate.linked_scope) is not None:
+        required.update(allowed)
+        anchor = identity.references(documents[scope.document_id], scope.anchor_indices)
+        if any(ref.location not in cited for ref in anchor):
+            counts["anchor_missing"] += 1
+    elif (review := candidate.organization) is not None:
+        region = candidate.region
+        anchor = {ref.location for ref in identity.references(documents[region.document_id], region.anchor_indices)}
+        person_lab = set().union(*(link.refs for link in candidate.local if link.kind == "person_lab"))
+        copyright_refs = {ref.location for ref in review.copyright}
+        for kind, locations in (
+            ("anchor", anchor), ("person_lab", person_lab),
+            ("lab_org", review.relationship.refs), ("copyright", copyright_refs),
+        ):
+            if locations - cited:
+                counts[f"{kind}_missing"] += 1
+        required.update(person_lab | review.relationship.refs | copyright_refs)
+    counts["text_refs_required"] += len(required)
+    counts["text_refs_missing"] += len(required - cited)
+    valid = True
+    for ref in refs:
+        if ref.location not in allowed:
+            counts["text_ref_id_mismatch"] += 1
+            valid = False
+        elif not check_reference(documents, ref).quote_matches:
+            counts["text_original_mismatch"] += 1
+            valid = False
+    return cited, valid
+
+
+def _organization_citations(review, answer, documents, counts):
+    counts["lab_alias_matches_true" if answer.lab_alias_matches else "lab_alias_matches_false"] += 1
+    refs = answer.organization_evidence
+    expected = {ref.location for ref in review.attributes}
+    cited = {ref.location for ref in refs}
+    counts["image_refs_required"] += len(expected)
+    counts["image_refs_returned"] += len(refs)
+    counts["image_refs_missing"] += len(expected - cited)
+    counts["image_ref_duplicate"] += len(refs) - len(cited)
+    if review.header_alt.location not in cited:
+        counts["header_alt_missing"] += 1
+    if review.footer_alt.location not in cited:
+        counts["footer_alt_missing"] += 1
+    valid = len(refs) == len(review.attributes) and cited == expected
+    for ref in refs:
+        if ref.location not in expected:
+            counts["image_ref_id_mismatch"] += 1
+        elif not check_image_alt(documents, ref):
+            counts["image_original_mismatch"] += 1
+            valid = False
+    return valid
+
+
+def _cited_organization(candidate, answer, trees, local, organizations, other_names, image_valid, counts):
     if not answer.lab_alias_matches:
         return None
     labs = {link.right for link in local if link.kind == "person_lab"}
-    original = _organization_review(trees, candidate.region, labs, organizations, other_names)
+    stages = Counter()
+    counts["organization_recheck_checked"] += 1
+    original = _organization_review(trees, candidate.region, labs, organizations, other_names, stages)
     if original is None or original != candidate.organization:
+        counts["organization_recheck_failed"] += 1
+        if stages["logo_conflicts"]:
+            counts["organization_conflict"] += 1
         return None
-    refs = answer.organization_evidence
-    if (len(refs) != len(original.attributes)
-            or {ref.location for ref in refs} != {ref.location for ref in original.attributes}
-            or not all(check_image_alt(documents, ref) for ref in refs)):
+    if not image_valid:
         return None
     return original.lab_link(next(iter(labs)))
+
+
+def _final_identity_proof(subject, region, local, context, cited, organizations, counts):
+    counts["identity_proof_checked"] += 1
+    verified = identity.proof(subject, region, local, context, cited, organizations)
+    if not verified:
+        counts["identity_proof_failed"] += 1
+    return verified
 
 
 def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace):
@@ -752,21 +822,22 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         diagnostics.identity["llm"] += 1
         sid = job.source_ids[0]
         outcome = outcomes[sid]
-        allowed = {ref.location for ref in job.refs}
-        cited = {ref.location for ref in answer.identity_evidence}
-        valid = cited <= allowed and all(check_reference(documents, ref).quote_matches
-                                         for ref in answer.identity_evidence)
-        outcome.status = IdentityStatus.UNCERTAIN
         trace = diagnostics.document_identity[sid]
+        # Count omissions per answer before adding them to the document totals.
+        counts = Counter()
+        allowed = {ref.location for ref in job.refs}
+        cited, valid = _identity_citations(candidate, answer, documents, allowed, counts)
+        outcome.status = IdentityStatus.UNCERTAIN
         region = candidate.region
         if region is None:
             scope = candidate.linked_scope
             if (valid and cited == allowed and answer.identity == IdentityStatus.CONFIRMED
-                    and scope is not None and scope.fields and identity.proof(
-                        request.subject, scope, candidate.local, candidate.context, cited, organizations,
+                    and scope is not None and scope.fields and _final_identity_proof(
+                        request.subject, scope, candidate.local, candidate.context, cited, organizations, counts,
                     )):
                 outcome.status = IdentityStatus.CONFIRMED
                 outcome.confirmed.append(scope)
+                counts["confirmed_scope_created"] += 1
                 trace.reasons["llm_confirmed_minimal_scope"] += 1
                 diagnostics.contributions["llm_confirmed_regions"] += 1
             elif valid and answer.identity == IdentityStatus.UNCERTAIN:
@@ -774,6 +845,7 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             else:
                 trace.reasons["llm_proof_unverified"] += 1
                 diagnostics.omitted["unverified_identity"] += 1
+            trace.proof_validation.update(+counts)
             continue
         local, context = list(candidate.local), candidate.context
         standalone = identity.standalone_profile(trees[region.document_id], region)
@@ -782,17 +854,26 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         has_negative = identity.disambiguates(request.subject, region, focus_prose, organizations)
         local = local + list(identity.cited_affiliations(outcome.document, region, focus_prose, standalone=standalone))
         _, conflicting = identity.local_status(request.subject, region, local, organizations)
-        if candidate.organization is not None and valid and answer.identity == IdentityStatus.CONFIRMED:
-            verified = _cited_organization(candidate, answer, trees, documents, local, organizations, other_names)
-            if verified is not None:
-                context = (*context, verified)
-            else:
-                valid = False
+        if conflicting:
+            counts["conflicting_affiliation"] += 1
+        if has_negative:
+            counts["negative_identity_evidence"] += 1
+        if candidate.organization is not None:
+            image_valid = _organization_citations(candidate.organization, answer, documents, counts)
+            if valid and answer.identity == IdentityStatus.CONFIRMED:
+                verified = _cited_organization(
+                    candidate, answer, trees, local, organizations, other_names, image_valid, counts,
+                )
+                if verified is not None:
+                    context = (*context, verified)
+                else:
+                    valid = False
         positive = identity.proof(request.subject, region, local, context, allowed, organizations)
         if (valid and not has_negative and not conflicting and answer.identity == IdentityStatus.CONFIRMED
-                and identity.proof(request.subject, region, local, context, cited, organizations)):
+                and _final_identity_proof(request.subject, region, local, context, cited, organizations, counts)):
             outcome.status = IdentityStatus.CONFIRMED
             outcome.confirmed.append(region)
+            counts["confirmed_scope_created"] += 1
             trace.reasons["llm_confirmed"] += 1
             diagnostics.contributions["llm_confirmed_regions"] += 1
         elif (valid and not positive and not conflicting and answer.identity == IdentityStatus.REJECTED
@@ -806,6 +887,7 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             trace.reasons[reason] += 1
             if reason == "llm_proof_unverified":
                 diagnostics.omitted["unverified_identity"] += 1
+        trace.proof_validation.update(+counts)
 
     facts, contexts, jobs = _extraction_jobs(
         request.subject, trees, outcomes, models["extraction"], tokens, diagnostics, other_names,
