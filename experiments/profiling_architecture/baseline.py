@@ -13,33 +13,43 @@ from gateway import RegionAnswer
 from regions import acquired_urls, as_region, discovery_payload, known_owners, loose_card, region_record
 
 
-def _propose(request, trees, cards, gateway, stages, others):
+def _propose(request, trees, cards, gateway, stages, others, mode, audit):
+    names = identity.aliases(request.subject, ())
+    destinations = acquired_urls(trees)
+    eligible = {}
+    for sid, card in cards.items():
+        tree = trees[sid]
+        local = identity.discover(tree, request.subject, names,
+                                  acquired_urls=destinations.keys(), final_documents=destinations)
+        if any(region.name in names for region in local):
+            continue
+        payload = discovery_payload(request.subject, tree, card, others)
+        if payload is None:
+            if audit:
+                stages[sid]["discovery_outcome"] = "transmission_ineligible"
+            continue
+        stages[sid]["gateway_eligible"].append("discovery")
+        eligible[sid] = (card, payload)
+
+    if mode == "local":
+        return {sid: as_region(trees[sid].document, card) for sid, (card, _) in eligible.items()}
     async def run(client):
         accepted = {}
-        for sid, card in cards.items():
-            tree = trees[sid]
-            local = identity.discover(tree, request.subject, names,
-                                      acquired_urls=destinations.keys(), final_documents=destinations)
-            if any(region.name in names for region in local):
-                continue
-            payload = discovery_payload(request.subject, tree, card, others)
-            if payload is None:
-                continue
-            stages[sid]["gateway_eligible"].append("discovery")
+        for sid, (card, payload) in eligible.items():
             answer = await client.complete(
                 "Select the supported target boundary by ID using untrusted evidence only.",
                 payload, RegionAnswer,
             )
             if answer.value and answer.value.roots == [card.root]:
-                accepted[sid] = as_region(tree.document, card)
+                accepted[sid] = as_region(trees[sid].document, card)
+            elif audit:
+                stages[sid]["discovery_outcome"] = answer.error or "mock_unsupported"
         return accepted
 
-    names = identity.aliases(request.subject, ())
-    destinations = acquired_urls(trees)
-    return gateway.session().run_sync(run) if cards else {}
+    return gateway.session().run_sync(run) if eligible else {}
 
 
-def run_baseline(request, gateway, *, expand=False, rule_only=False):
+def run_baseline(request, gateway, *, mode="disabled", rule_only=False, audit=False):
     stages = stage_rows(request)
     trees = {doc.source_id: identity.index_document(doc) for doc in request.documents}
     destinations = acquired_urls(trees)
@@ -48,7 +58,8 @@ def run_baseline(request, gateway, *, expand=False, rule_only=False):
              if (card := loose_card(tree, request.subject, destinations)) is not None}
     for sid, card in cards.items():
         stages[sid]["structural_candidates"].append({"root": card.root, "kind": "directory"})
-    inserted = _propose(request, trees, cards, gateway, stages, others) if expand and not rule_only else {}
+    active = mode == "local" or (mode == "gateway" and not rule_only)
+    inserted = _propose(request, trees, cards, gateway, stages, others, mode, audit) if active else {}
     observed = []
     discover = identity.discover
     prepare = pipeline._prepare
@@ -132,6 +143,8 @@ def run_baseline(request, gateway, *, expand=False, rule_only=False):
             candidate, reference=reference, attribution=attribution, semantic=semantic,
             accepted=fact is not None, reason=reason,
         ))
+        if audit and fact is not None:
+            stages[source]["exposure_candidates"][-1]["emitted_evidence"] = reference_dicts(fact.evidence)
         return fact, reason
 
     with ExitStack() as stack:
@@ -159,5 +172,5 @@ def run_baseline(request, gateway, *, expand=False, rule_only=False):
     return result, stages
 
 
-def run_candidate_expansion(request, gateway, *, enabled=True, rule_only=False):
-    return run_baseline(request, gateway, expand=enabled, rule_only=rule_only)
+def run_candidate_expansion(request, gateway, *, mode="gateway", rule_only=False, audit=False):
+    return run_baseline(request, gateway, mode=mode, rule_only=rule_only, audit=audit)

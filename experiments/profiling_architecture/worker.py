@@ -26,18 +26,25 @@ def deny_network(*args, **kwargs):
     raise AssertionError("Unexpected network access in offline experiment")
 
 
-def execute(case, variant, *, budget, rule_only):
+def execute(case, variant, *, budget, rule_only, audit=False):
     start = perf_counter()
     request = make_request(case)
     gateway = MockGateway(request, case["fault"], budget)
+    replay = {} if audit and variant == "b0" and not rule_only and case["id"] in {
+        "04-role", "11-expression", "12-reference", "v11-expression", "h03-role", "h07-negation-attribution",
+    } else None
     try:
-        if variant == "b":
-            response, stages = run_evidence(request, gateway, case["kind"], rule_only=rule_only)
+        if variant in {"b", "b0", "b0-no-card", "b0-no-relation"}:
+            response, stages = run_evidence(
+                request, gateway, case["kind"], rule_only=rule_only, discovery=variant == "b",
+                cards=variant != "b0-no-card", relations=variant != "b0-no-relation", audit=audit, replay=replay,
+            )
         elif variant == "a":
-            response, stages = run_baseline(request, gateway, rule_only=rule_only)
+            response, stages = run_baseline(request, gateway, rule_only=rule_only, audit=audit)
         else:
+            mode = {"c": "gateway", "c0": "local", "c-disabled": "disabled"}[variant]
             response, stages = run_candidate_expansion(
-                request, gateway, enabled=variant == "c", rule_only=rule_only,
+                request, gateway, mode=mode, rule_only=rule_only, audit=audit,
             )
         # Round-trip through the fixed v0.2 public model for all three variants.
         restored = type(response).model_validate_json(response.model_dump_json())
@@ -66,6 +73,7 @@ def execute(case, variant, *, budget, rule_only):
             for doc in request.documents
         },
         "mock_elapsed_ms": (perf_counter() - start) * 1000,
+        **({"shadow_replay": replay, "foreign_blocks": sorted(gateway.foreign_blocks)} if audit else {}),
     }
 
 
@@ -77,7 +85,7 @@ def main():
           patch.object(httpx.HTTPTransport, "handle_request", deny_network),
           patch.object(httpx.AsyncHTTPTransport, "handle_async_request", deny_network)):
         results = [execute(case, options["variant"], budget=options["budget"],
-                           rule_only=options["rule_only"]) for case in options["cases"]]
+                           rule_only=options["rule_only"], audit=options.get("audit", False)) for case in options["cases"]]
     json.dump(results, sys.stdout, ensure_ascii=True, sort_keys=True)
 
 

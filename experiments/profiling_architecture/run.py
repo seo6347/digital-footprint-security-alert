@@ -23,7 +23,7 @@ ARCHIVE_PATHS = (
     "src/dfsa/_v01/__init__.py", "src/dfsa/_v01/contracts", "src/dfsa/modules/__init__.py",
     "src/dfsa/modules/explorer", "src/dfsa/modules/profiling",
 )
-STRATEGY_FILES = ("worker.py", "common.py", "gateway.py", "regions.py", "baseline.py", "evidence.py")
+STRATEGY_FILES = ("worker.py", "common.py", "gateway.py", "regions.py", "baseline.py", "evidence.py", "replay.py")
 
 
 def export_baseline(destination):
@@ -43,8 +43,8 @@ def export_baseline(destination):
     return worker_dir
 
 
-def run_worker(worker_dir, cases, variant, budget=10, *, rule_only=False):
-    options = {"cases": cases, "variant": variant, "budget": budget, "rule_only": rule_only}
+def run_worker(worker_dir, cases, variant, budget=10, *, rule_only=False, audit=False):
+    options = {"cases": cases, "variant": variant, "budget": budget, "rule_only": rule_only, "audit": audit}
     env = {key: value for key, value in os.environ.items()
            if key.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "LD_LIBRARY_PATH", "HOME"}}
     command = [sys.executable, "-I", "-B", "-X", "utf8", str(worker_dir / "worker.py")]
@@ -93,8 +93,19 @@ def main(argv=None):
     parser.add_argument("--variants", nargs="+", choices=("a", "b", "c"), default=("a", "b", "c"))
     parser.add_argument("--gateway", choices=("mock",), default="mock")
     parser.add_argument("--budget", type=int, choices=range(1, 11), default=10, metavar="1..10")
-    parser.add_argument("--output-dir", type=Path, default=PACKAGE / "results")
+    parser.add_argument("--suite", choices=("comparison", "ablation"), default="comparison")
+    parser.add_argument("--dataset", choices=("original", "holdout", "all"), default="all")
+    parser.add_argument("--output-dir", type=Path)
+
     args = parser.parse_args(argv)
+    if args.suite == "ablation":
+        from .ablation import run_ablation, write_reports
+
+        output = args.output_dir or PACKAGE / "results" / "ablation"
+        write_reports(run_ablation(args.dataset, args.budget), output)
+        print(f"Mock ablation written to {output}")
+        return
+    args.output_dir = args.output_dir or PACKAGE / "results"
     report = run_comparison(tuple(dict.fromkeys(args.variants)), args.budget)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "comparison.json").write_text(

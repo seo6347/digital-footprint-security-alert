@@ -12,6 +12,7 @@ from dfsa.modules.profiling.llm_tasks import ExtractionAnswer, Reference
 
 from common import INSTRUCTION, candidate_checks, original_reference, reference_dicts, shareable, stage_rows
 from gateway import RegionAnswer
+from replay import run_replay
 from regions import acquired_urls, as_region, discovery_payload, known_owners, loose_card, region_record, verified_region
 
 
@@ -35,6 +36,7 @@ class EvidenceLink:
     left: str
     right: str
     spans: tuple[EvidenceSpan, ...]
+    origin: str
 
 
 def prepare_evidence(request, snapshot):
@@ -50,7 +52,7 @@ def prepare_evidence(request, snapshot):
     return trees, spans
 
 
-def discover_candidates(request, trees, stages, gateway, *, rule_only):
+def discover_candidates(request, trees, stages, gateway, *, discovery, cards, audit):
     subject = request.subject
     names = identity.aliases(subject, ())
     others = known_owners(trees, names)
@@ -63,13 +65,15 @@ def discover_candidates(request, trees, stages, gateway, *, rule_only):
         if card:
             stages[sid]["structural_candidates"].append({"root": card.root, "kind": "directory"})
         scoped = [Candidate(region, "reused_structure") for region in local if region.name in names]
-        if card and not scoped:
+        if cards and card and not scoped:
             region = as_region(tree.document, card)
             scoped = [Candidate(region, "directory_structure")]
             payload = discovery_payload(subject, tree, card, others)
             if payload:
                 stages[sid]["gateway_eligible"].append("discovery")
                 pending.append((sid, region, payload))
+            elif audit:
+                stages[sid]["discovery_outcome"] = "transmission_ineligible"
         for candidate in scoped:
             region = candidate.region
             if not any(row["root"] == region.root for row in stages[sid]["structural_candidates"]):
@@ -86,16 +90,16 @@ def discover_candidates(request, trees, stages, gateway, *, rule_only):
             elif result.error:
                 stages[sid]["reasons"]["discovery_" + result.error] = 1
 
-    if pending and not rule_only:
+    if pending and discovery:
         gateway.session().run_sync(review)
     for sid, items in candidates.items():
         stages[sid]["target_regions"] = [region_record(c.region, c.origin) for c in items]
     return candidates, others
 
 
-def _relation(link, spans):
+def _relation(link, spans, origin="existing"):
     return EvidenceLink(link.kind, link.left, link.right,
-                        tuple(spans[key] for key in sorted(link.refs)))
+                        tuple(spans[key] for key in sorted(link.refs)), origin)
 
 
 def _organization_links(trees, spans):
@@ -108,7 +112,7 @@ def _organization_links(trees, spans):
             raw = "".join(doc.texts[i].raw_text for i in unit.indices).strip()
             pair = re.fullmatch(r"(.+? (?:University|College)) hosts (.+? Lab(?:oratory)?)\.?", raw, re.I)
             if pair and (link := identity._link(doc, "lab_org", pair[2], pair[1], unit.indices)):
-                links.append(_relation(link, spans))
+                links.append(_relation(link, spans, "reverse_hosts"))
     return links
 
 
@@ -116,7 +120,7 @@ def _proof_evidence(refs):
     return reference_dicts({span.reference.location: span.reference for span in refs}.values())
 
 
-def resolve_identity(request, trees, spans, candidates, stages):
+def resolve_identity(request, trees, spans, candidates, stages, *, relations=True, audit=False):
     subject = request.subject
     org = identity._normalize(subject.organization)
     organizations = frozenset({org})
@@ -148,20 +152,43 @@ def resolve_identity(request, trees, spans, candidates, stages):
         local = identity.region_links(doc, region)
         row["identity_review"].append({"mode": "local", "root": region.root})
         refs = identity.references(doc, (i for field in region.fields for i in field.indices))
-        if identity.disambiguates(subject, region, refs, organizations):
-            outcome.status = IdentityStatus.REJECTED
-            row["reasons"]["explicit_different_person"] = 1
-            continue
+        refuted = identity.disambiguates(subject, region, refs, organizations)
         direct, conflict = identity.local_status(subject, region, local, organizations)
-        relations = [_relation(link, spans) for link in local]
-        affiliations = [link for link in relations if link.kind in {"person_org", "email"}]
-        labs = [link for link in relations if link.kind == "person_lab"]
+        local_links = [_relation(link, spans) for link in local]
+        affiliations = [link for link in local_links if link.kind in {"person_org", "email"}]
+        labs = [link for link in local_links if link.kind == "person_lab"]
         lab_names = {link.right for link in labs}
         related = [link for link in context if link.left in lab_names]
         conflicting_context = any(link.right != org for link in related) or len(lab_names) > 1
         email_match = subject.email and any(link.kind == "email" and link.right == str(subject.email).casefold()
                                             for link in local)
-        if conflict or conflicting_context or (cross_document_conflict and not email_match):
+        blocked_cross_document = bool(cross_document_conflict and not email_match)
+        positive = direct == IdentityStatus.CONFIRMED or bool(relations and related and labs)
+        def diagnostic_status(*, consider_refutation, consider_collision):
+            if consider_refutation and refuted:
+                return "rejected"
+            if conflict or conflicting_context or (consider_collision and blocked_cross_document):
+                return "uncertain"
+            return "confirmed" if positive else "uncertain"
+
+        if audit:
+            row["identity_guard_replay"] = {
+                "explicit_refutation": refuted, "local_conflict": conflict,
+                "organization_conflict": conflicting_context, "cross_document_collision": blocked_cross_document,
+                "with_guards": diagnostic_status(consider_refutation=True, consider_collision=True),
+                "without_explicit_refutation": diagnostic_status(consider_refutation=False, consider_collision=True),
+                "without_cross_document_collision": diagnostic_status(consider_refutation=True, consider_collision=False),
+            }
+            row["relation_trace"] = [
+                {"source_ids": sorted({span.reference.document_id for span in (*lab.spans, *edge.spans)}),
+                 "origin": edge.origin, "evidence": _proof_evidence(edge.spans)}
+                for lab in labs for edge in related if lab.right == edge.left
+            ]
+        if refuted:
+            outcome.status = IdentityStatus.REJECTED
+            row["reasons"]["explicit_different_person"] = 1
+            continue
+        if conflict or conflicting_context or blocked_cross_document:
             row["reasons"]["conflicting_independent_evidence"] = 1
             continue
         proof = []
@@ -169,7 +196,7 @@ def resolve_identity(request, trees, spans, candidates, stages):
         if direct == IdentityStatus.CONFIRMED:
             proof = [span for link in affiliations for span in link.spans]
             method = "independent_local"
-        elif related and labs:
+        elif relations and related and labs:
             proof = [span for link in (*labs, *related) for span in link.spans]
             method = "cited_lab_university_chain"
         if proof:
@@ -253,11 +280,14 @@ def build_exposures(facts):
     return extraction.build_exposures(facts)
 
 
-def run_evidence(request, gateway, snapshot, *, rule_only=False):
+def run_evidence(request, gateway, snapshot, *, rule_only=False, discovery=True,
+                 cards=True, relations=True, audit=False, replay=None):
     stages = stage_rows(request)
     trees, spans = prepare_evidence(request, snapshot)
-    candidates, others = discover_candidates(request, trees, stages, gateway, rule_only=rule_only)
-    outcomes = resolve_identity(request, trees, spans, candidates, stages)
+    candidates, others = discover_candidates(
+        request, trees, stages, gateway, discovery=discovery and not rule_only, cards=cards, audit=audit,
+    )
+    outcomes = resolve_identity(request, trees, spans, candidates, stages, relations=relations, audit=audit)
     facts, jobs, errors = [], [], []
     documents = {sid: tree.document for sid, tree in trees.items()}
     for sid, outcome in outcomes.items():
@@ -309,8 +339,12 @@ def run_evidence(request, gateway, snapshot, *, rule_only=False):
                 fact, checks = validate_attribution(candidate, documents, trees[sid], region, included, joining)
                 stages[sid]["exposure_candidates"].append(checks)
                 if fact:
+                    if audit:
+                        checks["emitted_evidence"] = reference_dicts(fact.evidence)
                     facts.append(fact)
 
     if jobs and not rule_only:
         gateway.session().run_sync(review)
+    if replay is not None:
+        replay.update(run_replay(request, trees, outcomes, jobs, others, gateway))
     return pipeline._profiling_response(request, outcomes, build_exposures(facts), errors), stages
