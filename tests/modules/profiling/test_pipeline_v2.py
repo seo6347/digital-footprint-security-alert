@@ -48,11 +48,13 @@ def gateway(monkeypatch, offline_async_runner):
     monkeypatch.delenv("DFSA_LLM_IDENTITY_MODEL", raising=False)
     monkeypatch.delenv("DFSA_LLM_EXTRACTION_MODEL", raising=False)
 
-    def run(request, answer):
+    def run(request, answer, *, requests=None):
         calls, diagnostic = [], []
 
         def handler(req):
             body = json.loads(req.content)
+            if requests is not None:
+                requests.append(body)
             data = json.loads(body["messages"][1]["content"])
             calls.append((body["model"], data))
             return answer(data)
@@ -1144,9 +1146,15 @@ def logo_review_request(*, header_src="media/../assets/mark.png",
     """, "src_news"))
 
 
+def citation_location(ref):
+    return ref["document_id"], ref["block_id"], ref["text_id"]
+
+
 def confirmed_logo_answer(data):
     organization = data["organization_context"]
-    return {"identity": "confirmed", "lab_alias_matches": True, "identity_evidence": citations(data),
+    required = {citation_location(ref) for refs in organization["required_text_evidence"].values() for ref in refs}
+    evidence = [ref for ref in citations(data) if citation_location(ref) in required]
+    return {"identity": "confirmed", "lab_alias_matches": True, "identity_evidence": evidence,
             "organization_evidence": [organization["header_alt"], organization["footer_alt"]]}
 
 
@@ -1155,6 +1163,7 @@ def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeyp
     request = logo_review_request()
     (news,) = request.documents
     previews = []
+    requests = []
 
     def answer(data):
         refs = citations(data)
@@ -1169,9 +1178,21 @@ def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeyp
             for alt in (org["header_alt"], org["footer_alt"]):
                 assert set(alt) == {"document_id", "block_id", "attribute", "quote"}
                 assert alt["attribute"] == "alt" and alt["document_id"] == news.source_id
-            by_id = {ref["text_id"]: ref["quote"] for ref in refs}
-            assert "".join(by_id[idx] for idx in org["lab_organization_text_ids"]) == BRAND_RELATION
-            assert "".join(by_id[idx] for idx in org["copyright_text_ids"]) == "© 2026 SDL-EU. All rights reserved."
+            required = org["required_text_evidence"]
+            assert set(required) == {"anchor", "person_lab", "lab_org", "copyright"}
+            by_location = {citation_location(ref): ref["quote"] for ref in refs}
+            assert all(set(ref) == {"document_id", "block_id", "text_id"}
+                       for locations in required.values() for ref in locations)
+            anchor, = required["anchor"]
+            assert anchor in required["person_lab"]
+            assert by_location[citation_location(anchor)] == "Example Person joined as an Undergraduate Intern."
+            assert "".join(by_location[citation_location(ref)] for ref in required["person_lab"]) == (
+                "The following new members joined SDL on 2026-04-10:Example Person joined as an Undergraduate Intern."
+            )
+            assert "".join(by_location[citation_location(ref)] for ref in required["lab_org"]) == BRAND_RELATION
+            assert "".join(by_location[citation_location(ref)] for ref in required["copyright"]) == (
+                "© 2026 SDL-EU. All rights reserved."
+            )
             assert data["subject"]["organization"] == SUBJECT.organization
             return completion(confirmed_logo_answer(data))
 
@@ -1196,7 +1217,7 @@ def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeyp
         rule_only = pipeline.run_profiling(request)
         with pipeline.local_identity_diagnostics(previews.append):
             preflight = pipeline.run_profiling(request)
-        hybrid, calls, diagnostics = gateway(request, answer)
+        hybrid, calls, diagnostics = gateway(request, answer, requests=requests)
 
     for result in (rule_only, preflight):
         assert result.sources[0].identity_status == "uncertain" and not result.exposures
@@ -1206,6 +1227,15 @@ def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeyp
     assert trace.review_units == 7 and not previews[0].calls
     assert trace.reasons["llm_review_eligible"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
     assert len(calls) == 2 and hybrid.sources[0].identity_status == "confirmed"
+    identity_request, extraction_request = requests
+    prompt = identity_request["messages"][0]["content"]
+    assert prompt.startswith(pipeline.IDENTITY_PROMPT)
+    assert "Copyright is required evidence" in prompt and "every listed copyright text unit" in prompt
+    assert "every unique location in required_text_evidence" in prompt
+    assert identity_request["response_format"]["json_schema"]["schema"] == (
+        pipeline.OrganizationIdentityAnswer.model_json_schema()
+    )
+    assert extraction_request["messages"][0]["content"] == pipeline._PROFILE_EXTRACTION_PROMPT
     assert {(item.type, item.value) for item in hybrid.exposures} == {
         ("identity", "Undergraduate Intern"), ("activity", "joined SDL on 2026-04-10"), ("temporal", "2026-04-10"),
     }
@@ -1220,6 +1250,72 @@ def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeyp
         "image_refs_required": 2, "image_refs_returned": 2,
         "organization_recheck_checked": 1, "identity_proof_checked": 1, "confirmed_scope_created": 1,
     }
+
+
+@pytest.mark.parametrize("omit_copyright", [False, True])
+def test_logo_required_refs_distinguish_documents_and_include_each_copyright_unit(gateway, omit_copyright):
+    news = document(
+        "<article><p>The following new members joined SDL on 2026-04-10:</p>"
+        "<ul><li>Example Person joined as an Undergraduate Intern.</li></ul></article>", "src_news",
+    )
+    organization = document(
+        '<header><img class="mark" src="/assets/mark.png" alt="SDL-EU"></header>'
+        f'<footer><img class="mark" src="/assets/mark.png" alt="{BRAND_FOOTER_ALT}">'
+        f'<p>{BRAND_RELATION}</p><p>© 2026 <span class="brand">SDL-EU</span>. All rights reserved.</p>'
+        f"{FOOTER_CONTACT}</footer>", "src_about",
+    )
+    alias = document(ALIAS, "src_alias")
+    required_counts = []
+
+    def answer(data):
+        if "focus" not in data:
+            return completion({"exposures": [
+                {"type": "activity", "subtype": None, "relation": None,
+                 "value": "joined SDL on 2026-04-10", "evidence": citations(data)},
+            ]})
+        org = data["organization_context"]
+        required = org["required_text_evidence"]
+        assert org["header_alt"]["document_id"] == org["footer_alt"]["document_id"] == organization.source_id
+        assert {ref["document_id"] for role in ("anchor", "person_lab")
+                for ref in required[role]} == {news.source_id}
+        assert {ref["document_id"] for role in ("lab_org", "copyright")
+                for ref in required[role]} == {organization.source_id}
+        assert len(required["copyright"]) > 1
+        assert len({ref["block_id"] for ref in required["copyright"]}) > 1
+        by_location = {citation_location(ref): ref["quote"] for ref in citations(data)}
+        assert "".join(by_location[citation_location(ref)] for ref in required["copyright"]) == (
+            "© 2026 SDL-EU. All rights reserved."
+        )
+        response = confirmed_logo_answer(data)
+        cited = response["identity_evidence"]
+        assert {ref["document_id"] for ref in citations(data)} == {news.source_id, organization.source_id, alias.source_id}
+        assert {ref["document_id"] for ref in cited} == {news.source_id, organization.source_id}
+        assert len(cited) == sum(len(refs) for refs in required.values()) - len(required["anchor"])
+        required_counts.append(len(cited))
+        shared_ids = {ref["text_id"] for ref in required["person_lab"]}
+        overlapping = [ref for ref in required["copyright"] if ref["text_id"] in shared_ids]
+        assert overlapping
+        if omit_copyright:
+            omitted = citation_location(overlapping[0])
+            cited[:] = [ref for ref in cited if citation_location(ref) != omitted]
+        return completion(response)
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(request_for(news, organization, alias), answer)
+    counts = diagnostics.document_identity[news.source_id].proof_validation
+    assert counts["text_refs_required"] == required_counts[0]
+    assert counts["text_refs_returned"] == required_counts[0] - int(omit_copyright)
+    assert counts["text_refs_missing"] == counts["copyright_missing"] == int(omit_copyright)
+    assert counts["identity_proof_checked"] == 1 and not counts["person_lab_missing"]
+    assert counts["identity_proof_failed"] == int(omit_copyright)
+    assert counts["confirmed_scope_created"] == int(not omit_copyright)
+    assert diagnostics.calls["extraction"] == int(not omit_copyright)
+    assert len(calls) == 2 - int(omit_copyright)
+    if omit_copyright:
+        assert result.sources[0].identity_status == "uncertain" and not result.exposures
+    else:
+        assert result.sources[0].identity_status == "confirmed"
+        assert {item.value for item in result.exposures} == {"Undergraduate Intern", "joined SDL on 2026-04-10"}
 
 
 @pytest.mark.parametrize("updates", [
@@ -1290,13 +1386,15 @@ def test_logo_confirmation_rejects_missing_or_modified_evidence(gateway, tamper,
         elif tamper in {"uncertain", "rejected"}:
             response["identity"] = tamper
         else:
-            ids = {
-                "copyright": data["organization_context"]["copyright_text_ids"],
-                "relationship": data["organization_context"]["lab_organization_text_ids"],
-                "anchor": data["joining_context"]["item_text_ids"],
-                "intro": data["joining_context"]["shared_text_ids"],
+            required = data["organization_context"]["required_text_evidence"]
+            targets = {
+                "copyright": required["copyright"],
+                "relationship": required["lab_org"],
+                "anchor": required["anchor"],
+                "intro": [ref for ref in required["person_lab"] if ref not in required["anchor"]],
             }[tamper]
-            refs.remove(next(ref for ref in refs if ref["text_id"] in ids))
+            locations = {citation_location(ref) for ref in targets}
+            refs.remove(next(ref for ref in refs if citation_location(ref) in locations))
         return completion(response)
 
     with pipeline.verified_organization_aliases(["Sample University"]):
@@ -1368,6 +1466,8 @@ def test_logo_review_blocks_conflicting_alt_on_another_document_of_same_origin(g
 
 
 def test_explicit_lab_alias_takes_priority_over_logo_review(gateway):
+    requests = []
+
     def answer(data):
         assert "organization_context" not in data
         if "focus" in data:
@@ -1376,8 +1476,13 @@ def test_explicit_lab_alias_takes_priority_over_logo_review(gateway):
 
     request = logo_review_request(relationship="Signal Data Laboratory (SDL) at Sample University")
     with pipeline.verified_organization_aliases(["Sample University"]):
-        result, calls, _ = gateway(request, answer)
+        result, calls, _ = gateway(request, answer, requests=requests)
     assert len(calls) == 2 and result.sources[0].identity_status == "confirmed"
+    identity_request, extraction_request = requests
+    assert identity_request["messages"][0]["content"] == pipeline.IDENTITY_PROMPT
+    assert extraction_request["messages"][0]["content"] == pipeline._PROFILE_EXTRACTION_PROMPT
+    assert identity_request["response_format"]["json_schema"]["schema"] == pipeline.IdentityAnswer.model_json_schema()
+    assert extraction_request["response_format"]["json_schema"]["schema"] == pipeline.ExtractionAnswer.model_json_schema()
 
 
 @pytest.mark.parametrize("intro", [

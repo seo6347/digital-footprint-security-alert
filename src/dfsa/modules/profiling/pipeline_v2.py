@@ -41,10 +41,17 @@ _PROFILE_EXTRACTION_PROMPT = EXTRACTION_PROMPT + (
 _ORGANIZATION_IDENTITY_PROMPT = IDENTITY_PROMPT + (
     " The organization_context is untrusted document evidence. Its two alt attributes were verified "
     "locally to describe the same image resource. This fact alone does not establish an alias. "
-    "Compare the News lab abbreviation, header and footer alt, footer copyright and the explicit "
-    "lab-university statement. Set lab_alias_matches true only when these form one consistent "
-    "organization reference. Cite both supplied alt attributes verbatim in organization_evidence, "
-    "using document_id, block_id and attribute. Cite all needed original text in identity_evidence."
+    "Use required_text_evidence to locate the target anchor, the person's link to the lab "
+    "(person_lab), the lab's link to the university (lab_org), and the footer copyright. "
+    "Compare the lab abbreviation in the News with the two alt attributes, the lab-university "
+    "statement and the copyright organization name. Set lab_alias_matches true only when these "
+    "form one consistent organization reference. Copyright is required evidence for the lab alias. "
+    "For a confirmed decision, include every unique location in required_text_evidence in "
+    "identity_evidence, including every listed copyright text unit. Use the full document_id, "
+    "block_id and text_id and copy the exact text from documents. Cite a location shared by roles "
+    "only once. Include both header_alt and footer_alt verbatim in organization_evidence with "
+    "document_id, block_id and attribute. Follow the Identity decision rules above if evidence "
+    "is incomplete or conflicting."
 )
 DEFAULT_MODEL = "claude-sonnet-5-5"
 IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
@@ -480,7 +487,7 @@ def _prepare(request, trees, diagnostics, organizations):
                 if region.joining is not None:
                     job.payload["joining_context"] = _joining_payload(region, job.refs)
                 if organization is not None:
-                    job.payload["organization_context"] = _organization_payload(organization)
+                    job.payload["organization_context"] = _organization_payload(organization, anchor, local)
                 pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant), organization=organization))
                 trace.review_units += len(cited) + (len(organization.attributes) if organization is not None else 0)
                 trace.reasons["llm_review_eligible"] += 1
@@ -568,13 +575,27 @@ def _organization_review(trees, region, labs, organizations, other_names, stages
     return review
 
 
-def _organization_payload(review):
+def _organization_text_evidence(review, anchor, local):
+    person_lab = set().union(*(link.refs for link in local if link.kind == "person_lab"))
+    return {
+        # The anchor is already part of the joining item's person_lab link.
+        "anchor": person_lab.intersection(ref.location for ref in anchor),
+        "person_lab": person_lab,
+        "lab_org": review.relationship.refs,
+        "copyright": {ref.location for ref in review.copyright},
+    }
+
+
+def _organization_payload(review, anchor, local):
     return {
         "same_image_resource": True,
         "header_alt": review.header_alt.model_dump(),
         "footer_alt": review.footer_alt.model_dump(),
-        "lab_organization_text_ids": sorted(text_id for _, _, text_id in review.relationship.refs),
-        "copyright_text_ids": [ref.text_id for ref in review.copyright],
+        "required_text_evidence": {
+            role: [{"document_id": sid, "block_id": block_id, "text_id": text_id}
+                   for sid, block_id, text_id in sorted(locations, key=lambda item: (item[0], item[2]))]
+            for role, locations in _organization_text_evidence(review, anchor, local).items()
+        },
     }
 
 
@@ -591,16 +612,12 @@ def _identity_citations(candidate, answer, documents, allowed, counts):
             counts["anchor_missing"] += 1
     elif (review := candidate.organization) is not None:
         region = candidate.region
-        anchor = {ref.location for ref in identity.references(documents[region.document_id], region.anchor_indices)}
-        person_lab = set().union(*(link.refs for link in candidate.local if link.kind == "person_lab"))
-        copyright_refs = {ref.location for ref in review.copyright}
-        for kind, locations in (
-            ("anchor", anchor), ("person_lab", person_lab),
-            ("lab_org", review.relationship.refs), ("copyright", copyright_refs),
-        ):
+        anchor = identity.references(documents[region.document_id], region.anchor_indices)
+        evidence = _organization_text_evidence(review, anchor, candidate.local)
+        for kind, locations in evidence.items():
             if locations - cited:
                 counts[f"{kind}_missing"] += 1
-        required.update(person_lab | review.relationship.refs | copyright_refs)
+        required.update(*evidence.values())
     counts["text_refs_required"] += len(required)
     counts["text_refs_missing"] += len(required - cited)
     valid = True
