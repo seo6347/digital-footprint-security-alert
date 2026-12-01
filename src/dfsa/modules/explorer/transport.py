@@ -151,7 +151,7 @@ class _HopResponse:
 
 
 class PinnedHTTPS:
-    """A single GET hop with public DNS checks, pinned IP, and hostname TLS."""
+    """A single HTTPS hop with public DNS checks, pinned IP, and hostname TLS."""
 
     def __init__(self, *, resolve=None, connect=None, clock=monotonic):
         self._resolve = resolve or socket.getaddrinfo
@@ -159,6 +159,12 @@ class PinnedHTTPS:
         self.clock = clock
 
     def request(self, url, *, deadline, headers, on_request=lambda: None):
+        return self._request(url, deadline=deadline, headers=headers, on_request=on_request)
+
+    def post(self, url, *, deadline, headers, body):
+        return self._request(url, deadline=deadline, headers=headers, on_request=lambda: None, body=body)
+
+    def _request(self, url, *, deadline, headers, on_request, body=None):
         answers = []
 
         def resolve(host, port, **kwargs):
@@ -206,7 +212,11 @@ class PinnedHTTPS:
             watchdog.start()
             on_request()
             # A's already encoded request target is forwarded intact.
-            conn.request("GET", urlunsplit(("", "", approved.path or "/", approved.query, "")), headers=headers)
+            target = urlunsplit(("", "", approved.path or "/", approved.query, ""))
+            if body is None:
+                conn.request("GET", target, headers=headers)
+            else:
+                conn.request("POST", target, body=body, headers=headers)
             response = conn.getresponse()
             remaining(deadline, self.clock)
             handed_off = True

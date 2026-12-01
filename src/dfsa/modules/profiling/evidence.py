@@ -19,7 +19,7 @@ from ._types import (
     EvidenceReference, ExposureCandidate, ExtractionDiagnostic, IdentityDecision,
     ValidatedExposureCandidate,
 )
-from .identity import (
+from ._structure import (
     _Document, _EMAIL, _HEADINGS, _NAME, _PAGE, _REGIONS, _chrome,
     _Unit, _name, _normalize, _person, _property,
 )

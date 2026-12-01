@@ -23,6 +23,7 @@ class ParsedBlock:
     parent_id: int | None
     tag: str
     attributes: tuple[tuple[str, str | None], ...]
+    image_start_tag_span: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)

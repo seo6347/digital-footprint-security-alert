@@ -164,7 +164,12 @@ class _DocumentParser(HTMLParser):
         block = parent[1] if parent else 0
         if (tag in _BLOCK or any(key in values for key in ("id", "class", "role", "itemscope", "itemprop"))) and not excluded:
             block = len(self.blocks)
-            self.blocks.append(ParsedBlock(block, parent[1] if parent else 0, tag, tuple(attrs)))
+            span = None
+            if tag == "img":
+                line, column = self.getpos()
+                start = self.line_starts[line - 1] + column
+                span = (start, start + len(self.get_starttag_text()))
+            self.blocks.append(ParsedBlock(block, parent[1] if parent else 0, tag, tuple(attrs), span))
         link = None
         if tag == "a" and not excluded and values.get("href") is not None:
             link = [block, values["href"], [], tuple(attrs)]
