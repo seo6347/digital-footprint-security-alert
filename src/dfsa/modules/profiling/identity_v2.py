@@ -10,6 +10,7 @@ from datetime import date, datetime
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from dfsa.contracts.common import IdentityStatus
+from dfsa.modules.explorer._types import FetchProblem
 
 from ._structure import _HEADINGS, _INLINE, _Document, _chrome, _footer, _name, _normalize, _person, _property
 from .llm_tasks import ImageAltReference, Reference, check_reference, image_attributes, valid_email_value
@@ -197,8 +198,10 @@ def _field(tree, unit, by_block):
     return None
 
 
-def index_document(document):
-    return _Document(document)
+def index_document(document, *, scope=None):
+    tree = _Document(document)
+    tree.scope = scope
+    return tree
 
 
 
@@ -487,7 +490,7 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=(), f
     link_units = {}
     for link in tree.document.links:
         indices = tuple(i for i in link.text_indices if tree.document.texts[i].raw_text.strip())
-        if indices and (destination := _link_destination(tree.document, link)):
+        if indices and (destination := _link_destination(tree.document, link, scope=tree.scope)):
             link_units.setdefault(indices, set()).add(destination)
     named_link_indices = {
         i for link in tree.document.links
@@ -992,13 +995,17 @@ def proof(subject, region, local, context, cited, organizations=None):
     )
 
 
-def _link_destination(doc, link):
+def _link_destination(doc, link, *, scope=None):
     if [value for key, value in link.attributes if key == "href"] != [link.href]:
         return None
     try:
+        if not urlsplit(link.href).scheme and re.search(r"<base\b", doc.html_text, re.I):
+            return None
         destination = urldefrag(urljoin(doc.final_url, link.href)).url
+        if scope is not None:
+            return scope.prepare(destination)
         parts = urlsplit(destination)
-    except ValueError:
+    except (FetchProblem, ValueError):
         return None
     if parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None:
         return destination
@@ -1037,7 +1044,10 @@ def _visible_links(tree):
 
 
 def _acquired_links(tree, destinations):
-    for link, destination in _visible_links(tree):
+    if tree.scope is None or not tree.scope.contains(tree.document.final_url):
+        return
+    for link, _ in _visible_links(tree):
+        destination = _link_destination(tree.document, link, scope=tree.scope)
         matches = destinations.get(destination, ())
         if len(matches) == 1 and matches[0] != tree.document.source_id:
             yield link, matches[0]
@@ -1086,68 +1096,65 @@ def _directory_nested_boundaries(tree, root):
                 yield reason
 
 
-def _directory_records(tree, names, expected, by_block, destinations, diagnostic):
+@dataclass(frozen=True)
+class DirectoryCard:
+    anchor: int
+    root: int
+    name: str
+    label: str
+    indices: tuple[int, ...]
+
+
+def _directory_card(tree, names, expected, destinations, events, structure):
     doc = tree.document
     links = tuple(_person_links(tree, _visible_links(tree)))
     named = [(link, url, label) for link, url, labels, _ in links
              if (label := next((value for value in labels if _known_display_name(value, names, expected)), None))]
     if not named:
-        return
-    events = diagnostic.region_events if diagnostic else Counter()
-    targets = [(link, url, label) for link, url, label in named
-               if len(destinations.get(url, ())) == 1 and destinations[url][0] != doc.source_id]
+        return None, None
+    allowed = {id(candidate) for candidate, _ in _acquired_links(tree, destinations)}
+    targets = [(link, url, label) for link, url, label in named if id(link) in allowed]
     if not targets:
         events["directory_destination_unavailable"] += 1
-        return
-    events["directory_unique_destination"] += len(targets)
+        return None, None
     if len(targets) != 1:
         events["directory_competing_owner"] += 1
-        return
+        return None, None
+    events["directory_unique_destination"] += 1
     link, destination, label = targets[0]
     display_names = names | set(_name_pair(label) or ())
     if any(peer is not link and (url == destination or not owners.isdisjoint(display_names))
            for peer, url, _, owners in links):
         events["directory_competing_owner"] += 1
-        return
+        return None, None
     indices = tuple(ref.text_id for ref in references(doc, link.text_indices))
-    authority = urlsplit(destination).netloc.lower()
-    structure = diagnostic.directory_structure if diagnostic else None
     for root in tree.paths[link.block_id]:
         block = tree.blocks[root]
-        if _shared_container(block):
-            events["directory_ancestor_shared"] += 1
+        if _shared_container(block) or _chrome(block) or block.tag in {"main", "body", "html", "document"}:
+            reason = ("shared" if _shared_container(block) else "chrome" if _chrome(block) else "page_root")
+            events[f"directory_ancestor_{reason}"] += 1
             break
-        if _chrome(block):
-            events["directory_ancestor_chrome"] += 1
-            break
-        if block.tag in {"main", "body", "html", "document"}:
-            events["directory_ancestor_page_root"] += 1
-            break
-        if block.tag != "div":
+        family = {"div", "section", "article"} if block.tag in {"div", "section", "article"} else {block.tag}
+        if block.tag not in {"div", "section", "article", "li", "tr"} or block.parent_id is None:
             continue
-        # Relative tag paths compare sibling cards without depending on CSS or URLs.
-        def card_path(node):
-            path = tree.paths[node]
-            return tuple(tree.blocks[bid].tag for bid in path[:path.index(block.parent_id)])
-
-        shape = card_path(link.block_id)
-        if not any(
-            peer is not link and urlsplit(url).netloc.lower() == authority
-            and block.parent_id in tree.paths[peer.block_id] and root not in tree.paths[peer.block_id]
-            and card_path(peer.block_id) == shape
-            for peer, url, _, _ in links
-        ):
+        # Peer cards must be different direct children of this parent. Internal wrappers may differ.
+        repeated = False
+        for peer, _, _, _ in links:
+            path = tree.paths[peer.block_id]
+            if peer is link or root in path or block.parent_id not in path:
+                continue
+            position = path.index(block.parent_id)
+            if position and tree.blocks[path[position - 1]].tag in family:
+                repeated = True
+                break
+        if not repeated:
             continue
         events["directory_repeat_found"] += 1
         descendants = tree.descendants[root]
-        additional_person_links = sum(peer is not link and peer.block_id in descendants for peer, _, _, _ in links)
-        nested = _directory_nested_boundaries(tree, root)
-        blocked_by = "nested_person_link" if additional_person_links else next(nested, None)
+        additional = sum(peer is not link and peer.block_id in descendants for peer, _, _, _ in links)
+        nested = tuple(_directory_nested_boundaries(tree, root))
         row = None
         if structure is not None and len(structure) < 12:
-            nested_counts = Counter(nested)
-            if blocked_by and not additional_person_links:
-                nested_counts[blocked_by] += 1
             path = tree.paths[link.block_id]
             row = {
                 "link_to_card_tags": [safe_structure_tag(tree.blocks[bid].tag)
@@ -1158,99 +1165,106 @@ def _directory_records(tree, names, expected, by_block, destinations, diagnostic
                     for tag in (tree.blocks[bid].tag for bid in descendants)
                 )),
                 "additional_links": sum(other is not link and other.block_id in descendants for other in doc.links),
-                "additional_person_links": additional_person_links,
+                "additional_person_links": additional,
                 "name_original_verified": True,
-                "nested_boundaries": dict(nested_counts),
+                "nested_boundaries": dict(Counter(nested)),
                 "accepted_fields": {"name": 1},
                 "observations": {},
                 "decision": "blocked",
             }
             structure.append(row)
-
-        def note(reason):
-            events[f"directory_{reason}"] += 1
-            if row is not None:
-                observations = row["observations"]
-                observations[reason] = observations.get(reason, 0) + 1
-
-        if blocked_by:
-            note(blocked_by)
+        blocked = "nested_person_link" if additional else next(iter(nested), None)
+        if blocked:
+            _directory_note(events, row, blocked)
             break
-        fields = []
-
-        def accept(field):
-            fields.append(field)
-            if row is not None:
-                if field.label in _LAB_LABELS or organization_subtype(field.label, field.value) == "laboratory":
-                    kind = "laboratory"
-                elif field.label in _ORG_LABELS:
-                    kind = "organization"
-                else:
-                    kind = "role"
-                accepted = row["accepted_fields"]
-                accepted[kind] = accepted.get(kind, 0) + 1
-
-        for unit in tree.units:
-            if unit.block_id not in descendants:
-                continue
-            if set(unit.indices).intersection(indices):
-                remaining = tuple(i for i in unit.indices if i not in indices and doc.texts[i].raw_text.strip())
-                raw = "".join(doc.texts[i].raw_text for i in remaining).strip()
-                if _ROLE_VALUE.fullmatch(raw):
-                    accept(Field("role", raw, remaining))
-                elif raw:
-                    note("inline_remainder_role_mismatch")
-                    break
-                continue
-            field = _field(tree, unit, by_block)
-            if tree.blocks[unit.block_id].tag in _HEADINGS:
-                note("heading_present")
-                break
-            if not field:
-                continue
-            if field.label in _NAME_LABELS:
-                note("additional_name")
-                break
-            if field.label in _ALIAS_LABELS:
-                note("additional_alias")
-                break
-            if _PERSON_STATEMENT.fullmatch(field.value):
-                note("person_statement")
-                break
-            if field.label in _ORG_LABELS | _LAB_LABELS:
-                if field.label in _LAB_LABELS or organization_subtype(field.label, field.value) == "laboratory":
-                    if not _laboratory_value(field.value):
-                        note("lab_invalid_format")
-                        break
-                    if _NON_ORGANIZATION.search(field.value):
-                        note("lab_disallowed_terms")
-                        break
-                accept(field)
-            elif field.label in {"role", "title", ""} and _ROLE_VALUE.fullmatch(field.value):
-                accept(field if field.label else replace(field, label="role"))
-            elif field.label in {"role", "title"}:
-                note("role_format_mismatch")
-            elif not field.label and _link_owner((field.value,)):
-                note("unlabeled_person_like")
-                break
-        else:
-            if not fields:
-                note("no_eligible_person_fields")
-                if row is not None:
-                    row["decision"] = "skipped"
-                continue
-            if row is not None:
-                row["decision"] = "approved"
-            events["directory_region_created"] += 1
-            if diagnostic:
-                diagnostic.target_anchors += 1
-                diagnostic.name_present = True
-            name = _known_display_name(label, names, expected)
-            yield Region(doc.source_id, link.block_id, root, name, indices,
-                         (Field("name", label, indices), *fields), minimal=True, directory_card=True)
-            return
-        break
+        card = DirectoryCard(link.block_id, root, _known_display_name(label, names, expected), label, indices)
+        return card, row
     events["directory_boundary_blocked"] += 1
+    return None, None
+
+
+def _directory_note(events, row, reason):
+    events[f"directory_{reason}"] += 1
+    if row is not None:
+        observations = row["observations"]
+        observations[reason] = observations.get(reason, 0) + 1
+
+
+def _directory_fields(tree, card, by_block, events, row):
+    """Ignore uninterpreted values; reject separate clues of competing ownership."""
+    fields = []
+    indices = set(card.indices)
+    for unit in tree.units:
+        if not tree.inside(unit.block_id, card.root):
+            continue
+        if indices.intersection(unit.indices):
+            remaining = tuple(i for i in unit.indices if i not in indices and tree.document.texts[i].raw_text.strip())
+            raw = "".join(tree.document.texts[i].raw_text for i in remaining).strip()
+            if _ROLE_VALUE.fullmatch(raw):
+                fields.append(Field("role", raw, remaining))
+            elif raw:
+                _directory_note(events, row, "inline_remainder_role_mismatch")
+                owner = _link_owner((raw,))
+                # In the same flow two bare name tokens may be a second person.
+                if owner and len(raw.split()) == 2:
+                    return None
+            continue
+        field = _field(tree, unit, by_block)
+        reason = None
+        if tree.blocks[unit.block_id].tag in _HEADINGS:
+            reason = "heading_present"
+        elif field is None:
+            continue
+        elif field.label in _NAME_LABELS:
+            reason = "additional_name"
+        elif field.label in _ALIAS_LABELS:
+            reason = "additional_alias"
+        elif _PERSON_STATEMENT.fullmatch(field.value):
+            reason = "person_statement"
+        elif field.label in _ORG_LABELS | _LAB_LABELS:
+            if field.label in _LAB_LABELS or organization_subtype(field.label, field.value) == "laboratory":
+                invalid = ("lab_invalid_format" if not _laboratory_value(field.value)
+                           else "lab_disallowed_terms" if _NON_ORGANIZATION.search(field.value) else None)
+                if invalid:
+                    _directory_note(events, row, invalid)
+                    continue
+            fields.append(field)
+        elif field.label in {"role", "title", ""} and _ROLE_VALUE.fullmatch(field.value):
+            fields.append(field if field.label else replace(field, label="role"))
+        elif field.label in {"role", "title"}:
+            _directory_note(events, row, "role_format_mismatch")
+        elif not field.label and _link_owner((field.value,)):
+            reason = "unlabeled_person_like"
+        if reason:
+            _directory_note(events, row, reason)
+            return None
+    return fields
+
+
+def _directory_records(tree, names, expected, by_block, destinations, diagnostic):
+    events = diagnostic.region_events if diagnostic else Counter()
+    card, row = _directory_card(tree, names, expected, destinations, events,
+                                diagnostic.directory_structure if diagnostic else None)
+    if card is None:
+        return
+    fields = _directory_fields(tree, card, by_block, events, row)
+    if fields is None:
+        events["directory_boundary_blocked"] += 1
+        return
+    if not fields:
+        _directory_note(events, row, "no_eligible_person_fields")
+    if row is not None:
+        row["decision"] = "approved"
+        for field in fields:
+            kind = organization_subtype(field.label, field.value)
+            key = "laboratory" if kind == "laboratory" else "organization" if field.label in _ORG_LABELS else "role"
+            row["accepted_fields"][key] = row["accepted_fields"].get(key, 0) + 1
+    events["directory_region_created"] += 1
+    if diagnostic:
+        diagnostic.target_anchors += 1
+        diagnostic.name_present = True
+    yield Region(tree.document.source_id, card.anchor, card.root, card.name, card.indices,
+                 (Field("name", card.label, card.indices), *fields), minimal=True, directory_card=True)
 
 
 def candidate_anchors(tree, names, destinations):

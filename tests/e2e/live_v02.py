@@ -311,7 +311,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                 )
                 if stage == "profiling":
                     from dfsa.modules.profiling.pipeline_v2 import (
-                        approved_profiling, local_identity_diagnostics, verified_organization_aliases,
+                        approved_profiling, local_identity_diagnostics, profiling_site_scope, verified_organization_aliases,
                     )
 
                     if identity_diagnostics_only:
@@ -326,6 +326,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                 with ExitStack() as contexts:
                     contexts.enter_context(approval)
                     if stage == "profiling":
+                        if transport.scope is not None:
+                            contexts.enter_context(profiling_site_scope(transport.scope))
                         contexts.enter_context(verified_organization_aliases(organization_aliases))
                     response = function(request)
                 returned.add(stage)

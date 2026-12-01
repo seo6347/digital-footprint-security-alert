@@ -8,7 +8,7 @@ import pytest
 from dfsa.contracts.profiling import ProfilingRequest
 from dfsa.modules.profiling import pipeline_v2 as pipeline
 
-from test_identity_v2 import SUBJECT, document
+from test_identity_v2 import SITE_SCOPE, SUBJECT, document
 
 PROFILE = """
   <main><article class="person-card"><header><h2>Example Person</h2></header>
@@ -38,6 +38,12 @@ def completion(value):
     return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
         "content": json.dumps(value),
     }}], "usage": {"total_tokens": 12}})
+
+
+@pytest.fixture(autouse=True)
+def approved_fixture_scope():
+    with pipeline.profiling_site_scope(SITE_SCOPE):
+        yield
 
 
 @pytest.fixture

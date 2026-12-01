@@ -5,6 +5,7 @@ import pytest
 from dfsa.contracts.common import IdentityStatus, Subject
 from dfsa.modules.explorer._types import FetchedHTML
 from dfsa.modules.explorer.parsing import parse_html
+from dfsa.modules.explorer.transport import SiteScope
 from dfsa.modules.profiling.identity_v2 import (
     Discovery, aliases, context_links, discover, index_document, local_status, matching_footer_links, proof,
     references, region_links,
@@ -12,6 +13,7 @@ from dfsa.modules.profiling.identity_v2 import (
 from dfsa.modules.profiling.llm_tasks import ImageAltReference, check_image_alt, check_reference, image_attributes
 
 SUBJECT = Subject(name="Example Person", organization="Example University")
+SITE_SCOPE = SiteScope("https://example.invalid/")
 
 
 def document(html, source_id="src_1"):
@@ -42,7 +44,7 @@ def test_directory_card_discovery_checks_exact_boundary_and_unique_acquired_targ
         </div><p>University: Example University</p>{inside}</div>{other_card}
         <p>Role: Professor</p></div></main>
     """)
-    tree, diagnostic = index_document(doc), Discovery()
+    tree, diagnostic = index_document(doc, scope=SITE_SCOPE), Discovery()
     regions = discover(tree, SUBJECT, aliases(SUBJECT, ()), diagnostic,
                        final_documents={"https://example.invalid/profile": destinations})
     if expected:
@@ -74,8 +76,8 @@ def test_directory_card_discovery_checks_exact_boundary_and_unique_acquired_targ
     ("", "<p>Name: Other Person</p>", "additional_name", False),
     ("", "<p>Alias: Other Person</p>", "additional_alias", False),
     ("", "<p>Other Person works at Other University.</p>", "person_statement", False),
-    ("", "<p>Lab: 12345</p>", "lab_invalid_format", False),
-    ("", "<p>Lab: Contact Laboratory</p>", "lab_disallowed_terms", False),
+    ("", "<p>Lab: 12345</p>", "lab_invalid_format", True),
+    ("", "<p>Lab: Contact Laboratory</p>", "lab_disallowed_terms", True),
     ("", "<p>Other Person</p>", "unlabeled_person_like", False),
     ("", "", "no_eligible_person_fields", True),
 ])
@@ -86,21 +88,20 @@ def test_directory_structure_reports_the_actual_branch_without_changing_discover
       <div><div><a class="label" href="/peer">Peer Person</a></div></div>
       </div></main>
     """)
-    tree = index_document(doc)
+    tree = index_document(doc, scope=SITE_SCOPE)
     ordinary, inspected = Discovery(), Discovery(directory_structure=[])
     options = {"final_documents": {"https://example.invalid/profile": ("profile",)}}
     names = aliases(SUBJECT, ())
     assert discover(tree, SUBJECT, names, ordinary, **options) == discover(tree, SUBJECT, names, inspected, **options)
-    assert ordinary.target_anchors == inspected.target_anchors == 0
+    assert ordinary.target_anchors == inspected.target_anchors == int(fallback)
     assert ordinary.region_events == inspected.region_events
     assert inspected.region_events[f"directory_{reason}"] == 1
-    assert inspected.region_events["directory_boundary_blocked"] == 1
+    assert inspected.region_events["directory_boundary_blocked"] == int(not fallback)
     (row,) = inspected.directory_structure
     assert row["link_to_card_tags"] == ["a", "div", "div"]
     assert row["name_original_verified"] and row["accepted_fields"] == {"name": 1}
     assert row["observations"][reason] == 1
-    assert row["decision"] == ("skipped" if fallback else "blocked")
-    assert inspected.region_events["directory_ancestor_shared"] == int(fallback)
+    assert row["decision"] == ("approved" if fallback else "blocked")
 
 
 @pytest.mark.parametrize(("wrap", "reason"), [
@@ -110,12 +111,30 @@ def test_directory_structure_reports_the_actual_branch_without_changing_discover
 def test_directory_structure_explains_parent_cutoff_without_a_repeat(wrap, reason):
     tree = index_document(document(
         f'<main><div {wrap}><div><a href="/profile">Example Person</a></div></div></main>',
-    ))
+    ), scope=SITE_SCOPE)
     trace = Discovery(directory_structure=[])
     assert not discover(tree, SUBJECT, aliases(SUBJECT, ()), trace,
                         final_documents={"https://example.invalid/profile": ("profile",)})
     assert trace.region_events[reason] == trace.region_events["directory_boundary_blocked"] == 1
     assert not trace.directory_structure
+
+
+def test_asymmetric_cards_and_split_bilingual_name_with_an_image_link():
+    subject = Subject(name="Example Person", organization="Example University")
+    doc = document("""
+        <main><section><header><a href="/profile"><img src="/photo.png" alt=""></a>
+        <span><a href="/profile"><span>예시인</span> (<b>Example </b><i>Person</i>)</a>
+        Visiting Methods Fellow</span></header><p>University: Example University</p></section>
+        <div><p><strong><a href="/peer">Peer Person</a></strong></p></div></main>
+    """)
+    options = {"final_documents": {"https://example.invalid/profile": ("profile",)}}
+    names = aliases(subject, ())
+    (region,) = discover(index_document(doc, scope=SITE_SCOPE), subject, names, **options)
+    assert region.directory_card and len(region.anchor_indices) > 1
+    assert [field.label for field in region.fields] == ["name", "university"]
+    assert not discover(index_document(doc), subject, names, **options)
+    other_scope = SiteScope("https://example.invalid/src_1")
+    assert not discover(index_document(doc, scope=other_scope), subject, names, **options)
 
 
 def test_image_attribute_evidence_checks_document_block_and_original_span():

@@ -384,7 +384,9 @@ def test_seeded_safe_structure_inspection_preserves_requests_and_preflight_resul
     report = json.loads(serialized)
     output = report["stages"]["profiling"]["output"]
     people, *remaining = output["diagnostics"].pop("structure_inspection")
-    assert people["directory_candidates"][0]["observations"] == {"inline_remainder_role_mismatch": 1}
+    assert people["directory_candidates"][0]["observations"] == {
+        "inline_remainder_role_mismatch": 1, "no_eligible_person_fields": 1,
+    }
     structured = next(row["structured_response"] for row in remaining if row["structured_response"]["formats"])
     assert structured["formats"]["declared_json"]["unique_target_fields"] == {
         "name": True, "role": True, "affiliation": False,
@@ -1048,6 +1050,7 @@ def test_focused_identity_inspection_compares_parser_units_without_dumping_other
     )
     summaries, focused = [], []
     inspect = partial(inspect_identity_documents, focused, {1, 2, 3}, request.subject.name, ("SecretMarker",))
+    monkeypatch.setenv("DFSA_V02_EXPLORER_SCOPE", SITE)
     monkeypatch.setattr(pipeline_v2.MindlogicSession, "from_env", lambda **_: pytest.fail("Gateway initialized"))
     with pipeline_v2.local_identity_diagnostics(lambda _: None):
         ordinary = pipeline_v2.run_profiling(request)

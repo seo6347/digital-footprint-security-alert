@@ -12,3 +12,9 @@
 | Explorer | #21의 News 우선순위, 뉴스 방문 상한, 큐 및 전용 진단은 보류. B는 기존 Explorer가 확보한 News에 대해 동일한 처리 경로를 가진다. 실제 News 확보 차이는 별도 승인 Live 검증 항목이다. |
 
 LF 체크아웃에서 B·Explorer·오케스트레이션·Contract·Live Runner 오프라인 회귀 1,310건 통과.
+
+## R-ST3 Local Candidate Discovery
+
+`identity_v2._directory_card()`가 원문 이름 링크와 반복 개인 경계를 찾고 `_directory_fields()`가 기존 규칙으로 필드를 해석한다. 인라인 이름 조각과 명시적 한영 병기를 원문 순서로 비교하며 서로 다른 래퍼를 같은 상위 목록 안에서 비교할 수 있다. 링크 관계에는 승인 범위와 유일하게 확보된 final URL이 필요하다. 명시적인 다른 인물 표지와 중첩 소유 경계는 제외하고 해석할 수 없는 역할은 사실로 출력하지 않는다. 후보 발견은 로컬에서 실행한다.
+
+LF 집중 회귀 1,311건 통과.

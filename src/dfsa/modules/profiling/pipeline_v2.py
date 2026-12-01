@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from dfsa._documents import ParsedDocument
 from dfsa.contracts.common import ErrorDetail, IdentityStatus, ModuleStatus, ProcessingStatus
 from dfsa.contracts.profiling import ProfilingRequest, ProfilingResponse, Source
+from dfsa.modules.explorer.transport import SiteScope
 
 from . import extraction_v2 as extraction
 from . import identity_v2 as identity
@@ -56,6 +57,7 @@ _ORGANIZATION_IDENTITY_PROMPT = IDENTITY_PROMPT + (
 DEFAULT_MODEL = "claude-sonnet-5-5"
 IDENTITY_CALLS, EXTRACTION_CALLS, IDENTITY_SECONDS = 6, 4, 65
 _APPROVAL = ContextVar("profiling_gateway_approval", default=None)
+_SITE_SCOPE = ContextVar("profiling_site_scope", default=None)
 _ORGANIZATION_ALIASES = ContextVar("profiling_organization_aliases", default=())
 _IDENTITY_PREVIEW = ContextVar("identity_diagnostics_observer", default=None)
 _RETRYABLE = {"timeout", "server_error", "network_error", "rate_limit"}
@@ -74,6 +76,29 @@ def approved_profiling(*, transport=None, runner=None, observer=None):
         yield
     finally:
         _APPROVAL.reset(token)
+
+
+@contextmanager
+def profiling_site_scope(scope):
+    """Use the caller's existing approved Explorer scope for local link evidence."""
+    token = _SITE_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        _SITE_SCOPE.reset(token)
+
+
+def _site_scope():
+    scope = _SITE_SCOPE.get()
+    if scope is not None:
+        return scope
+    endpoint = os.getenv("DFSA_V02_EXPLORER_SCOPE")
+    if endpoint:
+        try:
+            return SiteScope(endpoint)
+        except ValueError:
+            pass
+    return None
 
 
 @contextmanager
@@ -284,7 +309,8 @@ def _prepare(request, trees, diagnostics, organizations):
     names = identity.aliases(subject, initial)
     document_urls, final_documents = defaultdict(list), defaultdict(list)
     for sid, tree in trees.items():
-        final_documents[tree.document.final_url].append(sid)
+        if tree.scope is not None and tree.scope.contains(tree.document.final_url):
+            final_documents[tree.scope.prepare(tree.document.final_url)].append(sid)
         for url in {tree.document.original_url, tree.document.final_url}:
             document_urls[url].append(sid)
     acquired_urls = final_documents.keys()
@@ -1001,7 +1027,8 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
 
 def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
     request = ProfilingRequest.model_validate(request)
-    trees = {doc.source_id: identity.index_document(doc) for doc in request.documents}
+    scope = _site_scope()
+    trees = {doc.source_id: identity.index_document(doc, scope=scope) for doc in request.documents}
     if len(trees) != len(request.documents):
         raise ValueError("Duplicate profiling document source_id")
     diagnostics = Diagnostics()
