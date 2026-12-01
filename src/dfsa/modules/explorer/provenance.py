@@ -51,6 +51,18 @@ def _has_intact_snapshot(snapshot: DocumentSnapshot) -> bool:
             ))
 
 
+def make_dom_snapshot(parent: DocumentSnapshot, document: ParsedDocument) -> DocumentSnapshot:
+    """Bind a separately supplied DOM representation; this never runs a browser."""
+    if parent.method != "http_html" or not _has_intact_snapshot(parent):
+        raise ValueError("DOM provenance requires an intact HTTP snapshot")
+    http = parent.document
+    if (document.source_id, document.original_url, document.final_url) != (
+        http.source_id, http.original_url, http.final_url,
+    ):
+        raise ValueError("DOM representation must belong to the same acquired page")
+    return _make_snapshot(document, "rendered_dom", parent.snapshot_id)
+
+
 def check_snapshot_reference(snapshot: DocumentSnapshot, reference: SnapshotReference) -> bool:
     """Check one exact text unit. Visibility, identity and ownership are separate."""
     document = snapshot.document
