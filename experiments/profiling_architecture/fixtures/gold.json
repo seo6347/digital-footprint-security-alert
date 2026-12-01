@@ -1,0 +1,1011 @@
+{
+  "01-profile": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": true
+  },
+  "02-people": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Undergraduate Intern",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            " Undergraduate Intern"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_2",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_2",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_2",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": true
+  },
+  "03-bilingual": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "나리 (Nari Example)",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "나리 (Nari Example)"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": true
+  },
+  "04-role": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Nari Example",
+            "University: Example University"
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Undergrad Intern",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            " Undergrad Intern"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "05-cross-doc": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Nari Example",
+            "Lab: Example Lab",
+            "Example Lab belongs to Example University."
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "laboratory",
+        "value": "Example Lab",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Lab: Example Lab"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "06-name-only": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "uncertain"
+    },
+    "identity_evidence": [],
+    "exposures": [],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "07-same-name": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "rejected"
+    },
+    "identity_evidence": [],
+    "exposures": [],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "08-conflict": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "uncertain"
+    },
+    "identity_evidence": [],
+    "exposures": [],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "09-mixed": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": true
+  },
+  "10-news": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Nari Example joined as a research intern.",
+            "The following students joined Example Lab:",
+            "Example Lab belongs to Example University."
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "research intern",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example joined as a research intern."
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "laboratory",
+        "value": "Example Lab",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "The following students joined Example Lab:",
+            "Nari Example joined as a research intern."
+          ]
+        ]
+      },
+      {
+        "type": "activity",
+        "subtype": null,
+        "value": "joined Example Lab",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "The following students joined Example Lab:",
+            "Nari Example joined as a research intern."
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": true
+  },
+  "11-expression": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "interest",
+        "subtype": null,
+        "value": "systems security",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example focuses on systems security."
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "12-reference": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "interest",
+        "subtype": null,
+        "value": "systems security",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example researches systems security."
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "13-injection": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "14-static": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "uncertain"
+    },
+    "identity_evidence": [],
+    "exposures": [],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "14-dom": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": false,
+    "regression": false
+  },
+  "v02-card": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Undergrad Intern",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            " Undergrad Intern"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "v04-role": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Visiting Research Intern",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            " Visiting Research Intern"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "v05-cross-doc": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Nari Example",
+            "Lab: Example Lab",
+            "Example University hosts Example Lab."
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "laboratory",
+        "value": "Example Lab",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Lab: Example Lab"
+          ]
+        ]
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "Other Person",
+      "other@example.invalid",
+      "Manager"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "v11-expression": {
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Nari Example"
+      }
+    ],
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Nari Example",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "Nari Example"
+          ]
+        ]
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Example University",
+        "relation": null,
+        "source": "src_1",
+        "quotes": [
+          [
+            "University: Example University"
+          ]
+        ]
+      }
+    ],
+    "forbidden": [
+      "systems security",
+      "Other Person"
+    ],
+    "held_out": true,
+    "regression": false
+  }
+}
