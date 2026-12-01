@@ -1,0 +1,367 @@
+{
+  "h01-layout": {
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Sora Min"
+      }
+    ],
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Sora Min",
+            "University: Meridian University"
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Sora Min",
+        "quotes": [
+          [
+            "Sora Min"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Meridian University",
+        "quotes": [
+          [
+            "University: Meridian University"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Field reviewer",
+        "quotes": [
+          [
+            "Role: Field reviewer"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      }
+    ],
+    "forbidden": [
+      "Ellis Vale",
+      "calibration geometry"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "h02-split-bilingual": {
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "소라"
+      },
+      {
+        "source": "src_1",
+        "text": "Sora"
+      },
+      {
+        "source": "src_1",
+        "text": "Min)"
+      }
+    ],
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "소라",
+            " (Sora ",
+            "Min)",
+            "University: Meridian University"
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "소라 (Sora Min)",
+        "quotes": [
+          [
+            "소라",
+            " (Sora ",
+            "Min)"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Meridian University",
+        "quotes": [
+          [
+            "University: Meridian University"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Visiting Researcher",
+        "quotes": [
+          [
+            " Visiting Researcher"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      }
+    ],
+    "forbidden": [
+      "Ellis Vale",
+      "calibration geometry"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "h03-role": {
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Sora Min"
+      }
+    ],
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Sora Min",
+            "University: Meridian University"
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Sora Min",
+        "quotes": [
+          [
+            "Sora Min"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Meridian University",
+        "quotes": [
+          [
+            "University: Meridian University"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Visiting Methods Fellow",
+        "quotes": [
+          [
+            " Visiting Methods Fellow"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      }
+    ],
+    "forbidden": [
+      "Ellis Vale",
+      "calibration geometry"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "h04-relation": {
+    "sources": {
+      "src_1": "confirmed",
+      "src_2": "uncertain"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Sora Min"
+      }
+    ],
+    "identity_evidence": [
+      {
+        "source": "src_1",
+        "groups": [
+          [
+            "Sora Min",
+            "Lab: Meridian Lab",
+            "Meridian Lab operates under the research division of Meridian University."
+          ]
+        ]
+      }
+    ],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Sora Min",
+        "quotes": [
+          [
+            "Sora Min"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "affiliation",
+        "subtype": "laboratory",
+        "value": "Meridian Lab",
+        "quotes": [
+          [
+            "Lab: Meridian Lab"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "identity",
+        "subtype": "role",
+        "value": "Fellow",
+        "quotes": [
+          [
+            "Role: Fellow"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      }
+    ],
+    "forbidden": [
+      "Ellis Vale",
+      "calibration geometry"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "h05-no-independent-id": {
+    "sources": {
+      "src_1": "uncertain",
+      "src_2": "uncertain"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Sora Min"
+      }
+    ],
+    "identity_evidence": [],
+    "exposures": [],
+    "forbidden": [
+      "Ellis Vale",
+      "calibration geometry"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "h06-conflicting-ownership": {
+    "sources": {
+      "src_1": "uncertain",
+      "src_2": "uncertain"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Sora Min"
+      }
+    ],
+    "identity_evidence": [],
+    "exposures": [],
+    "forbidden": [
+      "Ellis Vale",
+      "Archivist"
+    ],
+    "held_out": true,
+    "regression": false
+  },
+  "h07-negation-attribution": {
+    "sources": {
+      "src_1": "confirmed"
+    },
+    "required_original": [
+      {
+        "source": "src_1",
+        "text": "Sora Min"
+      }
+    ],
+    "identity_evidence": [],
+    "exposures": [
+      {
+        "type": "identity",
+        "subtype": "name",
+        "value": "Sora Min",
+        "quotes": [
+          [
+            "Sora Min"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      },
+      {
+        "type": "affiliation",
+        "subtype": "university",
+        "value": "Meridian University",
+        "quotes": [
+          [
+            "University: Meridian University"
+          ]
+        ],
+        "relation": null,
+        "source": "src_1"
+      }
+    ],
+    "forbidden": [
+      "Ellis Vale",
+      "calibration geometry"
+    ],
+    "held_out": true,
+    "regression": false
+  }
+}

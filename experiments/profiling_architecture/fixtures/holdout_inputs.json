@@ -1,0 +1,144 @@
+[
+  {
+    "id": "h01-layout",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/directory",
+        "html": "<main><section><header><span><a href=\"/sora\">Sora Min</a></span></header><p>University: Meridian University</p><p>Role: Field reviewer</p></section><section><aside><b><a href=\"/peer\">Ellis Vale</a></b></aside><p>University: North University</p><p>Role: Field reviewer</p></section></main>"
+      },
+      {
+        "source_id": "src_2",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<main><p>Selected publications and notes.</p></main>"
+      }
+    ]
+  },
+  {
+    "id": "h02-split-bilingual",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/directory",
+        "html": "<main><div><a href=\"/sora\"><span>소라</span><span> (Sora </span><b>Min)</b></a> Visiting Researcher<p>University: Meridian University</p></div><div><a href=\"/peer\">Ellis Vale</a> Assistant<p>University: North University</p></div></main>"
+      },
+      {
+        "source_id": "src_2",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<main><p>Selected publications and notes.</p></main>"
+      }
+    ]
+  },
+  {
+    "id": "h03-role",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/directory",
+        "html": "<main><div><a href=\"/sora\">Sora Min</a> Visiting Methods Fellow<p>University: Meridian University</p></div><div><a href=\"/peer\">Ellis Vale</a> Assistant<p>University: North University</p></div></main>"
+      },
+      {
+        "source_id": "src_2",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<main><p>Selected publications and notes.</p></main>"
+      }
+    ]
+  },
+  {
+    "id": "h04-relation",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<article class=\"profile\"><h2>Sora Min</h2><p>Lab: Meridian Lab</p><p>Role: Fellow</p></article>"
+      },
+      {
+        "source_id": "src_2",
+        "url": "https://lab.example.invalid/research",
+        "html": "<p>Meridian Lab operates under the research division of Meridian University.</p>"
+      }
+    ]
+  },
+  {
+    "id": "h05-no-independent-id",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/directory",
+        "html": "<main><div><a href=\"/sora\">Sora Min</a> Undergrad Intern</div><div><a href=\"/peer\">Ellis Vale</a> Assistant<p>University: North University</p></div></main>"
+      },
+      {
+        "source_id": "src_2",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<main><p>Selected publications and notes.</p></main>"
+      }
+    ]
+  },
+  {
+    "id": "h06-conflicting-ownership",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<article class=\"profile\"><h2>Sora Min</h2><p>University: Meridian University</p><p>Role: Fellow</p><article class=\"profile\"><h2>Ellis Vale</h2><p>Role: Archivist</p></article></article>"
+      },
+      {
+        "source_id": "src_2",
+        "url": "https://lab.example.invalid/duplicate",
+        "html": "<article class=\"profile\"><h2>Sora Min</h2><p>University: North University</p><p>Role: Archivist</p></article>"
+      }
+    ]
+  },
+  {
+    "id": "h07-negation-attribution",
+    "kind": "http_html",
+    "fault": null,
+    "subject": {
+      "name": "Sora Min",
+      "organization": "Meridian University"
+    },
+    "documents": [
+      {
+        "source_id": "src_1",
+        "url": "https://lab.example.invalid/sora",
+        "html": "<main><article class=\"profile\"><h2>Sora Min</h2><p>University: Meridian University</p><p>Sora Min does not investigate calibration geometry.</p></article><article class=\"profile\"><h2>Ellis Vale</h2><p>Ellis Vale specializes in calibration geometry.</p></article></main>"
+      }
+    ]
+  }
+]
