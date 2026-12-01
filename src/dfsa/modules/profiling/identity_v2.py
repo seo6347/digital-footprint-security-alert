@@ -58,6 +58,10 @@ _DIFFERENT_PERSON = re.compile(
 _PARENTHETICAL = re.compile(r"([^()（）]+?)\s*[(（]([^()（）]+)[)）]")
 _HANGUL_NAME = re.compile(r"[가-힣]{2,8}(?: [가-힣]{1,6})?")
 _LATIN_NAME = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?:[ ,]+[A-Za-z][A-Za-z'’.-]*){1,4}")
+_TITLE_HEAD = re.compile(
+    r"\b(?:intern|student|researcher|fellow|professor|assistant|associate|engineer|"
+    r"manager|director|member|candidate|reviewer)\b[.]?$", re.I,
+)
 _ORG_CODE = re.compile(r"[A-Z][A-Z0-9&.-]{1,11}")
 _SHARED_CONTAINER = {"people", "directory", "team", "members", "people-list", "team-list"}
 _PROFILE_REVIEW = re.compile(
@@ -1238,8 +1242,8 @@ def _directory_fields(tree, card, by_block, events, row):
             elif raw:
                 _directory_note(events, row, "inline_remainder_role_mismatch")
                 owner = _link_owner((raw,))
-                # In the same flow two bare name tokens may be a second person.
-                if owner and len(raw.split()) == 2:
+                # A title-like remainder does not become an Exposure or a second owner.
+                if owner and not _TITLE_HEAD.search(raw):
                     return None
             continue
         field = _field(tree, unit, by_block)

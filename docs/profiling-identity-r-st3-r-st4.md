@@ -32,3 +32,33 @@ LF 집중 회귀 1,313건 통과.
 속성이 근거로 쓰이는 문서에 한해 기존 정적 Parser로 태그 위치를 한 번 찾아 재사용한다. 링크 인용은 유일한 원본 `href`와 대응하며 조직 로고는 해당 `img` 시작 태그의 `alt` 및 `src`를 사용한다. 확인할 수 없는 상대 base, 중복 속성, 위치나 문서가 다른 인용은 폐기한다. 태그 인덱스는 요청 내부에 두어 ParsedDocument의 계약 필드를 유지한다. 해시는 이 경계의 표현 일관성을 검증한다. 외부 웹사이트의 진본성이나 인용된 정보의 사실 여부는 별도의 문제다.
 
 LF 집중 회귀 1,317건 통과.
+
+## 오프라인 재생과 결과
+
+아래 명령은 #23의 고정 Git 객체에서 합성 입력, 정답, Mock, 채점기를 읽는다. 사례별 점수와 안전성 검사에만 관찰 코드를 사용하고 신규 구현에서는 실제 `run_profiling()`을 호출한다. Mock은 서비스 내부 Snapshot 컨텍스트 밖에서 원래 규칙을 실행한다. 각 실행은 같은 입력 해시와 사례당 최대 10회 Mock 호출을 사용한다.
+
+```console
+python evaluation/module_b/profiling_identity_offline.py --report profiling-replay.json
+python -m pytest
+git diff --check c39095c HEAD
+```
+
+| 비교 | 기존 Identity / Exposure | Holdout Identity / Exposure |
+| --- | --- | --- |
+| A 및 Baseline Migration · Mock Hybrid | 19/24 · 30/44 | 9/13 · 2/14 |
+| A 및 Baseline Migration · Rule-only | 17/24 · 23/44 | 9/13 · 2/14 |
+| C0 · Mock Hybrid | 22/24 · 36/44 | 10/13 · 4/14 |
+| B0 · Mock Hybrid | 24/24 · 43/44 | 11/13 · 5/14 |
+| Production · Mock Hybrid | 24/24 · 39/44 | 11/13 · 5/14 |
+| Production · Rule-only | 24/24 · 36/44 | 11/13 · 5/14 |
+
+- Baseline Migration은 26개 조건에서 A의 공개 응답과 모드별 채점을 재현했다. 신규 구현의 대상 후보 Source 수는 기존 19→22개, Holdout 3→6개다. 후보가 있는 Source 중 Mock Hybrid 확정은 전자 12→16개, 후자 1→3개다.
+- R-ST3 카드 경계가 `04-role`, `v02-card`, `v04-role`, `h02-split-bilingual`, `h03-role`의 Identity를 복구했다. R-ST4 로컬 Proof는 `05-cross-doc`, `v05-cross-doc`, `10-news`에서 기존 Rule 추출을 열었고 `07-same-name`의 명시적 반증을 처리했다.
+- 새롭게 Rule로 확정된 Source에서 기존 추출로 확보한 근거 조합은 기존 13건, Holdout 3건이다. Mock Hybrid는 기존 세트에서 두 번의 Extraction 호출로 Rule-only에 3건을 더했다. Holdout은 Identity 1회, Extraction 0회였다. 두 데이터셋의 Discovery 호출과 예산 중단은 0건이다.
+- 26개 조건에서 오확정, 타인 정보 오귀속, 미검증 공식 Evidence, Gateway 전송 위반, 계약 오류, 정상 기능 회귀는 모두 0건이다. LF 전체 pytest 1,909건이 통과했다. 텍스트 파일을 CRLF로 변환한 별도 복제본은 1,908건 통과와 기존 `test_raw_normalized_and_original_offsets` 실패 1건이다. 실제 사이트와 Gateway 호출은 없었다.
+
+## 후속 범위
+
+`h01-layout`은 보이는 개인 앵커의 반복 경계를 입증하지 못했고, `h04-relation`은 현재 Proof가 해석하는 명시적 관계 표현의 범위를 벗어난다. 정적 원문에 대상이 없는 동적 프로필은 보류한다. R-ST5에서는 분할·병기 이름의 출력 근거, 새 직책 및 비정형 문장의 Exposure 후보 생성을 다룬다. B0에는 이 추출 실험이 포함되어 있다.
+
+신규 PR 병합 후 #21의 보류 항목을 팀에서 검토하고 #21 작성자가 대체 PR을 연결한다. 실제 승인 사이트에서의 News 확보 검증은 별도 승인 범위다.

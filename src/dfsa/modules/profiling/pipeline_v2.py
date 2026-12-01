@@ -445,7 +445,9 @@ def _prepare(request, trees, diagnostics, organizations):
     }
     claims = defaultdict(set)
     for region, original in evidence.items():
-        if original.refuted or not original.standalone:
+        tree = trees[region.document_id]
+        if (original.refuted or region.minimal
+                or not all(tree.inside(unit.block_id, region.root) for unit in tree.units)):
             continue
         for link in (*original.local, *original.affiliations):
             if link.kind == "person_org":

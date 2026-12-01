@@ -119,12 +119,13 @@ def test_directory_structure_explains_parent_cutoff_without_a_repeat(wrap, reaso
     assert not trace.directory_structure
 
 
-def test_asymmetric_cards_and_split_bilingual_name_with_an_image_link():
+@pytest.mark.parametrize("role", ["Visiting Methods Fellow", "Visiting Researcher", "Undergrad Intern"])
+def test_asymmetric_cards_and_split_bilingual_name_with_an_image_link(role):
     subject = Subject(name="Example Person", organization="Example University")
-    doc = document("""
+    doc = document(f"""
         <main><section><header><a href="/profile"><img src="/photo.png" alt=""></a>
         <span><a href="/profile"><span>예시인</span> (<b>Example </b><i>Person</i>)</a>
-        Visiting Methods Fellow</span></header><p>University: Example University</p></section>
+        {role}</span></header><p>University: Example University</p></section>
         <div><p><strong><a href="/peer">Peer Person</a></strong></p></div></main>
     """)
     options = {"final_documents": {"https://example.invalid/profile": ("profile",)}}
