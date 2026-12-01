@@ -93,6 +93,7 @@ def test_selected_prefix_passes_real_outputs_through_orchestrator(until, configu
         assert getattr(request, field) == expected_payload
     assert report["outcome"] == ("completed" if until == "analysis" else "reached_requested_stage")
     assert report["pipeline_status"] == ("success" if until == "analysis" else None)
+    assert {"mode", "seed_count", "st6_integration"}.isdisjoint(report)
     for stage in expected:
         assert report["stages"][stage]["status"] == "success"
         assert report["stages"][stage]["elapsed_ms"] >= 0
@@ -234,6 +235,195 @@ def test_explorer_live_uses_production_callable_and_transport(configure, capsys,
     assert seen == [("https://lab.example.org/robots.txt", "DFSA/0.2"), (v02_fixtures["URL"], "DFSA/0.2")]
     assert report["robots_requests"] == report["html_requests"] == 1
     assert report["stages"]["exploration"]["output"]["documents"] == 1
+
+
+SEED = SITE + "test-entry"
+SEED_FLAGS = ("--site-url", SITE, "--test-seed-url", SEED, "--robots-approved")
+
+
+@pytest.fixture
+def seeded_live(configure, monkeypatch):
+    from dfsa.modules.profiling.pipeline_v2 import run_profiling
+
+    imports, inputs, handlers = configure
+    handlers.update(run_exploration=explorer_runner.run_exploration, run_profiling=run_profiling)
+    del handlers["run_search"]
+    monkeypatch.delenv("SERPAPI_API_KEY")
+    monkeypatch.setattr(live_v02_transport.LiveTransport, "search",
+                        lambda *args, **kwargs: pytest.fail("Seeded run reached SerpApi"))
+    pages = {
+        "https://lab.example.org/robots.txt": (200, "text/plain", "User-agent: *\nAllow: /people/"),
+        SEED: (200, "text/html", f'<nav><a href="{SITE}news/">News</a></nav>'),
+        SITE + "news/": (200, "text/html", """
+            <header><img class="mark" src="/private-mark.svg" alt="SDL-EU"></header>
+            <main><article><p>The following new members joined SDL on 2026-04-10:</p><ul>
+            <li>Sample Researcher joined as an Undergraduate Intern.</li>
+            <li>Other Person joined as a Graduate Student.</li></ul></article></main>
+            <footer><img class="mark" src="/private-mark.svg" alt="Signal Data Laboratory @ EU">
+            <p>Signal Data Laboratory at Example University</p><p>© 2026 SDL-EU. All rights reserved.</p>
+            <p>Contact: private@example.invalid</p></footer>
+        """),
+    }
+    seen, gateway_calls = [], []
+    fixture = SimpleNamespace(pages=pages, seen=seen, gateway_calls=gateway_calls, imports=imports, inputs=inputs,
+                              tamper=False)
+
+    class Network:
+        def request(self, url, *, deadline, headers, on_request):
+            assert deadline > monotonic() and headers["User-Agent"] == "DFSA/0.2"
+            on_request()
+            seen.append(url)
+            status, content_type, body = pages[url]
+            response = io.BytesIO(body.encode())
+            response.code = status
+            response.headers = Message()
+            response.headers["Content-Type"] = content_type
+            return response
+
+        def post(self, url, *, deadline, headers, body):
+            assert url == live_v02_transport.GATEWAY and deadline > monotonic()
+            data = json.loads(json.loads(body)["messages"][1]["content"])
+            gateway_calls.append(data)
+            serialized = json.dumps(data)
+            assert all(value not in serialized for value in ("Other Person", "private@example.invalid", "private-mark.svg"))
+            refs = [{"document_id": doc["document_id"], "block_id": text["block_id"],
+                     "text_id": text["text_id"], "quote": text["text"]}
+                    for doc in data["documents"] for text in doc["texts"]]
+            if "focus" in data:
+                org = data["organization_context"]
+                alts = [dict(org["header_alt"]), org["footer_alt"]]
+                if fixture.tamper:
+                    alts[0]["quote"] = "Forged private quote"
+                value = {"identity": "confirmed", "lab_alias_matches": True,
+                         "identity_evidence": refs, "organization_evidence": alts}
+            else:
+                assert "organization_context" not in data and "All rights reserved" not in serialized
+                value = {"exposures": [{"type": "activity", "subtype": None, "relation": None,
+                                        "value": "joined SDL on 2026-04-10", "evidence": refs}]}
+            content = json.dumps({"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps(value),
+            }}]}).encode()
+            response = io.BytesIO(content)
+            response.code = 200
+            response.headers = Message()
+            return response
+
+    monkeypatch.setattr(live_v02_transport.LiveTransport, "network", lambda _: Network())
+    return fixture
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_seeded_profiling_runs_real_explorer_parser_and_hybrid(seeded_live, capsys, tamper):
+    seeded_live.tamper = tamper
+    code = live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", "profiling", "--gateway-approved"])
+    assert code == 0
+    serialized = capsys.readouterr().out
+    report = json.loads(serialized)
+    assert report["mode"] == "profiling_test_seed" and report["st6_integration"] is False
+    assert report["seed_count"] == 1 and report["search_requests"] == 0
+    assert report["stages"]["search"] == {"status": "skipped", "elapsed_ms": None}
+    assert report["pipeline_status"] is None and report["stages"]["analysis"]["status"] == "out_of_scope"
+    assert seeded_live.imports == ["exploration", "profiling"]
+    assert seeded_live.seen == ["https://lab.example.org/robots.txt", SEED, SITE + "news/"]
+    assert report["robots_requests"] == 1 and report["html_requests"] == 2
+    exploration, profiling = seeded_live.inputs
+    (seed,) = exploration.search_results
+    assert seed.source_id == "src_test_seed" and seed.url == seed.normalized_url == SEED
+    assert seed.discovered_by[0].query_id == "q_test_seed" and seed.discovered_by[0].provider_rank is None
+    assert len(profiling.documents) == 2 and any("Signal Data Laboratory" in t.raw_text
+                                                for t in profiling.documents[1].texts)
+    output = report["stages"]["profiling"]["output"]
+    diagnostics = output["diagnostics"]
+    proof = next(doc["proof_validation"] for doc in diagnostics["identity_documents"] if doc["proof_validation"])
+    assert proof["answer_confirmed"] == 1
+    if tamper:
+        assert proof["image_original_mismatch"] == 1 and "identity_proof_checked" not in proof
+        assert diagnostics["llm_calls"] == {"identity": 1} and len(seeded_live.gateway_calls) == 1
+        assert output["identity_decisions"] == {"uncertain": 2} and output["exposures"] == {}
+    else:
+        assert proof["identity_proof_checked"] == proof["confirmed_scope_created"] == 1
+        assert diagnostics["llm_calls"] == {"identity": 1, "extraction": 1} and len(seeded_live.gateway_calls) == 2
+        assert output["identity_decisions"] == {"uncertain": 1, "confirmed": 1}
+        assert output["exposures"] == {"identity": 1, "activity": 1}
+        assert diagnostics["contributions"] == {
+            "llm_confirmed_regions": 1, "rule_exposures": 1, "llm_extraction_candidates": 1,
+            "llm_validated_candidates": 1, "llm_added_unique_exposures": 1,
+        }
+    assert all(value not in serialized for value in (
+        "lab.example.org", "test-entry", "Sample Researcher", "Signal Data Laboratory", "synthetic-key",
+        "private@example.invalid", "Forged private quote", "src_test_seed", "text_id", "block_id", "messages",
+    ))
+
+
+@pytest.mark.parametrize("case", ["preflight", "robots_disallowed", "no_html"])
+def test_seeded_profiling_preserves_robots_and_empty_document_cutoffs(seeded_live, capsys, monkeypatch, case):
+    monkeypatch.setattr(live_v02, "GatewayTransport", lambda *args: pytest.fail("Gateway was initialized"))
+    flags = ["--gateway-approved"]
+    if case == "preflight":
+        monkeypatch.delenv("DFSA_LLM_API_KEY")
+        flags = ["--identity-diagnostics-only"]
+    elif case == "robots_disallowed":
+        seeded_live.pages["https://lab.example.org/robots.txt"] = (200, "text/plain", "User-agent: *\nDisallow: /")
+    else:
+        seeded_live.pages[SEED] = (404, "text/html", "")
+    code = live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", "profiling", *flags])
+    report = json.loads(capsys.readouterr().out)
+    assert report["search_requests"] == 0 and report["stages"]["search"]["status"] == "skipped"
+    assert report["robots_requests"] == 1 and not seeded_live.gateway_calls
+    stage = report["stages"]["profiling"]
+    if case == "preflight":
+        assert code == 0 and seeded_live.imports == ["exploration", "profiling"]
+        diagnostics = stage["output"]["diagnostics"]
+        assert diagnostics["llm_calls"] == {} and stage["output"]["exposures"] == {}
+        (news,) = [doc for doc in diagnostics["identity_documents"] if doc["review_units"]]
+        assert news["reasons"]["gateway_disabled_for_diagnostics"] == 1 and news["proof_validation"] == {}
+    else:
+        assert seeded_live.imports == ["exploration"] and stage["status"] == "not_started"
+        exploration = report["stages"]["exploration"]["output"]
+        assert exploration["documents"] == 0
+        if case == "robots_disallowed":
+            assert exploration["navigation"] == {"blocked": 1} and report["html_requests"] == 0
+            assert report["outcome"] == "no_input_for_next_stage"
+        else:
+            assert code == 1 and report["html_requests"] == 1
+
+
+@pytest.mark.parametrize("omit", [*APPROVALS, "--robots-approved", "--gateway-approved", "gateway_key"])
+def test_seeded_profiling_rejects_missing_approvals_before_transport(configure, capsys, monkeypatch, omit):
+    imports, _, _ = configure
+    monkeypatch.setattr(live_v02, "LiveTransport", lambda *args, **kwargs: pytest.fail("Network setup began"))
+    if omit == "gateway_key":
+        monkeypatch.delenv("DFSA_LLM_API_KEY")
+    flags = [*APPROVALS, *SEED_FLAGS, "--until", "profiling", "--gateway-approved"]
+    assert live_v02.main([flag for flag in flags if flag != omit]) == 2
+    assert not imports and SEED not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("until", "extras"), [
+    ("search", []), ("exploration", []), ("analysis", []),
+    ("profiling", ["--details"]), ("profiling", ["--identity-inspect-documents", "1"]),
+    ("profiling", ["--identity-diagnostics-only"]),
+])
+def test_seeded_profiling_rejects_incompatible_modes(configure, capsys, monkeypatch, until, extras):
+    imports, _, _ = configure
+    monkeypatch.setattr(live_v02, "LiveTransport", lambda *args, **kwargs: pytest.fail("Network setup began"))
+    assert live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", until, "--gateway-approved", *extras]) == 2
+    assert not imports and SEED not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("seed", [
+    "https://other.example.org/people/test-entry",
+    "https://lab.example.org/outside/test-entry",
+    "http://lab.example.org/people/test-entry",
+    SITE + "%2e%2e/outside",
+])
+def test_seeded_profiling_rejects_seed_outside_approved_scope(configure, capsys, monkeypatch, seed):
+    imports, _, _ = configure
+    monkeypatch.setattr(live_v02, "LiveTransport", lambda *args, **kwargs: pytest.fail("Network setup began"))
+    assert live_v02.main([*APPROVALS, "--until", "profiling", "--gateway-approved", "--robots-approved",
+                          "--site-url", SITE, "--test-seed-url", seed]) == 2
+    output = capsys.readouterr().out
+    assert not imports and "inside the approved site scope" in output and seed not in output
 
 
 def test_explorer_requires_explicit_robots_approval(configure, capsys):
@@ -433,6 +623,36 @@ def test_missing_gateway_approval_blocks_all_stages(configure, capsys):
                          "--site-url", SITE]) == 2
     assert "gateway-approved" in capsys.readouterr().out
     assert not imports
+
+
+def test_search_without_test_seed_still_calls_serpapi_once(configure, capsys, monkeypatch, v02_fixtures):
+    from dfsa.modules.search.runner_v2 import run_search
+
+    imports, _, handlers = configure
+    handlers["run_search"] = run_search
+    queries = []
+
+    def search_reply(_, url, timeout, headers):
+        parts = urlsplit(url)
+        assert (parts.scheme, parts.netloc, parts.path) == ("https", "serpapi.com", "/search.json")
+        queries.extend(parse_qs(parts.query)["q"])
+        reply = io.BytesIO(json.dumps({
+            "search_metadata": {"status": "Success"},
+            "organic_results": [{
+                "link": v02_fixtures["URL"], "title": "Sample Researcher Example University", "position": 1,
+            }],
+        }).encode())
+        reply.code = 200
+        reply.headers = Message()
+        return reply
+
+    monkeypatch.setattr(live_v02_transport.LiveTransport, "_request", search_reply)
+    code, report = invoke("search", capsys)
+    assert code == 0 and imports == ["search"]
+    assert queries == ["Sample Researcher Example University"] and report["search_requests"] == 1
+    assert report["stages"]["search"]["status"] == "success"
+    assert report["stages"]["search"]["output"]["discovered_sources"] == 1
+    assert {"mode", "seed_count", "st6_integration"}.isdisjoint(report)
 
 
 def test_gateway_transport_rejects_unapproved_stage_method_and_url(offline_async_runner):

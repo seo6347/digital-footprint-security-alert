@@ -283,6 +283,28 @@ Personal Profile의 이름이 정적 HTTP 응답에서 `script` 안에만 있고
 | `conflicting_affiliation`, `negative_identity_evidence` | 로컬에서 상충 소속·식별자 또는 명시적인 다른 사람 근거를 확인한 응답 수 |
 | `identity_proof_checked`, `identity_proof_failed`, `confirmed_scope_created` | 응답 인용으로 최종 Proof를 실행한 횟수, 그중 실패한 횟수, 실제 확정 영역을 추가한 횟수. 앞선 검사에서 차단되면 최종 Proof 실패로 세지 않는다. |
 
+### 검색 없이 ST4·ST5 검증
+
+`--test-seed-url`은 `--until profiling`에서만 사용하는 테스트 옵션입니다. `DFSA_V02_EXPLORER_SCOPE`에는 승인된 HTTPS 페이지 또는 하위 경로 범위를, `DFSA_V02_TEST_SEED_URL`에는 그 범위 안의 시작 URL 하나를 설정합니다. 대상은 기존 `DFSA_V02_LIVE_SUBJECT_JSON`으로 제공합니다. Runner는 시작 URL을 기존 입력 Contract에 맞춘 테스트 레코드로 넘겨 실제 Explorer, HTTP Fetch, Static HTML Parser 및 Profiling을 실행합니다. 이 경로에 SerpApi 키는 필요 없습니다.
+
+Gateway 없이 후보 생성까지 확인합니다.
+
+```powershell
+python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --identity-diagnostics-only --site-url "$env:DFSA_V02_EXPLORER_SCOPE" --test-seed-url "$env:DFSA_V02_TEST_SEED_URL"
+```
+
+Gateway 전송·보존 조건을 검토하고 승인한 환경에서는 기존 `DFSA_LLM_API_KEY`를 로컬에 설정한 뒤 실행합니다.
+
+```powershell
+python tests/e2e/live_v02.py --until profiling --live --consent-confirmed --scope-approved --robots-approved --gateway-approved --site-url "$env:DFSA_V02_EXPLORER_SCOPE" --test-seed-url "$env:DFSA_V02_TEST_SEED_URL"
+```
+
+시작 URL, 링크, 리디렉션에 기존 HTTPS 범위와 robots·DNS·TLS·요청 제한을 적용합니다. Gateway 승인과 전송·호출 제한도 동일합니다. 시작 URL은 승인 범위를 넓히지 않습니다. 이 모드는 요약 전용이며 `--details`와 `--identity-inspect-documents`를 함께 사용할 수 없습니다.
+
+요약에는 `mode: profiling_test_seed`, `stages.search.status: skipped`, `seed_count: 1`, `search_requests: 0`, `st6_integration: false`가 표시되며 `pipeline_status`는 `null`입니다. 시작 URL, 참조 ID, 개인정보 원문, 인용문 및 Gateway 요청·응답은 요약에 포함되지 않습니다. 수집 문서가 없으면 Profiling은 `not_started`입니다. 문서가 수집된 경우 `stages.profiling.output.diagnostics.identity_documents[].proof_validation`에서 최종 Proof와 Scope 생성을 확인하고, 같은 `diagnostics`의 `contributions`에서 ST5 후보와 검증된 Exposure에 대한 기여를 확인합니다.
+
+이 모드는 승인된 시작 URL 이후의 ST4·ST5 기능 검증용입니다. Module A의 URL 발견과 Module C를 포함하는 ST6 통합 검증에는 기존 검색 기반 실행을 사용합니다.
+
 ## ST3 학교 LLM 합성 파일럿 v4
 
 v4는 Task별로 모델을 비교합니다. `identity`는 입력 대상의 동일인 상태와 근거를 확인합니다. `extraction`은 확인된 인물 영역을 고정 입력으로 받아 Exposure를 추출합니다. 두 Task는 각각 필수 사례 5개를 사용하며, 실제 Explorer Parser로 처리한 합성 문서만 전송합니다. 실제 Hybrid Profiling은 위 ST4·ST5 절차로 검증합니다. 공통 `MindlogicSession`의 호출별 모델 지정과 구조화 응답 검증을 그대로 사용합니다.

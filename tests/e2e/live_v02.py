@@ -9,6 +9,7 @@ import re
 import sys
 from collections import Counter
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from functools import partial
 from importlib import import_module
 from pathlib import Path
@@ -22,8 +23,8 @@ from pydantic import ValidationError
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from dfsa.contracts import ExplorationResult, StageStatus, Subject
-from dfsa.modules.explorer._types import FetchError
+from dfsa.contracts import ExplorationResult, SearchResponse, StageStatus, Subject
+from dfsa.modules.explorer._types import FetchError, FetchProblem
 from dfsa.modules.explorer.runner import approved_exploration
 from dfsa.modules.explorer.transport import SiteScope
 from dfsa.service import orchestrator
@@ -193,13 +194,31 @@ def _redact_details(data, secrets, original_html):
     return data
 
 
+def _test_seed_response(request, url):
+    """Adapt an operator's test seed to the existing Search/Explorer contract."""
+    return SearchResponse(
+        schema_version=request.schema_version, request_id=request.request_id,
+        status="success", searched_at=datetime.now(timezone.utc),
+        queries=[{"query_id": "q_test_seed", "provider": "manual_test_seed",
+                  "text": "Operator-provided test seed", "status": "success", "input_fields": []}],
+        results=[{"source_id": "src_test_seed", "url": url, "normalized_url": url, "rank": 1,
+                  "relevance": {"status": "uncertain"},
+                  "discovered_by": [{"query_id": "q_test_seed"}]}],
+    )
+
+
 def _run(subject, until, transport, *, robots_approved=False, details=False,
-         identity_diagnostics_only=False, organization_aliases=(), diagnostic_url=None, inspect_documents=None):
+         identity_diagnostics_only=False, organization_aliases=(), diagnostic_url=None, inspect_documents=None,
+         test_seed_url=None):
     selected = STAGES[:STAGES.index(until) + 1]
+    if test_seed_url is not None:
+        selected = selected[1:]
     reports = {
         stage: {"status": "not_started" if stage in selected else "out_of_scope", "elapsed_ms": None}
         for stage in STAGES
     }
+    if test_seed_url is not None:
+        reports["search"]["status"] = "skipped"
     responses = {}
     validated = set()
     returned = set()
@@ -265,6 +284,9 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
             # Reaching this callable means existing response and cross-stage
             # validation for all preceding calls has already completed.
             validated.update(responses)
+            if stage == "search" and test_seed_url is not None:
+                problem_stage = stage
+                return _test_seed_response(request, test_seed_url)
             if stage not in selected:
                 raise _StopAtBoundary
             problem_stage = stage
@@ -406,12 +428,14 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
         "until": until, "outcome": outcome, "stage": problem_stage if outcome in {
             "not_connected", "missing_search_key", "policy_blocked", "execution_error",
         } else None,
-        "pipeline_status": final.status.value if final is not None else None,
+        "pipeline_status": final.status.value if final is not None and test_seed_url is None else None,
         "elapsed_ms": (perf_counter() - start) * 1000,
         "stages": reports,
         "search_requests": transport.search_requests, "html_requests": transport.html_requests,
         "robots_requests": transport.robots_requests,
     }
+    if test_seed_url is not None:
+        report.update(mode="profiling_test_seed", seed_count=1, st6_integration=False)
     if outcome == "not_connected":
         report["expected_callable"] = f"{MODULES[problem_stage]}.run_{problem_stage}"
     return report, exit_code
@@ -428,6 +452,7 @@ def main(argv=None):
     parser.add_argument("--consent-confirmed", action="store_true", help="Confirm target consent")
     parser.add_argument("--scope-approved", action="store_true", help="Confirm approval of site and providers")
     parser.add_argument("--site-url", help="Approved HTTPS page or subtree, required for Explorer and later")
+    parser.add_argument("--test-seed-url", help="Operator-approved start URL for a Profiling test without Search")
     parser.add_argument("--robots-approved", action="store_true", help="Confirm same-host robots.txt approval")
     parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
     parser.add_argument("--identity-diagnostics-only", action="store_true",
@@ -441,6 +466,11 @@ def main(argv=None):
         return 2
     if args.until != "search" and not args.robots_approved:
         print("Explorer requires approval for same-host /robots.txt and --robots-approved.")
+        return 2
+    if args.test_seed_url is not None and (
+        args.until != "profiling" or args.details or args.identity_inspect_documents
+    ):
+        print("--test-seed-url requires --until profiling and summary output without document inspection.")
         return 2
     if args.identity_diagnostics_only and (args.until != "profiling" or args.details or args.gateway_approved):
         print("Identity diagnostics require --until profiling with summary output and Gateway disabled.")
@@ -472,6 +502,13 @@ def main(argv=None):
     except (KeyError, ValueError, LivePolicyError):
         print("Invalid live configuration. Set the subject environment variable and approved HTTPS scope.")
         return 2
+    test_seed_url = None
+    if args.test_seed_url is not None:
+        try:
+            test_seed_url = scope.prepare(args.test_seed_url)
+        except FetchProblem:
+            print("The test seed must be an HTTPS URL inside the approved site scope.")
+            return 2
 
     inspected = []
     inspect_documents = None
@@ -489,6 +526,7 @@ def main(argv=None):
         identity_diagnostics_only=args.identity_diagnostics_only, organization_aliases=organization_aliases,
         diagnostic_url=os.environ.get("DFSA_V02_EXPLORER_DIAGNOSTIC_URL"),
         inspect_documents=inspect_documents,
+        test_seed_url=test_seed_url,
     )
     print(json.dumps(report, ensure_ascii=not args.details, indent=2 if args.details else None))
     if numbers and exit_code == 0:
