@@ -7,7 +7,7 @@ import pytest
 from dfsa._documents import ParsedDocument, SnapshotReference
 from dfsa.modules.explorer._types import FetchedHTML
 from dfsa.modules.explorer.parsing import parse_html
-from dfsa.modules.explorer.provenance import check_snapshot_reference, make_http_snapshot
+from dfsa.modules.explorer.provenance import VerifiedHTTPSnapshot, check_snapshot_reference, make_http_snapshot
 
 
 URL = "https://lab.example.invalid/profile"
@@ -47,6 +47,18 @@ def test_identical_captures_have_distinct_ids_and_cannot_share_references():
     assert first.snapshot_id != second.snapshot_id
     assert check_snapshot_reference(first, ref)
     assert not check_snapshot_reference(second, ref)
+    assert not VerifiedHTTPSnapshot(second).check_text(ref)
+
+
+def test_http_registration_rejects_replaced_link_metadata():
+    document = parse('<p><a href="/original">Same quote</a></p>')
+    snapshot = make_http_snapshot(document)
+    (link,) = document.links
+    changed = replace(link, href="/other", attributes=(("href", "/other"),))
+    tampered = replace(snapshot, document=replace(document, links=(changed,)))
+    with pytest.raises(ValueError, match="intact HTTP"):
+        VerifiedHTTPSnapshot(tampered)
+    assert not check_snapshot_reference(tampered, cite(snapshot, "Same quote"))
 
 
 @pytest.mark.parametrize("changes", [

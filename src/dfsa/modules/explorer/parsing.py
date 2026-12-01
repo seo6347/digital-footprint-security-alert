@@ -19,6 +19,7 @@ references, never approved URLs; later fetching must use Phase 1 URL policy.
 
 import codecs
 import re
+from dataclasses import dataclass
 from html import unescape
 from html.parser import HTMLParser
 
@@ -109,7 +110,7 @@ def _decode(fetched: FetchedHTML) -> tuple[str, str]:
 
 
 class _DocumentParser(HTMLParser):
-    def __init__(self, html: str):
+    def __init__(self, html: str, *, evidence_tags: bool = False):
         super().__init__(convert_charrefs=False)
         self.html = html
         self.line_starts = [0] + [m.end() for m in re.finditer("\n", html)]
@@ -117,6 +118,10 @@ class _DocumentParser(HTMLParser):
         self.texts = []
         self.metadata = []
         self.links = []
+        self.evidence_tags = evidence_tags
+        self.link_tags = []
+        self.image_tags = {}
+        self.link_images = {}
         # Frames: tag, inherited block id, excluded, title, link draft.
         self.stack = []
         self.titles = []
@@ -165,12 +170,31 @@ class _DocumentParser(HTMLParser):
         if (tag in _BLOCK or any(key in values for key in ("id", "class", "role", "itemscope", "itemprop"))) and not excluded:
             block = len(self.blocks)
             self.blocks.append(ParsedBlock(block, parent[1] if parent else 0, tag, tuple(attrs)))
+            if self.evidence_tags and tag == "img":
+                self.image_tags[block] = self._tag_span()
         link = None
         if tag == "a" and not excluded and values.get("href") is not None:
             link = [block, values["href"], [], tuple(attrs)]
             self.links.append(link)
+            if self.evidence_tags:
+                self.link_tags.append(self._tag_span())
+        if tag == "img" and not excluded and self.evidence_tags:
+            for frame in self.stack:
+                if frame[4] is not None:
+                    alts = tuple(value for key, value in attrs if key == "alt")
+                    self.link_images.setdefault(id(frame[4]), []).append(alts)
         if tag not in _VOID:
             self.stack.append((tag, block, excluded, in_title, link))
+
+    def _tag_span(self):
+        line, column = self.getpos()
+        start = self.line_starts[line - 1] + column
+        return start, start + len(self.get_starttag_text())
+
+    def parsed_links(self):
+        for block, href, indices, attrs in self.links:
+            text = "".join(self.texts[i].raw_text for i in indices)
+            yield ParsedLink(block, href, text, _normalize(text), tuple(indices), attrs)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -227,6 +251,35 @@ class _DocumentParser(HTMLParser):
         raise _Problem(ParseError.INVALID_DOCUMENT, "Unsupported HTML declaration")
 
 
+@dataclass(frozen=True)
+class _OriginalEvidenceTags:
+    links: dict[int, tuple[int, int]]
+    images: dict[int, tuple[int, int]]
+    link_alts: dict[int, tuple[tuple[str | None, ...], ...]]
+
+
+def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
+    """Locate only the original anchor and image tags used by Module B."""
+    parser = _DocumentParser(document.html_text, evidence_tags=True)
+    try:
+        parser.feed(document.html_text)
+        parser.close()
+    except (_Problem, ValueError, AssertionError):
+        return _OriginalEvidenceTags({}, {}, {})
+    links, images, alts = {}, {}, {}
+    for index, (link, parsed) in enumerate(zip(document.links, parser.parsed_links())):
+        if (link == parsed and 0 <= link.block_id < len(document.blocks)
+                and document.blocks[link.block_id] == parser.blocks[parsed.block_id]
+                and all(0 <= i < len(document.texts) and document.texts[i] == parser.texts[i]
+                        for i in link.text_indices)):
+            links[id(link)] = parser.link_tags[index]
+            alts[id(link)] = tuple(parser.link_images.get(id(parser.links[index]), ()))
+    for block, span in parser.image_tags.items():
+        if block < len(document.blocks) and document.blocks[block] == parser.blocks[block]:
+            images[block] = span
+    return _OriginalEvidenceTags(links, images, alts)
+
+
 def parse_html(fetched: FetchedHTML) -> ParsedDocument | ParseFailure:
     """Parse one fetched source. Expected input failures are per-source results.
 
@@ -242,14 +295,10 @@ def parse_html(fetched: FetchedHTML) -> ParsedDocument | ParseFailure:
             parser.close()
         except (ValueError, AssertionError) as exc:
             raise _Problem(ParseError.INVALID_DOCUMENT, "Malformed HTML declaration") from exc
-        links = []
-        for block, href, indices, attrs in parser.links:
-            text = "".join(parser.texts[i].raw_text for i in indices)
-            links.append(ParsedLink(block, href, text, _normalize(text), tuple(indices), attrs))
         return ParsedDocument(
             fetched.source_id, fetched.original_url, fetched.final_url, encoding,
             html, "".join(parser.titles[0]) if parser.titles else None,
-            tuple(parser.metadata), tuple(parser.blocks), tuple(parser.texts), tuple(links),
+            tuple(parser.metadata), tuple(parser.blocks), tuple(parser.texts), tuple(parser.parsed_links()),
         )
     except _Problem as exc:
         return ParseFailure(

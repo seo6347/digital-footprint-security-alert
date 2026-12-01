@@ -3,11 +3,14 @@
 import re
 from dataclasses import dataclass
 from html import unescape
-from typing import Self
+from html.parser import HTMLParser
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from dfsa._documents import ParsedDocument
+
+from ._provenance import check_bound_text, original_image_span
 from dfsa.contracts.common import ExposureType, IdentityStatus, NonEmpty
 from dfsa.contracts.profiling import _SUBTYPES
 
@@ -65,6 +68,22 @@ class IdentityAnswer(CandidateModel):
     identity_evidence: list[Reference]
 
 
+class ImageAltReference(CandidateModel):
+    document_id: str
+    block_id: int
+    attribute: Literal["alt"]
+    quote: NonEmpty
+
+    @property
+    def location(self) -> tuple[str, int, str]:
+        return self.document_id, self.block_id, self.attribute
+
+
+class OrganizationIdentityAnswer(IdentityAnswer):
+    lab_alias_matches: StrictBool
+    organization_evidence: list[ImageAltReference]
+
+
 class ExposureCandidate(CandidateModel):
     type: ExposureType
     subtype: str | None
@@ -98,6 +117,8 @@ def check_reference(documents: dict[str, ParsedDocument], reference: Reference) 
     if (document is None or document.source_id != reference.document_id
             or not 0 <= reference.text_id < len(document.texts)):
         return ReferenceCheck(False, False)
+    if (bound := check_bound_text(document, reference)) is not None:
+        return ReferenceCheck(*bound)
     unit = document.texts[reference.text_id]
     if (unit.block_id != reference.block_id or not 0 <= unit.block_id < len(document.blocks)
             or document.blocks[unit.block_id].block_id != unit.block_id
@@ -106,6 +127,48 @@ def check_reference(documents: dict[str, ParsedDocument], reference: Reference) 
     source = document.html_text[unit.start:unit.end]
     original = unit.raw_text in (source, unescape(source))
     return ReferenceCheck(original, original and reference.quote == unit.raw_text)
+
+
+class _ImageStartTag(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.image = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img" and self.getpos() == (1, 0):
+            self.image = (self.get_starttag_text(), tuple(attrs))
+
+
+def image_attributes(document: ParsedDocument, block_id: int) -> tuple[str, str] | None:
+    """Read src and alt from the original tag of an existing Explorer block."""
+    if not 0 <= block_id < len(document.blocks):
+        return None
+    block = document.blocks[block_id]
+    span = original_image_span(document, block_id)
+    if block.block_id != block_id or block.tag != "img" or span is None:
+        return None
+    start, end = span
+    if not 0 <= start < end <= len(document.html_text):
+        return None
+    source = document.html_text[start:end]
+    parser = _ImageStartTag()
+    parser.feed(source)
+    parser.close()
+    if parser.image != (source, block.attributes):
+        return None
+    attrs = dict(block.attributes)
+    src, alt = attrs.get("src"), attrs.get("alt")
+    if len(attrs) != len(block.attributes) or not src or not alt:
+        return None
+    return src, alt
+
+
+def check_image_alt(documents: dict[str, ParsedDocument], reference: ImageAltReference) -> bool:
+    document = documents.get(reference.document_id)
+    if document is None or document.source_id != reference.document_id or reference.attribute != "alt":
+        return False
+    image = image_attributes(document, reference.block_id)
+    return image is not None and image[1] == reference.quote
 
 
 _LABELS = {

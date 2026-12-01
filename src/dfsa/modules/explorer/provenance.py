@@ -1,5 +1,6 @@
 """Request-local evidence checks for a parsed document representation."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 from html import unescape
 import json
@@ -24,6 +25,8 @@ def _snapshot_id(document, method, parent_id, nonce):
         add((block.block_id, block.parent_id, block.tag, block.attributes))
     for unit in document.texts:
         add((unit.block_id, unit.start, unit.end, unit.raw_text, unit.normalized_text))
+    for link in document.links:
+        add((link.block_id, link.href, link.text, link.normalized_text, link.text_indices, link.attributes))
     return f"{nonce}.{digest.hexdigest()}"
 
 
@@ -63,8 +66,26 @@ def make_dom_snapshot(parent: DocumentSnapshot, document: ParsedDocument) -> Doc
     return _make_snapshot(document, "rendered_dom", parent.snapshot_id)
 
 
+@dataclass(frozen=True)
+class VerifiedHTTPSnapshot:
+    """An intact HTTP snapshot registered once against immutable parsed data."""
+
+    snapshot: DocumentSnapshot
+
+    def __post_init__(self):
+        if self.snapshot.method != "http_html" or not _has_intact_snapshot(self.snapshot):
+            raise ValueError("Expected an intact HTTP snapshot")
+
+    def check_text(self, reference: SnapshotReference) -> bool:
+        return _check_text(self.snapshot, reference)
+
+
 def check_snapshot_reference(snapshot: DocumentSnapshot, reference: SnapshotReference) -> bool:
-    """Check one exact text unit. Visibility, identity and ownership are separate."""
+    """Check a standalone reference, including the integrity of its snapshot."""
+    return _check_text(snapshot, reference) and _has_intact_snapshot(snapshot)
+
+
+def _check_text(snapshot, reference):
     document = snapshot.document
     if reference.snapshot_id != snapshot.snapshot_id or reference.source_id != snapshot.source_id:
         return False
@@ -82,4 +103,4 @@ def check_snapshot_reference(snapshot: DocumentSnapshot, reference: SnapshotRefe
             or reference.quote != unit.raw_text or not reference.quote.strip()):
         return False
     original = document.html_text[reference.start:reference.end]
-    return (reference.quote == original or reference.quote == unescape(original)) and _has_intact_snapshot(snapshot)
+    return reference.quote == original or reference.quote == unescape(original)
