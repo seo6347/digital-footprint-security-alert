@@ -75,6 +75,29 @@ def run(network, *urls, approved=True, limits=runner.Limits(), clock=monotonic, 
     return result
 
 
+def test_snapshot_observation_keeps_explorer_result_and_http_accounting_identical():
+    def collect(snapshots):
+        network = Network({PEOPLE: Reply(b"<p>Alex Kim</p>")})
+        counts = []
+        result = runner.explore(
+            make_request(PEOPLE), scope=SiteScope(HOST + "/pages/"),
+            robots_approved=True, network=network, observer=lambda *values: counts.append(values),
+            snapshot_observer=snapshots,
+        )
+        return result, counts, [url for url, _, _ in network.calls]
+
+    snapshots = []
+    result, requests, urls = collect(snapshots.append)
+    baseline, original_requests, original_urls = collect(None)
+    assert result.model_dump() == baseline.model_dump()
+    assert requests == original_requests == [(2, 1)]
+    assert urls == original_urls == [ROBOTS, PEOPLE]
+    assert len(snapshots) == 1
+    assert snapshots[0].document == result.documents[0]
+    assert snapshots[0].final_url == result.navigation_history[0].final_url
+    assert "snapshot_id" not in result.model_dump_json()
+
+
 def test_bfs_uses_uncertain_seed_and_target_links_without_collecting_other_profiles():
     seed = b"""<title>People</title><p>Original &amp; exact</p>
     <a href="news?view=current">News</a><a href="a">Alex Kim</a>

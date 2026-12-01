@@ -1,6 +1,7 @@
 """Internal document models shared by Page Explorer and profiling."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -55,3 +56,37 @@ class ParsedDocument:
     @property
     def has_body_text(self) -> bool:
         return any(text.normalized_text for text in self.texts)
+
+
+AcquisitionMethod = Literal["http_html", "rendered_dom"]
+
+
+@dataclass(frozen=True)
+class DocumentSnapshot:
+    """A request-local view of one parsed representation, outside stage contracts."""
+
+    snapshot_id: str
+    method: AcquisitionMethod
+    document: ParsedDocument = field(repr=False)
+    parent_http_snapshot_id: str | None = None
+
+    @property
+    def source_id(self) -> str:
+        return self.document.source_id
+
+    @property
+    def final_url(self) -> str:
+        return self.document.final_url
+
+
+@dataclass(frozen=True)
+class SnapshotReference:
+    """An entity-decoded quote and its character range within one snapshot."""
+
+    snapshot_id: str
+    source_id: str
+    block_id: int
+    text_id: int
+    start: int
+    end: int
+    quote: str = field(repr=False)

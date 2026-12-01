@@ -1,0 +1,73 @@
+"""Request-local evidence checks for a parsed document representation."""
+
+from hashlib import sha256
+from html import unescape
+import json
+from uuid import uuid4
+
+from dfsa._documents import AcquisitionMethod, DocumentSnapshot, ParsedDocument, SnapshotReference
+
+
+def _snapshot_id(document, method, parent_id, nonce):
+    digest = sha256()
+
+    def add(value):
+        digest.update(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+        digest.update(b"\n")
+
+    add((document.source_id, document.original_url, document.final_url, document.encoding, method, parent_id))
+    # Hash the original in chunks without retaining a second copy.
+    for start in range(0, len(document.html_text), 65536):
+        digest.update(document.html_text[start:start + 65536].encode("utf-8"))
+    digest.update(b"\0")
+    for block in document.blocks:
+        add((block.block_id, block.parent_id, block.tag, block.attributes))
+    for unit in document.texts:
+        add((unit.block_id, unit.start, unit.end, unit.raw_text, unit.normalized_text))
+    return f"{nonce}.{digest.hexdigest()}"
+
+
+def _make_snapshot(
+    document: ParsedDocument, method: AcquisitionMethod, parent_id: str | None = None,
+) -> DocumentSnapshot:
+    snapshot_id = _snapshot_id(document, method, parent_id, uuid4().hex)
+    return DocumentSnapshot(snapshot_id, method, document, parent_id)
+
+
+def make_http_snapshot(document: ParsedDocument) -> DocumentSnapshot:
+    """Bind a parsed HTTP response to an independent, request-local ID."""
+    return _make_snapshot(document, "http_html")
+
+
+def _has_intact_snapshot(snapshot: DocumentSnapshot) -> bool:
+    if snapshot.method not in ("http_html", "rendered_dom"):
+        return False
+    if (snapshot.method == "http_html") != (snapshot.parent_http_snapshot_id is None):
+        return False
+    nonce, separator, digest = snapshot.snapshot_id.partition(".")
+    return (bool(separator) and len(nonce) == 32 and len(digest) == 64
+            and snapshot.snapshot_id == _snapshot_id(
+                snapshot.document, snapshot.method, snapshot.parent_http_snapshot_id, nonce,
+            ))
+
+
+def check_snapshot_reference(snapshot: DocumentSnapshot, reference: SnapshotReference) -> bool:
+    """Check one exact text unit. Visibility, identity and ownership are separate."""
+    document = snapshot.document
+    if reference.snapshot_id != snapshot.snapshot_id or reference.source_id != snapshot.source_id:
+        return False
+    if any(type(value) is not int for value in (reference.text_id, reference.block_id,
+                                                reference.start, reference.end)):
+        return False
+    if not (0 <= reference.text_id < len(document.texts)
+            and 0 <= reference.block_id < len(document.blocks)
+            and 0 <= reference.start < reference.end <= len(document.html_text)):
+        return False
+    unit = document.texts[reference.text_id]
+    if (unit.block_id != reference.block_id
+            or document.blocks[reference.block_id].block_id != reference.block_id
+            or (reference.start, reference.end) != (unit.start, unit.end)
+            or reference.quote != unit.raw_text or not reference.quote.strip()):
+        return False
+    original = document.html_text[reference.start:reference.end]
+    return (reference.quote == original or reference.quote == unescape(original)) and _has_intact_snapshot(snapshot)
