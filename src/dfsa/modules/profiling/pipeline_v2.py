@@ -292,6 +292,85 @@ def _error(errors, source_ids, task, code):
             errors.append(detail)
 
 
+@dataclass(frozen=True)
+class RegionIdentity:
+    local: tuple[identity.Link, ...]
+    prose: tuple[Reference, ...]
+    affiliations: tuple[identity.Link, ...]
+    standalone: bool
+    refuted: bool
+
+
+def _region_identity(subject, tree, region, organizations):
+    standalone = identity.standalone_profile(tree, region)
+    prose = tuple(identity.review_context(tree.document, region, standalone=standalone))
+    refs = identity.references(tree.document, (
+        index for item in region.fields for index in item.indices
+    ))
+    verified = tuple(ref for ref in refs
+                     if check_reference({tree.document.source_id: tree.document}, ref).quote_matches)
+    return RegionIdentity(
+        tuple(identity.region_links(tree.document, region)), prose,
+        tuple(identity.cited_affiliations(tree.document, region, prose, standalone=standalone)),
+        standalone, identity.disambiguates(subject, region, verified, organizations),
+    )
+
+
+def _linked_affiliation(subject, region, trees, discovered, incoming, competing_links, evidence, names, organizations):
+    """Join a named outgoing link to a destination's own positive affiliation."""
+    matches = [
+        (sid, anchor) for sid, anchors in incoming.items() if sid not in competing_links
+        for anchor in anchors if anchor.refs
+        and all(ref.document_id == region.document_id and ref.text_id in region.anchor_indices
+                for ref in anchor.refs)
+    ]
+    if len(matches) != 1 or not any(field.indices != region.anchor_indices for field in region.fields):
+        return ()
+    sid, anchor = matches[0]
+    tree = trees[sid]
+    candidates = [item for item in discovered[sid] if item.name in names[sid]]
+    if len(candidates) != 1 or identity.competing_profile_owner(tree, discovered[sid], names[sid]):
+        return ()
+    destination = candidates[0]
+    if (destination.minimal or (destination.name != region.name and anchor.alias is None)
+            or not all(tree.inside(unit.block_id, destination.root) for unit in tree.units)):
+        return ()
+    proof = evidence[destination]
+    claims = [link for link in (*proof.local, *proof.affiliations) if link.kind == "person_org"]
+    _, conflict = identity.local_status(subject, destination, [*proof.local, *proof.affiliations], organizations)
+    if proof.refuted or conflict or not claims:
+        return ()
+    named_link = {ref.location for ref in anchor.refs}
+    return tuple(identity.Link("person_org", region.name, link.right, link.refs | named_link, link.variants)
+                 for link in claims)
+
+
+def _explicit_lab_proof(region, labs, relevant, trees):
+    """Directly stated relations of the relevant lab, in approved organization context."""
+    exact = []
+    for link in relevant:
+        if (link.kind != "lab_org" or link.left not in labs or not identity._named_laboratory(link.left)
+                or not identity._UNIVERSITY_NAME.fullmatch(link.right)
+                or identity._NON_ORGANIZATION.search(link.right)):
+            continue
+        if link.footer and not region.joining:
+            continue
+        if region.joining and any(sid != region.document_id for sid, _, _ in link.refs):
+            continue
+        if any(
+            (sid != region.document_id and (
+                trees[sid].scope is None or not trees[sid].scope.contains(trees[sid].document.final_url)
+            )) or any(
+                _person(trees[sid].blocks[block]) or trees[sid].blocks[block].tag in {"li", "tr", "address"}
+                for block in trees[sid].paths[bid] if not (sid == region.document_id and block == region.root)
+            )
+            for sid, bid, _ in link.refs
+        ):
+            continue
+        exact.append(link)
+    return exact
+
+
 def _prepare(request, trees, diagnostics, organizations):
     subject = request.subject
     diagnostics.document_identity = {sid: DocumentIdentity() for sid in trees}
@@ -359,6 +438,20 @@ def _prepare(request, trees, diagnostics, organizations):
     }
     other_names = {region.name for sid, regions in discovered.items() for region in regions
                    if region.name not in local_names[sid]}
+    evidence = {
+        region: _region_identity(subject, trees[sid], region, organizations)
+        for sid, regions in discovered.items() for region in regions if region.name in local_names[sid]
+    }
+    claims = defaultdict(set)
+    for region, original in evidence.items():
+        if original.refuted or not original.standalone:
+            continue
+        for link in (*original.local, *original.affiliations):
+            if link.kind == "person_org":
+                claims[region.document_id].add(
+                    _normalize(subject.organization) if link.matches_organization(organizations) else link.right
+                )
+    cross_collision = len(claims) > 1 and len(set().union(*claims.values())) > 1
     outcomes, pending = {}, []
     for sid, tree in trees.items():
         regions = discovered[sid]
@@ -431,7 +524,18 @@ def _prepare(request, trees, diagnostics, organizations):
             diagnostics.identity["rule"] += 1
             continue
         for region in candidates:
-            local = identity.region_links(tree.document, region)
+            original = evidence[region]
+            if original.refuted:
+                positive = any(
+                    link.kind == "person_org" and link.matches_organization(organizations)
+                    or link.kind == "email" and subject.email and link.right == _normalize(str(subject.email))
+                    for link in (*original.local, *original.affiliations)
+                )
+                reason = "identity_evidence_conflict" if positive else "explicit_identity_refutation"
+                trace.reasons[reason] += 1
+                diagnostics.identity["rule"] += 1
+                continue
+            local = list(original.local)
             labs = {link.right for link in local if link.kind == "person_lab"}
             if region.joining is not None or region.directory_card:
                 trace.affiliation["person_lab"] += len(labs)
@@ -439,8 +543,8 @@ def _prepare(request, trees, diagnostics, organizations):
             email_match = subject.email and any(
                 link.kind == "email" and link.right == _normalize(str(subject.email)) for link in local
             )
-            standalone = identity.standalone_profile(tree, region)
-            raw_prose = tuple(identity.review_context(tree.document, region, standalone=standalone))
+            standalone = original.standalone
+            raw_prose = original.prose
             related_prose = tuple(ref for ref in raw_prose
                                   if identity.contains_name(ref.quote, organizations))
             prose = tuple(
@@ -450,22 +554,16 @@ def _prepare(request, trees, diagnostics, organizations):
                 )
                 and not (standalone and extraction._PRIVATE.search(ref.quote))
             )
-            disambiguation = identity.disambiguates(subject, region, raw_prose, organizations)
-            prose_links = list(identity.cited_affiliations(tree.document, region, raw_prose, standalone=standalone))
-            _, prose_conflict = identity.local_status(subject, region, local + prose_links, organizations)
-            if (prose_conflict or conflict or (status == IdentityStatus.CONFIRMED and disambiguation)
-                    or (region.directory_card and len(labs) > 1)):
+            _, prose_conflict = identity.local_status(subject, region, local + list(original.affiliations), organizations)
+            if (prose_conflict or conflict or len(labs) > 1 or (
+                cross_collision and sid in claims and not email_match
+            )):
                 trace.reasons["identity_evidence_conflict"] += 1
                 trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
             rule_confirmed = status == IdentityStatus.CONFIRMED and (len(candidates) == 1 or email_match)
-            if rule_confirmed and not region.directory_card:
-                outcome.confirmed.append(region)
-                trace.reasons["rule_confirmed"] += 1
-                diagnostics.identity["rule"] += 1
-                continue
-            if len(candidates) > 1:
+            if len(candidates) > 1 and not rule_confirmed:
                 trace.reasons["multiple_candidate_regions"] += 1
                 trace.reasons["llm_review_ineligible"] += 1
                 diagnostics.identity["rule"] += 1
@@ -476,10 +574,6 @@ def _prepare(request, trees, diagnostics, organizations):
                         or (link.kind == "alias" and region.name in (link.left, link.right)
                             and _normalize(subject.name) in (link.left, link.right))]
             site_proof = region.joining is not None or region.directory_card
-            if region.directory_card:
-                # Scope the new cross-document proof to original site footer
-                # relationships. A different person's card cannot supply an edge.
-                relevant = [link for link in relevant if link.kind == "alias"]
             if site_proof and origins[sid][0] == "https" and origins[sid][1]:
                 site = site_context[origins[sid]]
                 relevant.extend(identity.matching_footer_links(site, labs))
@@ -497,7 +591,7 @@ def _prepare(request, trees, diagnostics, organizations):
                 for link in relevant if link.kind == "lab_org"
             }
             if len(context_organizations) > 1 or (
-                region.directory_card and context_organizations - {expected_org}
+                (region.directory_card or rule_confirmed) and context_organizations - {expected_org}
             ):
                 trace.reasons["identity_evidence_conflict"] += 1
                 trace.reasons["llm_review_ineligible"] += 1
@@ -506,6 +600,27 @@ def _prepare(request, trees, diagnostics, organizations):
             if rule_confirmed:
                 outcome.confirmed.append(region)
                 trace.reasons["rule_confirmed"] += 1
+                diagnostics.identity["rule"] += 1
+                continue
+            linked = () if cross_collision or region.joining else _linked_affiliation(
+                subject, region, trees, discovered, incoming, competing_links, evidence, local_names, organizations,
+            )
+            # Marked standalone profiles, bounded cards and exact News relations can use
+            # explicit local proof. Preserve the legacy review for other profile contexts.
+            explicit = _explicit_lab_proof(region, labs, relevant, trees) if (
+                standalone or site_proof
+            ) else []
+            local_proof = [*local, *linked]
+            context_proof = [link for link in relevant if link.kind == "alias"] + explicit
+            proof_locations = frozenset().union(*(link.refs for link in (*local_proof, *context_proof)))
+            direct = any(link.kind == "person_org" for link in local)
+            rule_proof = bool(linked or explicit or (region.directory_card and direct))
+            if rule_proof and _final_identity_proof(
+                subject, region, local_proof, context_proof, proof_locations,
+                organizations, trace.proof_validation,
+            ):
+                outcome.confirmed.append(region)
+                trace.reasons["rule_confirmed_by_profile_link" if linked else "rule_confirmed_by_proof"] += 1
                 diagnostics.identity["rule"] += 1
                 continue
             if region.minimal and not region.directory_card and len(labs) != 1:
@@ -579,34 +694,8 @@ def _prepare(request, trees, diagnostics, organizations):
                 diagnostics.identity["rule"] += 1
         if outcome.confirmed:
             outcome.status = IdentityStatus.CONFIRMED
-    confirmed_profiles = {
-        (outcome.document.final_url, region.name)
-        for outcome in outcomes.values() for region in outcome.confirmed
-    }
-    for sid, regions in discovered.items():
-        outcome = outcomes[sid]
-        if outcome.confirmed or outcome.status == IdentityStatus.REJECTED:
-            continue
-        candidates = [region for region in regions if region.name in local_names[sid]]
-        if diagnostics.document_identity[sid].reasons["linked_competing_owner"]:
-            continue
-        if len(candidates) != 1:
-            continue
-        region = candidates[0]
-        if region.minimal:
-            continue
-        standalone = identity.standalone_profile(trees[sid], region)
-        prose = tuple(identity.review_context(outcome.document, region, standalone=standalone))
-        local = identity.region_links(outcome.document, region)
-        _, conflict = identity.local_status(
-            subject, region, local + list(identity.cited_affiliations(outcome.document, region, prose, standalone=standalone)),
-            organizations,
-        )
-        if (not conflict and not identity.disambiguates(subject, region, prose, organizations)
-                and identity.linked_profile(outcome.document, region, confirmed_profiles)):
-            outcome.status = IdentityStatus.CONFIRMED
-            outcome.confirmed.append(region)
-            diagnostics.document_identity[sid].reasons["rule_confirmed_by_profile_link"] += 1
+        elif candidates and trace.reasons["explicit_identity_refutation"] == len(candidates):
+            outcome.status = IdentityStatus.REJECTED
     if inspect_documents is not None:
         inspect_documents(trees, local_names, incoming, discovered, diagnostics, organizations)
 

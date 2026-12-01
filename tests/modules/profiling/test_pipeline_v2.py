@@ -187,6 +187,41 @@ def test_linked_people_entry_does_not_grant_other_areas(gateway):
     assert not calls
 
 
+@pytest.mark.parametrize("relation", [
+    "Example Lab belongs to Example University.",
+    "Example University hosts Example Lab.",
+])
+def test_standalone_profile_can_use_original_cross_document_organization_proof(gateway, relation):
+    profile = document('<article class="profile"><h1>Example Person</h1>'
+                       '<p>Lab: Example Lab</p><p>Role: Fellow</p></article>', "src_profile")
+    about = document(f"<main><p>{relation}</p></main>", "src_org")
+    result, calls, diagnostics = gateway(request_for(profile, about), lambda _: pytest.fail("unexpected Gateway call"))
+    assert [item.identity_status for item in result.sources] == ["confirmed", "uncertain"]
+    assert not calls and diagnostics.document_identity["src_profile"].reasons["rule_confirmed_by_proof"] == 1
+    assert result.exposures and all(ref.source_id == "src_profile" for row in result.exposures for ref in row.sources)
+
+
+def test_link_cycle_has_no_independent_profile_affiliation(gateway):
+    left = document('<article><h1><a href="/src_right">Example Person</a></h1>'
+                    '<p>Project: Synthetic Study</p></article>', "src_left")
+    right = document('<article><h1><a href="/src_left">Example Person</a></h1>'
+                     '<p>Role: Fellow</p></article>', "src_right")
+    result, calls, _ = gateway(request_for(left, right), lambda _: pytest.fail("cycle was sent to Gateway"))
+    assert [item.identity_status for item in result.sources] == ["uncertain", "uncertain"]
+    assert not result.exposures and not calls
+
+
+def test_conflicting_standalone_same_name_claims_block_confirmation(gateway):
+    def profile(organization, source):
+        return document('<article class="profile"><h1>Example Person</h1>'
+                        f'<p>University: {organization}</p></article>', source)
+    request = request_for(profile("Example University", "src_matching"),
+                          profile("Different University", "src_competing"))
+    result, calls, _ = gateway(request, lambda _: pytest.fail("conflicting profiles were sent to Gateway"))
+    assert [item.identity_status for item in result.sources] == ["uncertain", "uncertain"]
+    assert not result.exposures and not calls
+
+
 def test_rule_duplicates_merge_with_original_quotes(gateway):
     first = document("<article><h2>Example Person</h2><p>University: Example University</p></article>")
     second = replace(first, source_id="src_2", final_url="https://example.invalid/src_2")
@@ -300,27 +335,14 @@ def test_llm_identity_review_does_not_require_prior_rule_proof(gateway, sentence
     assert result.sources[0].identity_status == expected
 
 
-@pytest.mark.parametrize("variant,expected", [
-    ("explicit", "rejected"), ("forged", "uncertain"),
-    ("missing_anchor", "uncertain"), ("contradiction", "uncertain"),
-])
-def test_llm_rejection_needs_explicit_cited_disambiguation(gateway, variant, expected):
+@pytest.mark.parametrize(("positive", "expected"), [("", "rejected"), (
+    "<p>Example Person is pursuing a PhD at Example University.</p>", "uncertain",
+)])
+def test_explicit_refutation_is_local_and_conflicting_positive_evidence_is_uncertain(gateway, positive, expected):
     notice = "Example Person of Other University is not the Example Person of Example University."
-    positive = "<p>Example Person is pursuing a PhD at Example University.</p>" if variant == "contradiction" else ""
     doc = document(f"<article><h2>Example Person</h2><p>{notice}</p>{positive}</article>")
-
-    def answer(data):
-        refs = [ref for ref in citations(data) if ref["quote"] in {"Example Person", notice}]
-        if variant == "forged":
-            refs[-1]["quote"] = "Edited."
-        if variant == "missing_anchor":
-            refs = refs[1:]
-        return completion({"identity": "rejected", "identity_evidence": refs})
-
-    result, calls, _ = gateway(request_for(doc), answer)
-    assert len(calls) == 1
-    assert result.sources[0].identity_status == expected
-    assert (result.sources[0].processing_status == "rejected") == (expected == "rejected")
+    result, calls, _ = gateway(request_for(doc), lambda _: pytest.fail("refutation sent to Gateway"))
+    assert not calls and result.sources[0].identity_status == expected
     assert not result.exposures
 
 

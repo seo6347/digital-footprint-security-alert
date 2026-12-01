@@ -28,6 +28,7 @@ _PERSON_STATEMENT = re.compile(
 )
 _ALIAS_STATEMENT = re.compile(r"(.+?) (?:is also known as|publishes as) (.+?)[.]?", re.I)
 _LAB_STATEMENT = re.compile(r"(.+?) (?:is part of|belongs to|is a laboratory at) (.+?)[.]?", re.I)
+_HOSTS_LAB_STATEMENT = re.compile(r"(.+?) hosts (.+?)[.]?", re.I)
 _FOOTER_LAB_STATEMENT = re.compile(r"(.+?) at (.+?)[.]?", re.I)
 _UNIVERSITY_NAME = re.compile(r"(?:[^\W\d_]+(?:[ '-][^\W\d_]+)* (?:University|College)|[가-힣 ]+대학교)", re.I)
 _NON_ORGANIZATION = re.compile(
@@ -671,6 +672,12 @@ def _context_links(tree, units, footer, stages):
             if link := _link(tree.document, "alias", *alias.groups(), unit.indices):
                 yield link
         relation = _LAB_STATEMENT.fullmatch(raw)
+        if relation is None and (reverse := _HOSTS_LAB_STATEMENT.fullmatch(raw)):
+            university, lab = reverse.groups()
+            if (_named_laboratory(lab) and _UNIVERSITY_NAME.fullmatch(university)
+                    and not _NON_ORGANIZATION.search(university)):
+                if link := _link(tree.document, "lab_org", lab, university, unit.indices, footer=footer):
+                    yield link
         if footer:
             relation = relation or _FOOTER_LAB_STATEMENT.fullmatch(raw)
             if relation:
@@ -948,12 +955,10 @@ def cited_affiliations(doc, region, citations, *, standalone=False):
 def disambiguates(subject, region, refs, organizations=None):
     organizations = organizations or frozenset({_normalize(subject.organization)})
     name = _normalize(subject.name)
-    if region.name != name:
-        return False
     for ref in refs:
         match = _DIFFERENT_PERSON.fullmatch(ref.quote.strip())
         if match and (
-            _normalize(match["owner"]) == _normalize(match["target"]) == name
+            _normalize(match["owner"]) == region.name and _normalize(match["target"]) == name
             and _normalize(match["org"]) in organizations and _normalize(match["other_org"]) not in organizations
             and organization_subtype("", match["other_org"]) == "university"
         ):
@@ -1427,13 +1432,3 @@ def document_link_counts(doc, names, document_urls):
                 if _named_link(doc, link, names):
                     named_links[sid] += 1
     return links, named_links
-
-
-def linked_profile(doc, region, confirmed_profiles):
-    """A link on the named anchor can bind it to an independently confirmed profile."""
-    for link in doc.links:
-        if (set(link.text_indices) <= set(region.anchor_indices)
-                and (_link_destination(doc, link), region.name) in confirmed_profiles
-                and _named_link(doc, link, {region.name})):
-            return True
-    return False
