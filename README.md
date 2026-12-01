@@ -243,7 +243,13 @@ News 합류 항목은 개인 항목·공유 소개의 `person_lab`과 별도의 
 
 이름 링크의 표시문은 상위 블록 텍스트와 따로 검증합니다. `mention_only`는 상위 블록의 판정이며, 같은 위치에서도 `linked_candidate_anchors`가 집계될 수 있습니다. `linked_bilingual_anchors`는 링크 안의 명시적 한영 병기만 집계합니다. 여기서 검증한 별칭은 링크가 실제로 도착한 수집 문서에만 적용하며 주소나 도착 문서의 이름을 보고 별칭을 추정하지 않습니다.
 
+기존 구조로 대상 영역을 찾지 못한 People 문서는 이름 링크와 같은 형제 구조를 가진 반복 `div` 카드에서 최소 영역을 찾습니다. `region_events`의 `directory_unique_destination`, `directory_repeat_found`, `directory_region_created`는 유일한 수집 문서의 최종 주소 일치, 반복 구조 발견, 카드 Anchor와 영역 생성을 각각 집계합니다. `directory_destination_unavailable`, `directory_boundary_blocked`, `directory_competing_owner`는 도착 검증 실패, 경계 검증 실패, 경쟁 인물 링크를 표시합니다. 카드에서 이름과 역할을 확인해도 독립 소속 근거가 부족하면 `insufficient_independent_evidence`를 기록합니다. 다른 수집 문서의 검증된 조직 근거가 요청 문맥에 포함되면 `affiliation.directory_cross_document_org`에 집계하며, Footer나 로고는 카드의 개인 추출 범위에 포함하지 않습니다.
+
 기존 대상 Region이 없는 도착 문서에서 이름 링크가 하나로 특정되고, 대상 소유가 명시된 문장 또는 개인 레코드의 이름·소속 필드를 찾으면 `llm_review_without_region`을 기록합니다. `linked_context_multiple_anchors`는 유입 후보 복수, `linked_context_unmatched_regions`는 대상과 일치하지 않는 Region 존재, `linked_context_competing_boundary`는 귀속 경계가 불명확한 경우입니다. `linked_context_unavailable`는 안전한 검토 문맥을 구성하지 못한 경우입니다. 인용, 독립 식별 근거와 귀속 검증을 통과하면 `llm_confirmed_minimal_scope`를 기록하며, 개별적으로 검증된 텍스트만 추출에 사용합니다.
+
+`linked_unique_destination`은 유일한 수집 문서의 최종 주소에 도달하는 대상 이름 링크가 하나라는 뜻입니다. `linked_competing_owner`는 다른 인물 링크가 같은 문서로 향하거나 도착 문서에 경쟁 소유자가 있음을, `linked_visible_name_missing`은 도착 문서의 가시 텍스트에 대상 이름이나 입증된 별칭이 없음을 표시합니다. 이름이 `script`에만 있는 프로필은 링크만으로 확정하지 않습니다. 최종 `document_statuses[].exposure_count`는 해당 문서를 원문 근거로 사용하는 검증된 Exposure 수입니다. 한 Exposure가 여러 문서를 인용하면 각 문서에서 한 번씩 집계합니다.
+
+News 합류 항목을 Identity 검토 대기열 앞에 배치합니다. People 카드와 연결 프로필도 기존 호출 한도와 시간 예산을 공유합니다.
 
 #### 로컬 집중 Identity 진단
 

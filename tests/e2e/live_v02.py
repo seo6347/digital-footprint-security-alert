@@ -118,12 +118,17 @@ def _output(stage, response):
             "visited_pages": len(set(response.attempted_source_ids)), "limit_reached": response.limit_reached,
         }
     if stage == "profiling":
+        exposure_counts = Counter(
+            source_id for exposure in response.exposures
+            for source_id in {source.source_id for source in exposure.sources}
+        )
         return {
             "sources": _counts(response.sources, "processing_status"),
             "identity_decisions": _counts(response.sources, "identity_status"),
             "document_statuses": [
                 {"document_number": number, "processing_status": source.processing_status.value,
-                 "identity_status": source.identity_status.value if source.identity_status else None}
+                 "identity_status": source.identity_status.value if source.identity_status else None,
+                 "exposure_count": exposure_counts[source.source_id]}
                 for number, source in enumerate(response.sources, 1)
             ],
             "exposures": _counts(response.exposures, "type"),

@@ -629,6 +629,91 @@ def linked_div_directory(label):
     """, "src_directory")
 
 
+def repeated_directory(fields="", *, peer_url="/src_other", peer_name="Other Person", target="/src_profile",
+                       source_id="src_directory"):
+    return document(f"""
+        <main><div class="directory">
+          <div><div><a class="label" href="{target}"><span class="local">가상인</span>
+          (<span class="first">Example</span> Person)</a><span>Research fellow</span></div>
+          {fields}<p>Email: private@example.invalid</p></div>
+          <div><div><a class="label" href="{peer_url}">{peer_name}</a>
+          <span>Graduate intern</span></div><p>University: Other University</p></div>
+          <p>Address: Fictional Street</p>
+        </div></main>
+    """, source_id)
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ("", "uncertain"),
+    ("<p>University: Example University</p>", "confirmed"),
+    ("<p>University: Example University</p><p>University: Other University</p>", "uncertain"),
+])
+def test_repeat_card_discovery_is_independent_of_its_identity_decision(gateway, fields, expected):
+    directory = repeated_directory(fields)
+    profile = document("<main><h2>Academic Profile</h2><script>const owner = '가상인';</script>"
+                       "<p>Role: Research fellow</p></main>", "src_profile")
+    result, calls, diagnostics = gateway(request_for(directory, profile), lambda _: pytest.fail("unexpected request"))
+    assert not calls
+    origin, dest = (diagnostics.document_identity[sid] for sid in ("src_directory", "src_profile"))
+    assert origin.discovery.target_anchors == origin.candidate_regions == 1
+    assert origin.discovery.region_events["directory_repeat_found"] == 1
+    assert origin.discovery.region_events["directory_region_created"] == 1
+    assert dest.incoming_anchors == dest.reasons["linked_visible_name_missing"] == 1
+    assert [source.identity_status for source in result.sources] == [expected, "uncertain"]
+    assert bool(result.exposures) == (expected == "confirmed")
+    if not fields:
+        assert origin.reasons["insufficient_independent_evidence"] == 1
+    if result.exposures:
+        assert "Research fellow" in {exposure.value for exposure in result.exposures}
+    assert all(ref.source_id == "src_directory" and not any(
+        value in ref.evidence for value in ("Other", "private@", "Fictional Street")
+    ) for exposure in result.exposures for ref in exposure.sources)
+
+
+@pytest.mark.parametrize(("competing", "expected"), [
+    ("none", "confirmed"),
+    ("directory", "uncertain"),
+    ("destination", "uncertain"),
+    ("redirect", "uncertain"),
+])
+def test_profile_link_requires_unique_owner_and_exact_final_url(gateway, competing, expected):
+    directory = repeated_directory(peer_url="/src_profile" if competing == "directory" else "/src_other")
+    profile = document(
+        "<main><h1>Academic Profile</h1><dl><dt>Name: 가상인</dt><dd>University: Example University</dd>"
+        "<dd>Role: Doctoral student</dd></dl>"
+        + ("<article><h2>Other Person</h2><p>University: Other University</p></article>"
+           if competing == "destination" else "") + "</main>", "src_profile",
+    )
+    if competing == "redirect":
+        profile = replace(profile, final_url="https://example.invalid/unlinked")
+
+    def answer(data):
+        assert data["focus"]["document_id"] == profile.source_id
+        quotes = [ref["quote"] for ref in citations(data)]
+        assert any("가상인" in quote for quote in quotes)
+        assert all("private@" not in quote and "Other Person" not in quote for quote in quotes)
+        return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+
+    result, calls, diagnostics = gateway(request_for(directory, profile), answer)
+    assert [source.identity_status for source in result.sources] == ["uncertain", expected]
+    trace = diagnostics.document_identity["src_profile"]
+    assert trace.reasons["linked_unique_destination"] == int(competing != "redirect")
+    assert trace.reasons["linked_competing_owner"] == int(competing in {"directory", "destination"})
+    assert trace.proof_validation["confirmed_scope_created"] == len(calls) == int(expected == "confirmed")
+    if result.exposures:
+        assert "Example University" in {exposure.value for exposure in result.exposures}
+    assert all(ref.source_id == profile.source_id for exposure in result.exposures for ref in exposure.sources)
+
+
+def test_directory_rejects_same_name_with_different_profile_links(gateway):
+    directory = repeated_directory("<p>University: Example University</p>", peer_name="Example Person")
+    result, calls, diagnostics = gateway(request_for(directory, document("<p>Profile</p>", "src_profile")),
+                                         lambda _: pytest.fail("ambiguous name should not be reviewed"))
+    trace = diagnostics.document_identity["src_directory"]
+    assert trace.discovery.region_events["directory_competing_owner"] == 1
+    assert not trace.candidate_regions and not calls and not result.exposures
+
+
 @pytest.mark.parametrize(("sentence", "tamper", "reason"), [
     ("Example Person is a doctoral student at Example University.", None, "llm_confirmed_minimal_scope"),
     ("Example Person is pursuing further studies at Example University.", None, "llm_proof_unverified"),
@@ -1156,6 +1241,96 @@ def confirmed_logo_answer(data):
     evidence = [ref for ref in citations(data) if citation_location(ref) in required]
     return {"identity": "confirmed", "lab_alias_matches": True, "identity_evidence": evidence,
             "organization_evidence": [organization["header_alt"], organization["footer_alt"]]}
+
+
+@pytest.mark.parametrize("organization", ["explicit", "logo", "missing_copyright", "conflict"])
+def test_people_uses_separate_organization_proof_without_importing_news_status_or_scope(gateway, organization):
+    directory = repeated_directory("<p>Lab: SDL</p>")
+    profile = document("<p>Example Person is a doctoral student at Example University.</p>", "src_profile")
+    extra = {
+        "explicit": "<p>Signal Data Laboratory (SDL) at Sample University</p>",
+        "conflict": "<p>Signal Data Laboratory (SDL) at Other University</p>",
+    }.get(organization, "")
+    org = document(f"<main><p>Public information</p></main>"
+                   f"<footer><p>{BRAND_RELATION}</p>{extra}{FOOTER_CONTACT}</footer>", "src_about")
+    (news,) = logo_review_request().documents
+
+    def answer(data):
+        payload = json.dumps(data, ensure_ascii=False)
+        assert all(private not in payload for private in (
+            "private@", "Other Person", "Fictional Street", "assets/mark.png", "example.invalid",
+        ))
+        if "focus" not in data:
+            assert "rights reserved" not in payload and BRAND_RELATION not in payload
+            return completion({"exposures": []})
+        sid = data["focus"]["document_id"]
+        if "organization_context" in data:
+            proposed = confirmed_logo_answer(data)
+            if sid == directory.source_id and organization == "missing_copyright":
+                copyright = {citation_location(ref) for ref in
+                             data["organization_context"]["required_text_evidence"]["copyright"]}
+                proposed["identity_evidence"] = [ref for ref in proposed["identity_evidence"]
+                                                 if citation_location(ref) not in copyright]
+            elif sid == news.source_id:
+                proposed["identity"] = "uncertain"
+            return completion(proposed)
+        if sid == news.source_id:
+            return completion({"identity": "uncertain", "identity_evidence": citations(data)})
+        return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(request_for(directory, profile, org, news), answer)
+    confirmed = organization in {"explicit", "logo"}
+    assert [source.identity_status for source in result.sources] == [
+        "confirmed" if confirmed else "uncertain", "confirmed", "uncertain", "uncertain",
+    ]
+    trace = diagnostics.document_identity[directory.source_id]
+    assert trace.affiliation["directory_cross_document_org"] == int(organization != "conflict")
+    assert trace.proof_validation["confirmed_scope_created"] == int(confirmed)
+    assert trace.proof_validation["copyright_missing"] == int(organization == "missing_copyright")
+    if organization != "conflict":
+        assert calls[0][1]["focus"]["document_id"] == news.source_id
+    origins = {ref.source_id for exposure in result.exposures for ref in exposure.sources}
+    assert origins == ({"src_directory", "src_profile"} if confirmed else {"src_profile"})
+    assert all(not any(fragment in ref.evidence for fragment in (
+        BRAND_RELATION, BRAND_COPYRIGHT, "Other Person", "private@", "Fictional Street"
+    )) for exposure in result.exposures for ref in exposure.sources)
+
+
+@pytest.mark.parametrize("deadline", [False, True])
+def test_existing_news_gets_review_before_linked_profiles_and_new_cards_under_same_budget(gateway, monkeypatch, deadline):
+    (news,) = logo_review_request().documents
+    directories, profiles = [], []
+    real_monotonic = pipeline.monotonic
+    elapsed = 0
+    monkeypatch.setattr(pipeline, "monotonic", lambda: real_monotonic() + elapsed)
+    for number in range(pipeline.IDENTITY_CALLS):
+        sid = f"src_profile_{number}"
+        directories.append(repeated_directory("<p>Lab: SDL</p>", target=f"/{sid}",
+                                              source_id=f"src_directory_{number}"))
+        profiles.append(document("<p>Example Person is a doctoral student at Example University.</p>", sid))
+
+    def answer(data):
+        nonlocal elapsed
+        if "joining_context" in data and "focus" in data:
+            if deadline:
+                elapsed = pipeline.IDENTITY_SECONDS
+            return completion(confirmed_logo_answer(data))
+        if "focus" in data:
+            assert data["focus"]["document_id"].startswith("src_profile_")
+            return completion({"identity": "confirmed", "identity_evidence": citations(data)})
+        return completion({"exposures": []})
+
+    with pipeline.verified_organization_aliases(["Sample University"]):
+        result, calls, diagnostics = gateway(request_for(*directories, *profiles, news), answer)
+    assert calls[0][1]["focus"]["document_id"] == news.source_id
+    assert diagnostics.calls == {"identity": 1 if deadline else pipeline.IDENTITY_CALLS, "extraction": 1}
+    assert diagnostics.document_identity[news.source_id].proof_validation["confirmed_scope_created"] == 1
+    assert diagnostics.document_identity[directories[0].source_id].reasons["budget_exhausted"] == 1
+    assert result.sources[-1].identity_status == "confirmed"
+    assert any(exposure.value == "Undergraduate Intern" and any(
+        ref.source_id == news.source_id for ref in exposure.sources
+    ) for exposure in result.exposures)
 
 
 def test_logo_evidence_needs_hybrid_review_and_never_enters_st5(gateway, monkeypatch, offline_async_runner):

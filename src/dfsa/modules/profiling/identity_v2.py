@@ -125,6 +125,7 @@ class Region:
     fields: tuple[Field, ...]
     minimal: bool = False
     joining: Joining | None = None
+    directory_card: bool = False
 
 
 @dataclass(frozen=True)
@@ -473,7 +474,7 @@ def _news_record(tree, unit, known_names, expected, by_block):
                   (Field("role", item["role"], unit.indices),), minimal=True, joining=joining)
 
 
-def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
+def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=(), final_documents=None):
     by_block = {}
     for unit in tree.units:
         by_block.setdefault(unit.block_id, []).append(unit)
@@ -613,6 +614,8 @@ def discover(tree, subject, known_names, diagnostic=None, *, acquired_urls=()):
                               anchor.indices, fields))
         if events is not None:
             events["created"] += 1
+    if final_documents and not any(region.name in known_names for region in regions):
+        regions.extend(_directory_records(tree, known_names, expected, by_block, final_documents, diagnostic))
     return tuple(regions)
 
 
@@ -989,7 +992,7 @@ def proof(subject, region, local, context, cited, organizations=None):
 
 
 def _link_destination(doc, link):
-    if dict(link.attributes).get("href") != link.href:
+    if [value for key, value in link.attributes if key == "href"] != [link.href]:
         return None
     try:
         destination = urldefrag(urljoin(doc.final_url, link.href)).url
@@ -1001,13 +1004,17 @@ def _link_destination(doc, link):
     return None
 
 
-def _named_link_label(doc, link, names):
+def _original_link_labels(doc, link):
     refs = references(doc, link.text_indices)
     raw = "".join(doc.texts[i].raw_text for i in link.text_indices)
     if (not refs or link.text != raw
             or any(not check_reference({doc.source_id: doc}, ref).quote_matches for ref in refs)):
-        return None
-    return next((value for value in (raw, " ".join(ref.quote for ref in refs))
+        return ()
+    return raw, " ".join(ref.quote for ref in refs)
+
+
+def _named_link_label(doc, link, names):
+    return next((value for value in _original_link_labels(doc, link)
                  if _known_display_name(value, names)), None)
 
 
@@ -1015,15 +1022,149 @@ def _named_link(doc, link, names):
     return _named_link_label(doc, link, names) is not None
 
 
-def candidate_anchors(tree, names, destinations):
+def _visible_links(tree):
     doc = tree.document
     visible = {i for unit in tree.units for i in unit.indices}
     for link in doc.links:
-        matches = destinations.get(_link_destination(doc, link), ())
-        if (len(matches) != 1 or matches[0] == doc.source_id
-                or not set(link.text_indices) <= visible
+        destination = _link_destination(doc, link)
+        if (destination is None or not set(link.text_indices) <= visible
                 or any(not tree.inside(doc.texts[i].block_id, link.block_id) for i in link.text_indices)):
             continue
+        block = tree.blocks[link.block_id]
+        if block.tag != "a" or block.attributes == link.attributes:
+            yield link, destination
+
+
+def _acquired_links(tree, destinations):
+    for link, destination in _visible_links(tree):
+        matches = destinations.get(destination, ())
+        if len(matches) == 1 and matches[0] != tree.document.source_id:
+            yield link, matches[0]
+
+
+def _link_owner(labels):
+    for label in labels:
+        label = " ".join(label.split())
+        if (not label or _generic_heading(_normalize(label)) or _ROLE_VALUE.fullmatch(label)
+                or re.fullmatch(r"(?:(?:view|read|open|visit) )?(?:profile|bio|biography|details)|"
+                                r"(?:read|learn) more|프로필 보기|더 보기", label, re.I)
+                or organization_subtype("", label)):
+            continue
+        if pair := _name_pair(label):
+            return frozenset(pair)
+        if _LATIN_NAME.fullmatch(label) or _HANGUL_NAME.fullmatch(label):
+            return frozenset({_normalize(label)})
+    return frozenset()
+
+
+def _person_links(tree, links):
+    for link, destination in links:
+        labels = _original_link_labels(tree.document, link)
+        if owners := _link_owner(labels):
+            yield link, destination, labels, owners
+
+
+def directory_link_owners(tree, destinations):
+    """Index verified visible person-like links to distinguish competing owners."""
+    return _person_links(tree, _acquired_links(tree, destinations))
+
+
+def _directory_records(tree, names, expected, by_block, destinations, diagnostic):
+    doc = tree.document
+    links = tuple(_person_links(tree, _visible_links(tree)))
+    named = [(link, url, label) for link, url, labels, _ in links
+             if (label := next((value for value in labels if _known_display_name(value, names, expected)), None))]
+    if not named:
+        return
+    events = diagnostic.region_events if diagnostic else Counter()
+    targets = [(link, url, label) for link, url, label in named
+               if len(destinations.get(url, ())) == 1 and destinations[url][0] != doc.source_id]
+    if not targets:
+        events["directory_destination_unavailable"] += 1
+        return
+    events["directory_unique_destination"] += len(targets)
+    if len(targets) != 1:
+        events["directory_competing_owner"] += 1
+        return
+    link, destination, label = targets[0]
+    display_names = names | set(_name_pair(label) or ())
+    if any(peer is not link and (url == destination or not owners.isdisjoint(display_names))
+           for peer, url, _, owners in links):
+        events["directory_competing_owner"] += 1
+        return
+    indices = tuple(ref.text_id for ref in references(doc, link.text_indices))
+    authority = urlsplit(destination).netloc.lower()
+    for root in tree.paths[link.block_id]:
+        block = tree.blocks[root]
+        if _shared_container(block) or _chrome(block) or block.tag in {"main", "body", "html", "document"}:
+            break
+        if block.tag != "div":
+            continue
+        # Relative tag paths compare sibling cards without depending on CSS or URLs.
+        def card_path(node):
+            path = tree.paths[node]
+            return tuple(tree.blocks[bid].tag for bid in path[:path.index(block.parent_id)])
+
+        shape = card_path(link.block_id)
+        if not any(
+            peer is not link and urlsplit(url).netloc.lower() == authority
+            and block.parent_id in tree.paths[peer.block_id] and root not in tree.paths[peer.block_id]
+            and card_path(peer.block_id) == shape
+            for peer, url, _, _ in links
+        ):
+            continue
+        events["directory_repeat_found"] += 1
+        descendants = tree.descendants[root]
+        if (any(peer is not link and peer.block_id in descendants for peer, _, _, _ in links)
+                or any(bid != root and (
+                    _chrome(tree.blocks[bid]) or _person(tree.blocks[bid]) or _shared_container(tree.blocks[bid])
+                    or tree.blocks[bid].tag in {"article", "li", "tr", "address"} or bid in tree.named_lists
+                ) for bid in descendants)):
+            break
+        fields = []
+        for unit in tree.units:
+            if unit.block_id not in descendants:
+                continue
+            if set(unit.indices).intersection(indices):
+                remaining = tuple(i for i in unit.indices if i not in indices and doc.texts[i].raw_text.strip())
+                raw = "".join(doc.texts[i].raw_text for i in remaining).strip()
+                if _ROLE_VALUE.fullmatch(raw):
+                    fields.append(Field("role", raw, remaining))
+                elif raw:
+                    break
+                continue
+            field = _field(tree, unit, by_block)
+            if (tree.blocks[unit.block_id].tag in _HEADINGS
+                    or field and (field.label in _NAME_LABELS | _ALIAS_LABELS
+                                  or _PERSON_STATEMENT.fullmatch(field.value))):
+                break
+            if field and field.label in _ORG_LABELS | _LAB_LABELS:
+                if field.label in _LAB_LABELS or organization_subtype(field.label, field.value) == "laboratory":
+                    if not _laboratory_value(field.value) or _NON_ORGANIZATION.search(field.value):
+                        break
+                fields.append(field)
+            elif field and field.label in {"role", "title", ""} and _ROLE_VALUE.fullmatch(field.value):
+                fields.append(field if field.label else replace(field, label="role"))
+            elif field and not field.label and _link_owner((field.value,)):
+                break
+        else:
+            if not fields:
+                continue
+            events["directory_region_created"] += 1
+            if diagnostic:
+                diagnostic.target_anchors += 1
+                diagnostic.name_present = True
+            name = _known_display_name(label, names, expected)
+            yield Region(doc.source_id, link.block_id, root, name, indices,
+                         (Field("name", label, indices), *fields), minimal=True, directory_card=True)
+            return
+        break
+    events["directory_boundary_blocked"] += 1
+
+
+def candidate_anchors(tree, names, destinations):
+    doc = tree.document
+    for link, destination in _acquired_links(tree, destinations):
         if (label := _named_link_label(doc, link, names)) is not None:
             pair = _name_pair(label)
             alias = None
@@ -1033,7 +1174,7 @@ def candidate_anchors(tree, names, destinations):
                         or {"and", "or", "with"}.intersection(alternative.split())):
                     continue
                 alias = _link(doc, "alias", *pair, link.text_indices)
-            yield CandidateAnchor(matches[0], references(doc, link.text_indices), alias)
+            yield CandidateAnchor(destination, references(doc, link.text_indices), alias)
 
 
 @dataclass(frozen=True)
@@ -1045,6 +1186,8 @@ class LinkedReview:
 
 def region_origin(tree, region):
     block = tree.blocks[region.anchor]
+    if region.directory_card:
+        return "person_entry"
     anchor = next((field for field in region.fields if field.indices == region.anchor_indices), None)
     if (anchor and anchor.label in _NAME_LABELS | {"author", "speaker"}) or _property(block, "name"):
         return "explicit_name_field"
@@ -1053,6 +1196,12 @@ def region_origin(tree, region):
     if block.tag not in _HEADINGS:
         return "named_statement"
     return "heading_only" if _generic_heading(region.name) else "unresolved_heading"
+
+
+def competing_profile_owner(tree, regions, names):
+    return any(region.name not in names and region_origin(tree, region) in {
+        "explicit_name_field", "person_entry", "named_statement",
+    } for region in regions)
 
 
 def _generic_heading(title):

@@ -333,6 +333,7 @@ def test_seeded_profiling_runs_real_explorer_parser_and_hybrid(seeded_live, caps
     assert len(profiling.documents) == 2 and any("Signal Data Laboratory" in t.raw_text
                                                 for t in profiling.documents[1].texts)
     output = report["stages"]["profiling"]["output"]
+    assert [document["exposure_count"] for document in output["document_statuses"]] == [0, 0 if tamper else 2]
     diagnostics = output["diagnostics"]
     proof = next(doc["proof_validation"] for doc in diagnostics["identity_documents"] if doc["proof_validation"])
     assert proof["answer_confirmed"] == 1

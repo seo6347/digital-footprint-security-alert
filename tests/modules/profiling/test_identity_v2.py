@@ -1,10 +1,13 @@
 from dataclasses import replace
 
+import pytest
+
 from dfsa.contracts.common import IdentityStatus, Subject
 from dfsa.modules.explorer._types import FetchedHTML
 from dfsa.modules.explorer.parsing import parse_html
 from dfsa.modules.profiling.identity_v2 import (
-    aliases, context_links, discover, index_document, local_status, matching_footer_links, proof, references, region_links,
+    Discovery, aliases, context_links, discover, index_document, local_status, matching_footer_links, proof,
+    references, region_links,
 )
 from dfsa.modules.profiling.llm_tasks import ImageAltReference, check_image_alt, check_reference, image_attributes
 
@@ -14,6 +17,47 @@ SUBJECT = Subject(name="Example Person", organization="Example University")
 def document(html, source_id="src_1"):
     url = f"https://example.invalid/{source_id}"
     return parse_html(FetchedHTML(source_id, url, url, html.encode(), "text/html", "utf-8", 200))
+
+
+@pytest.mark.parametrize(("target_attrs", "peer", "inside", "destinations", "expected"), [
+    ('href="/profile"', True, "", ("profile",), "directory_region_created"),
+    ('href="/profile"', False, "", ("profile",), "directory_boundary_blocked"),
+    ('href="/profile"', True, '<a href="/uncrawled">Other Person</a>', ("profile",), "directory_boundary_blocked"),
+    ('href="/profile"', True, '<p>Name: Other Person</p>', ("profile",), "directory_boundary_blocked"),
+    ('href="/profile"', True, '<div>Other Person</div>', ("profile",), "directory_boundary_blocked"),
+    ('href="/profile"', True, "", ("profile", "duplicate"), "directory_destination_unavailable"),
+    ('href="/profile"', True, "", (), "directory_destination_unavailable"),
+    ('href="/profile" href="/profile"', True, "", ("profile",), None),
+])
+def test_directory_card_discovery_checks_exact_boundary_and_unique_acquired_target(
+    target_attrs, peer, inside, destinations, expected,
+):
+    other_card = (
+        '<div><div><a class="label" href="/other">Peer Person</a><span>Graduate intern</span>'
+        '</div><p>University: Other University</p></div>'
+    ) if peer else ""
+    doc = document(f"""
+        <main><div class="directory"><div><div><a class="label" {target_attrs}>
+        <span class="first">Example</span> Person</a><span>Research fellow</span>
+        </div><p>University: Example University</p>{inside}</div>{other_card}
+        <p>Role: Professor</p></div></main>
+    """)
+    tree, diagnostic = index_document(doc), Discovery()
+    regions = discover(tree, SUBJECT, aliases(SUBJECT, ()), diagnostic,
+                       final_documents={"https://example.invalid/profile": destinations})
+    if expected:
+        assert diagnostic.region_events[expected] == 1
+    if expected != "directory_region_created":
+        assert not any(card.directory_card for card in regions) and not diagnostic.target_anchors
+        return
+    (card,) = regions
+    assert card.directory_card and card.minimal and diagnostic.target_anchors == 1
+    assert dict(tree.blocks[tree.blocks[card.root].parent_id].attributes)["class"] == "directory"
+    assert {(field.label, field.value.strip()) for field in card.fields} == {
+        ("name", "Example Person"), ("role", "Research fellow"), ("university", "Example University"),
+    }
+    assert all(check_reference({doc.source_id: doc}, ref).quote_matches
+               for field in card.fields for ref in references(doc, field.indices))
 
 
 def test_image_attribute_evidence_checks_document_block_and_original_span():
