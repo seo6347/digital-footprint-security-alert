@@ -45,9 +45,10 @@ def test_image_start_tag_provenance_preserves_image_block_and_text_policy():
                 f'<footer>{footer}</footer>')
     images = [block for block in doc.blocks if block.tag == "img"]
     assert len(images) == 2
-    assert [doc.html_text[slice(*block.image_start_tag_span)] for block in images] == [header, footer]
+    tags = parsing.original_evidence_tags(doc)
+    assert [doc.html_text[slice(*tags.images[block.block_id])] for block in images] == [header, footer]
     assert [dict(block.attributes)["alt"] for block in images] == ["SDL-EU", "Signal Data Laboratory @ EU"]
-    assert all(block.image_start_tag_span is None for block in doc.blocks if block.tag != "img")
+    assert tags.images.keys() == {block.block_id for block in images}
     assert [text.raw_text for text in doc.texts] == ["Visible"]
 
 

@@ -9,6 +9,8 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from dfsa._documents import ParsedDocument
+
+from ._provenance import check_bound_text, original_image_span
 from dfsa.contracts.common import ExposureType, IdentityStatus, NonEmpty
 from dfsa.contracts.profiling import _SUBTYPES
 
@@ -115,6 +117,8 @@ def check_reference(documents: dict[str, ParsedDocument], reference: Reference) 
     if (document is None or document.source_id != reference.document_id
             or not 0 <= reference.text_id < len(document.texts)):
         return ReferenceCheck(False, False)
+    if (bound := check_bound_text(document, reference)) is not None:
+        return ReferenceCheck(*bound)
     unit = document.texts[reference.text_id]
     if (unit.block_id != reference.block_id or not 0 <= unit.block_id < len(document.blocks)
             or document.blocks[unit.block_id].block_id != unit.block_id
@@ -140,9 +144,10 @@ def image_attributes(document: ParsedDocument, block_id: int) -> tuple[str, str]
     if not 0 <= block_id < len(document.blocks):
         return None
     block = document.blocks[block_id]
-    if block.block_id != block_id or block.tag != "img" or block.image_start_tag_span is None:
+    span = original_image_span(document, block_id)
+    if block.block_id != block_id or block.tag != "img" or span is None:
         return None
-    start, end = block.image_start_tag_span
+    start, end = span
     if not 0 <= start < end <= len(document.html_text):
         return None
     source = document.html_text[start:end]

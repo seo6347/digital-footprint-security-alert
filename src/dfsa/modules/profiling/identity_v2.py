@@ -12,6 +12,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 from dfsa.contracts.common import IdentityStatus
 from dfsa.modules.explorer._types import FetchProblem
 
+from ._provenance import link_has_original_href, original_link_image_alts
 from ._structure import _HEADINGS, _INLINE, _Document, _chrome, _footer, _name, _normalize, _person, _property
 from .llm_tasks import ImageAltReference, Reference, check_reference, image_attributes, valid_email_value
 
@@ -1001,7 +1002,7 @@ def proof(subject, region, local, context, cited, organizations=None):
 
 
 def _link_destination(doc, link, *, scope=None):
-    if [value for key, value in link.attributes if key == "href"] != [link.href]:
+    if not link_has_original_href(doc, link):
         return None
     try:
         if not urlsplit(link.href).scheme and re.search(r"<base\b", doc.html_text, re.I):
@@ -1041,6 +1042,7 @@ def _visible_links(tree):
     for link in doc.links:
         destination = _link_destination(doc, link)
         if (destination is None or not set(link.text_indices) <= visible
+                or any(_chrome(tree.blocks[bid]) for bid in tree.paths[link.block_id])
                 or any(not tree.inside(doc.texts[i].block_id, link.block_id) for i in link.text_indices)):
             continue
         block = tree.blocks[link.block_id]
@@ -1080,9 +1082,25 @@ def _person_links(tree, links):
             yield link, destination, labels, owners
 
 
+def _image_link_owners(document, link):
+    labels = original_link_image_alts(document, link)
+    owners = set()
+    for values in labels:
+        if len(values) > 1:
+            return None
+        if values and values[0]:
+            owners.update(_link_owner(values))
+    return frozenset(owners)
+
+
 def directory_link_owners(tree, destinations):
     """Index verified visible person-like links to distinguish competing owners."""
-    return _person_links(tree, _acquired_links(tree, destinations))
+    for link, destination in _acquired_links(tree, destinations):
+        labels = _original_link_labels(tree.document, link)
+        image_owners = _image_link_owners(tree.document, link)
+        owners = _link_owner(labels) | (image_owners or frozenset())
+        if owners:
+            yield link, destination, labels, owners
 
 
 def _directory_nested_boundaries(tree, root):
@@ -1126,10 +1144,12 @@ def _directory_card(tree, names, expected, destinations, events, structure):
         events["directory_competing_owner"] += 1
         return None, None
     events["directory_unique_destination"] += 1
-    link, destination, label = targets[0]
+    link, _, label = targets[0]
+    destination = _link_destination(doc, link, scope=tree.scope)
     display_names = names | set(_name_pair(label) or ())
-    if any(peer is not link and (url == destination or not owners.isdisjoint(display_names))
-           for peer, url, _, owners in links):
+    if any(peer is not link and (_link_destination(doc, peer, scope=tree.scope) == destination
+                                 or not owners.isdisjoint(display_names))
+           for peer, _, _, owners in links):
         events["directory_competing_owner"] += 1
         return None, None
     indices = tuple(ref.text_id for ref in references(doc, link.text_indices))
@@ -1178,6 +1198,14 @@ def _directory_card(tree, names, expected, destinations, events, structure):
                 "decision": "blocked",
             }
             structure.append(row)
+        image_conflict = any(
+            (owners := _image_link_owners(doc, peer)) is None or bool(owners - display_names)
+            for peer in doc.links
+            if peer.block_id in descendants and _link_destination(doc, peer, scope=tree.scope) == destination
+        )
+        if image_conflict:
+            _directory_note(events, row, "competing_image_owner")
+            break
         blocked = "nested_person_link" if additional else next(iter(nested), None)
         if blocked:
             _directory_note(events, row, blocked)

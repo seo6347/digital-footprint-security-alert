@@ -137,6 +137,36 @@ def test_asymmetric_cards_and_split_bilingual_name_with_an_image_link():
     assert not discover(index_document(doc, scope=other_scope), subject, names, **options)
 
 
+@pytest.mark.parametrize("image", [
+    '<img src="/portrait" alt="Other Person">',
+    '<img src="/portrait" alt="Example Person" alt="Other Person">',
+])
+def test_image_link_cannot_supply_a_competing_or_ambiguous_owner(image):
+    doc = document(f"""
+        <main><section><a href="/profile">{image}</a><a href="/profile">Example Person</a>
+        <p>University: Example University</p></section>
+        <section><a href="/peer">Peer Person</a></section></main>
+    """)
+    trace = Discovery()
+    assert not discover(index_document(doc, scope=SITE_SCOPE), SUBJECT, aliases(SUBJECT, ()), trace,
+                        final_documents={"https://example.invalid/profile": ("profile",)})
+    assert trace.region_events["directory_competing_image_owner"] == 1
+
+
+def test_consistently_forged_link_fields_do_not_replace_the_original_href():
+    doc = document('<main><a href="/original">Example Person</a></main>')
+    (link,) = doc.links
+    forged = replace(link, href="/other", attributes=(("href", "/other"),))
+    altered = replace(doc, links=(forged,))
+    from dfsa.modules.profiling._provenance import link_has_original_href, request_evidence
+
+    with request_evidence((doc,)):
+        assert link_has_original_href(doc, link)
+        assert not link_has_original_href(altered, forged)
+    with request_evidence((altered,)):
+        assert not link_has_original_href(altered, forged)
+
+
 def test_image_attribute_evidence_checks_document_block_and_original_span():
     doc = document('<header><img class="mark" src="/mark.png" alt="SDL-EU"></header>'
                    '<footer><img class="mark" src="/mark.png" alt="Signal Data Laboratory &#64; EU">'
@@ -150,8 +180,7 @@ def test_image_attribute_evidence_checks_document_block_and_original_span():
     assert not check_image_alt({doc.source_id: doc}, ref.model_copy(update={"quote": "different"}))
     assert image_attributes(doc, duplicate.block_id) is None
     for changed in (
-        replace(footer, image_start_tag_span=(0, len(doc.html_text) + 1)),
-        replace(footer, image_start_tag_span=header.image_start_tag_span),
+        replace(footer, block_id=header.block_id),
         replace(footer, attributes=tuple((key, "/other.png" if key == "src" else value)
                                          for key, value in footer.attributes)),
         replace(footer, tag="div"),
@@ -159,6 +188,8 @@ def test_image_attribute_evidence_checks_document_block_and_original_span():
         blocks = list(doc.blocks)
         blocks[footer.block_id] = changed
         assert not check_image_alt({doc.source_id: replace(doc, blocks=tuple(blocks))}, ref)
+    moved = replace(doc, html_text=doc.html_text.replace('Signal Data Laboratory &#64; EU', 'Wrong'))
+    assert not check_image_alt({moved.source_id: moved}, ref)
 
 
 def test_footer_relationship_and_separate_lab_alias_require_both_original_citations():

@@ -18,6 +18,7 @@ from dfsa.modules.explorer.transport import SiteScope
 
 from . import extraction_v2 as extraction
 from . import identity_v2 as identity
+from ._provenance import request_evidence
 from ._structure import _normalize, _person
 from .llm_adapter import (
     CALL_SECONDS, DEFAULT_TOKENS, MAX_REQUEST_BYTES, SESSION_SECONDS, MindlogicSession,
@@ -969,6 +970,8 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
             code = blocked
         if code is None and (diagnostics.calls[task] >= maximum or task in expired or monotonic() >= deadline):
             code = "budget_exhausted"
+        if code is None and any(not check_reference(documents, ref).quote_matches for ref in job.refs):
+            code = "invalid_reference"
         if code is None and len(encode_request(prompt, job.payload, schema, model, tokens)) > MAX_REQUEST_BYTES:
             code = "request_too_large"
         if code is not None:
@@ -1116,10 +1119,13 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
 
 def run_profiling(request: ProfilingRequest) -> ProfilingResponse:
     request = ProfilingRequest.model_validate(request)
+    with request_evidence(request.documents):
+        return _profile(request)
+
+
+def _profile(request):
     scope = _site_scope()
     trees = {doc.source_id: identity.index_document(doc, scope=scope) for doc in request.documents}
-    if len(trees) != len(request.documents):
-        raise ValueError("Duplicate profiling document source_id")
     diagnostics = Diagnostics()
     organizations = frozenset(_normalize(value) for value in (request.subject.organization, *_ORGANIZATION_ALIASES.get()))
     outcomes, other_names, pending = _prepare(request, trees, diagnostics, organizations)

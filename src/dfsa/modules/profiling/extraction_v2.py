@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from dfsa.contracts.common import ExposureType
 from dfsa.contracts.profiling import Exposure, ExposureSource
 
+from ._provenance import link_has_original_href
 from ._structure import _HEADINGS, _normalize
 from .identity_v2 import (
     Joining, _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references, standalone_profile,
@@ -201,7 +202,7 @@ def _account_link_matches(doc, field):
         return True  # A platform-labeled visible handle is explicit by itself.
     try:
         return all(
-            (parts := urlsplit(link.href)).scheme == "https"
+            link_has_original_href(doc, link) and (parts := urlsplit(link.href)).scheme == "https"
             and parts.netloc.casefold() in {"github.com", "www.github.com"}
             and not parts.query and not parts.fragment
             and parts.path.rstrip("/") == f"/{field.value.removeprefix('@')}"
