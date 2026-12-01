@@ -67,8 +67,17 @@ class SerpApiProvider:
         if timeout <= 0:
             raise ValueError("timeout must be greater than zero.")
 
+        no_cache = os.getenv("DFSA_SERPAPI_NO_CACHE", "").strip().casefold()
+        if no_cache not in {"", "0", "false", "1", "true"}:
+            raise SearchProviderError(
+                "SEARCH_INVALID_CONFIG",
+                "DFSA_SERPAPI_NO_CACHE must be unset or set to 0, false, 1, or true.",
+                retryable=False,
+            )
+
         self._api_key = key.strip()
         self._timeout = timeout
+        self._no_cache = no_cache in {"1", "true"}
 
     def search(self, query: str) -> list[ProviderResult]:
         """Run one search request and return organic results.
@@ -90,6 +99,8 @@ class SerpApiProvider:
             "gl": "kr",
             "api_key": self._api_key,
         }
+        if self._no_cache:
+            params["no_cache"] = "true"
 
         request = Request(
             f"{SERPAPI_ENDPOINT}?{urlencode(params)}",

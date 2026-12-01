@@ -70,9 +70,16 @@ def test_search_returns_results(client, mock_urlopen, success_data):
     ]
 
 
-def test_search_sends_expected_parameters(
-    client, mock_urlopen, success_data
-):
+@pytest.mark.parametrize(("setting", "no_cache"), [
+    (None, False), ("", False), ("0", False), (" false ", False),
+    ("1", True), (" TrUE ", True),
+])
+def test_search_sends_expected_parameters(setting, no_cache, monkeypatch, mock_urlopen, success_data):
+    if setting is None:
+        monkeypatch.delenv("DFSA_SERPAPI_NO_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("DFSA_SERPAPI_NO_CACHE", setting)
+    client = SerpApiProvider(api_key="test-secret-key", timeout=15.0)
     set_json_response(mock_urlopen, success_data)
 
     client.search('  "홍길동" "숭실대학교"  ')
@@ -93,9 +100,25 @@ def test_search_sends_expected_parameters(
         "hl": ["ko"],
         "gl": ["kr"],
         "api_key": ["test-secret-key"],
+        **({"no_cache": ["true"]} if no_cache else {}),
     }
     assert kwargs["timeout"] == 15.0
     assert request.get_header("Accept") == "application/json"
+
+
+def test_invalid_no_cache_setting_does_not_request_or_expose_input(monkeypatch, mock_urlopen, capsys, caplog):
+    monkeypatch.setenv("DFSA_SERPAPI_NO_CACHE", "synthetic-person@example.invalid")
+    monkeypatch.setenv("SERPAPI_API_KEY", "synthetic-private-key")
+
+    with pytest.raises(SearchProviderError) as exc_info:
+        SerpApiProvider()
+
+    assert exc_info.value.code == "SEARCH_INVALID_CONFIG"
+    assert exc_info.value.retryable is False
+    assert str(exc_info.value) == "DFSA_SERPAPI_NO_CACHE must be unset or set to 0, false, 1, or true."
+    mock_urlopen.assert_not_called()
+    assert capsys.readouterr() == ("", "")
+    assert not caplog.records
 
 
 def test_provider_reads_environment_key(monkeypatch, mock_urlopen):
