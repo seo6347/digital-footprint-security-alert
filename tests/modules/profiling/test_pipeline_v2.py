@@ -1,5 +1,6 @@
 
 import json
+from contextvars import copy_context
 from dataclasses import replace
 
 import httpx
@@ -696,6 +697,86 @@ def test_repeat_card_discovery_is_independent_of_its_identity_decision(gateway, 
     assert all(ref.source_id == "src_directory" and not any(
         value in ref.evidence for value in ("Other", "private@", "Fictional Street")
     ) for exposure in result.exposures for ref in exposure.sources)
+
+
+DIRECTORY_REVIEW_TEXT = " Worked on a lab project at Example University"
+
+
+def directory_review_request(text):
+    directory = document(f"""<main><div>
+      <a href="/src_profile">Example Person</a>{text}<p>Email: private@example.invalid</p></div>
+      <div><a href="/src_other">Other Person</a><p>University: Other University</p></div>
+      <footer>Example University</footer></main>""", "src_directory")
+    return request_for(directory, document("<p>Welcome.</p>", "src_profile"))
+
+
+@pytest.mark.parametrize(("tamper", "failure"), [
+    (None, "identity_proof_failed"),
+    ("quote", "text_original_mismatch"),
+    ("unsent", "text_ref_id_mismatch"),
+])
+def test_directory_context_reaches_review_without_creating_independent_proof(gateway, tamper, failure):
+    request = directory_review_request(DIRECTORY_REVIEW_TEXT)
+
+    def answer(data):
+        evidence = citations(data)
+        assert [ref["quote"] for ref in evidence] == ["Example Person", DIRECTORY_REVIEW_TEXT]
+        assert all(ref["document_id"] == "src_directory" for ref in evidence)
+        if tamper == "quote":
+            evidence[-1]["quote"] = "Fabricated organization statement"
+        elif tamper == "unsent":
+            directory = request.documents[0]
+            index, unit = next((i, unit) for i, unit in enumerate(directory.texts) if "Other University" in unit.raw_text)
+            evidence[-1] = {"document_id": directory.source_id, "block_id": unit.block_id,
+                            "text_id": index, "quote": unit.raw_text}
+        return completion({"identity": "confirmed", "identity_evidence": evidence})
+
+    result, calls, diagnostics = gateway(request, answer)
+    trace = diagnostics.document_identity["src_directory"]
+    assert len(calls) == 1
+    assert trace.reasons["directory_context_review"] == trace.reasons["llm_review_eligible"] == 1
+    assert trace.affiliation["independent_proof"] == trace.affiliation["shareable_proof"] == 0
+    assert trace.proof_validation[failure] == 1
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+@pytest.mark.parametrize("text", [
+    " Example University",
+    " Visiting Researcher",
+    " Worked on a lab project with Other Person at Example University",
+    " Unknown Visitor worked on a lab project at Example University",
+    " Worked on a lab project at Example University private@example.invalid",
+    " Not affiliated with Example University",
+    "<p>Worked on a lab project at Example University</p>",
+    '<a href="/about">Worked on a lab project at Example University</a>',
+    DIRECTORY_REVIEW_TEXT,
+])
+def test_directory_review_requires_local_safe_verified_context(gateway, text):
+    request = directory_review_request(text)
+    if text == DIRECTORY_REVIEW_TEXT:
+        directory, profile = request.documents
+        units = tuple(replace(unit, end=unit.end - 1) if unit.raw_text == text else unit for unit in directory.texts)
+        request = request_for(replace(directory, texts=units), profile)
+    result, calls, _ = gateway(request, lambda _: pytest.fail("Unexpected Gateway call"))
+    assert not calls
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+def test_new_directory_candidate_preserves_gateway_free_preflight_and_rule_only(monkeypatch, offline_async_runner):
+    request = directory_review_request(DIRECTORY_REVIEW_TEXT)
+    diagnostics = []
+    monkeypatch.setenv("DFSA_LLM_API_KEY", "synthetic-test-only")
+    monkeypatch.setattr(pipeline.MindlogicSession, "from_env", lambda **kwargs: pytest.fail("Gateway initialized"))
+    monkeypatch.setattr(pipeline.asyncio, "run", lambda coro: offline_async_runner.run(coro, context=copy_context()))
+    with pipeline.local_identity_diagnostics(diagnostics.append):
+        preview = pipeline.run_profiling(request)
+    rule_only = pipeline.run_profiling(request)
+    assert not diagnostics[0].calls
+    trace = diagnostics[0].document_identity["src_directory"]
+    assert trace.reasons["directory_context_review"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+    assert preview.status == "success" and rule_only.status == "partial_success"
+    for result in (preview, rule_only):
+        assert result.sources[0].identity_status == "uncertain" and not result.exposures
 
 
 @pytest.mark.parametrize("tail,field,expected,evidence", [

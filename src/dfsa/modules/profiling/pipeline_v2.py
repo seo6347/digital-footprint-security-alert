@@ -181,6 +181,7 @@ class IdentityCandidate:
     context: tuple[identity.Link, ...] = ()
     linked_scope: Region | None = None
     organization: identity.OrganizationReview | None = None
+    directory_context_only: bool = False
 
     @property
     def response_format(self):
@@ -315,6 +316,37 @@ def _region_identity(subject, tree, region, organizations):
         tuple(identity.cited_affiliations(tree.document, region, prose, standalone=standalone)),
         standalone, identity.disambiguates(subject, region, verified, organizations),
     )
+
+
+def _directory_review_context(tree, region, organizations, other_names):
+    """Use one organization-bearing text unit adjacent to a verified directory name link."""
+    document = tree.document
+    links = [link for link in document.links if tree.inside(link.block_id, region.root)]
+    if len(links) != 1 or links[0].block_id != region.anchor:
+        return ()
+    for unit in tree.units:
+        if region.anchor_indices[-1] not in unit.indices or not tree.local(unit, region.root):
+            continue
+        refs = identity.references(document, unit.indices)
+        if tuple(ref.text_id for ref in refs[:-1]) != region.anchor_indices:
+            continue
+        ref = refs[-1]
+        name_end = document.texts[region.anchor_indices[-1]].end
+        context_start = document.texts[ref.text_id].start
+        name = _normalize(" ".join(item.quote for item in refs[:-1]))
+        context = _normalize(ref.quote).rstrip(" .")
+        statement = extraction._OWNED_PROSE.fullmatch(f"{name} {context}")
+        if (not extraction._AFTER_NAME_LINK.fullmatch(document.html_text[name_end:context_start])
+                or statement is None or _normalize(statement["owner"]) != name
+                or not any(context.endswith(f" {organization}") for organization in organizations)
+                or not _region_shareable(ref, other_names, region)
+                or extraction._MIXED_PROSE.search(ref.quote)
+                or extraction._SHARED_PROSE.search(ref.quote)
+                or extraction._NEGATED.search(ref.quote)):
+            continue
+        if all(check_reference({document.source_id: document}, item).quote_matches for item in refs):
+            return (ref,)
+    return ()
 
 
 def _linked_affiliation(subject, region, trees, discovered, incoming, competing_links, evidence, names, organizations):
@@ -652,9 +684,8 @@ def _prepare(request, trees, diagnostics, organizations):
             has_context = related_prose or any(link.kind != "alias" for link in local + relevant)
             has_safe_context = prose or any(link.kind != "alias" for link in links)
             organization = None
+            directory_context = ()
             if region.minimal:
-                # New profile and announcement scopes require a complete, safe
-                # affiliation chain before their original texts can be shared.
                 possible_refs = frozenset().union(*(link.refs for link in (*local, *relevant)))
                 has_context = identity.proof(subject, region, local, relevant, possible_refs, organizations)
                 has_safe_context = has_context and identity.proof(
@@ -679,14 +710,22 @@ def _prepare(request, trees, diagnostics, organizations):
                             else:
                                 organization = None
                         trace.affiliation["logo_review_eligible"] = int(organization is not None)
-            if (has_safe_context or organization is not None) and anchor and all(_safe(ref, other_names) for ref in anchor):
+                if region.directory_card and not has_context and organization is None:
+                    directory_context = _directory_review_context(tree, region, organizations, other_names)
+            if ((has_safe_context or organization is not None or directory_context)
+                    and anchor and all(_safe(ref, other_names) for ref in anchor)):
+                if directory_context:
+                    # Keep the new review limited to the anchor and the card's own context.
+                    cited, prose = frozenset(), directory_context
+                    trace.reasons["directory_context_review"] += 1
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
                 job = _job(subject, trees, (), _refs(trees, cited), focus=(sid, region.anchor))
                 if region.joining is not None:
                     job.payload["joining_context"] = _joining_payload(region, job.refs)
                 if organization is not None:
                     job.payload["organization_context"] = _organization_payload(organization, anchor, local)
-                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant), organization=organization))
+                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant), organization=organization,
+                                                 directory_context_only=bool(directory_context)))
                 trace.review_units += len(cited) + (len(organization.attributes) if organization is not None else 0)
                 trace.reasons["llm_review_eligible"] += 1
                 if not region.minimal:
@@ -710,7 +749,7 @@ def _prepare(request, trees, diagnostics, organizations):
             priority = 1
         else:
             priority = 2 if region is None else 3
-        return priority, len(entry.job.refs), entry.job.source_ids
+        return entry.directory_context_only, priority, len(entry.job.refs), entry.job.source_ids
 
     return outcomes, other_names, sorted(
         (entry for entry in pending if not outcomes[entry.job.source_ids[0]].confirmed), key=review_order,

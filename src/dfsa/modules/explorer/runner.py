@@ -5,6 +5,7 @@ import http.client
 import os
 import re
 import unicodedata
+from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -36,6 +37,15 @@ _PERSON_CARDS = {
     "profile-card", "staff-card", "faculty-card",
 }
 _PROFILE_LABELS = {"profile", "website", "homepage", "프로필", "홈페이지", "상세 보기"}
+_NEWS_SECTIONS = {"news", "lab news", "소식", "연구실 소식"}
+_NEWS_TOPIC = re.compile(
+    r"\b(?:new (?:lab |team )?members?|(?:members?|students?|researchers?) join(?:s|ed|ing)?|"
+    r"welcome(?:s|d|ing)? (?:new )?(?:members?|students?|researchers?))\b"
+    r"|(?:신규|새로운)\s*구성원|(?:구성원|연구원)\s*(?:합류|환영)", re.I,
+)
+_EDITORIAL_LINK = re.compile(r"\b(?:news|updates?|announcements?|read more|full (?:post|story))\b|소식|공지|기사|더 보기", re.I)
+_NEWS_PRIORITY = 2
+_NEWS_PAGE_CAP = 2
 _ROBOTS_AGENT = USER_AGENT.split("/", 1)[0]
 _UNSUPPORTED = {FetchError.UNSUPPORTED_CONTENT_TYPE, FetchError.UNSUPPORTED_ENCODING}
 _approval = ContextVar("explorer_approval", default=None)
@@ -57,6 +67,7 @@ class _Candidate:
     parent: str | None
     depth: int
     rank: int
+    news_branch: bool = False
 
 
 class _LimitReached(Exception):
@@ -93,9 +104,46 @@ def _priority(link, name, card, named_cards, target_cards):
         if card in target_cards and any(label in _PROFILE_LABELS or label in _SECTIONS for label in labels):
             return 0
         return None
-    if any(label in _SECTIONS for label in labels):
+    if any(label in _SECTIONS or label in _NEWS_SECTIONS for label in labels):
         return 1
     return None
+
+
+def _news_links(document):
+    """Select relevant links in unambiguous editorial items on a News index."""
+    item_for_block = {}
+    heading_for_block = {}
+    item_text = defaultdict(list)
+    heading_text = defaultdict(list)
+    for block in document.blocks:
+        parent = block.parent_id
+        if block.tag in {"nav", "header", "footer", "aside"} or item_for_block.get(parent) == -1:
+            item_for_block[block.block_id] = -1
+            continue
+        item_for_block[block.block_id] = block.block_id if block.tag in {"article", "li"} else item_for_block.get(parent)
+        heading_for_block[block.block_id] = (
+            block.block_id if block.tag in {"h1", "h2"} else heading_for_block.get(parent)
+        )
+    for unit in document.texts:
+        if (item := item_for_block.get(unit.block_id)) not in {None, -1}:
+            item_text[item].append(unit.raw_text)
+        elif (heading := heading_for_block.get(unit.block_id)) is not None:
+            heading_text[heading].append(unit.raw_text)
+    labels = [_normalize(part) for part in re.split(r"\s+[|–—-]\s+", document.title or "")]
+    labels.extend(_normalize(" ".join(parts)) for parts in heading_text.values())
+    if not _NEWS_SECTIONS.intersection(labels):
+        return set()
+
+    items = defaultdict(list)
+    for link in document.links:
+        if (item := item_for_block.get(link.block_id)) not in {None, -1}:
+            items[item].append(link)
+    return {
+        link.block_id for item, links in items.items()
+        if len({link.href for link in links}) == 1 and _NEWS_TOPIC.search(_normalize(" ".join(item_text[item])))
+        for link in links
+        if _NEWS_TOPIC.search(_normalize(link.text)) or _EDITORIAL_LINK.search(link.text)
+    }
 
 
 def _person_cards(document, name):
@@ -264,6 +312,7 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
     duplicate_redirects = {}
     order = 0
     next_source = 0
+    news_pages = 0
     name = re.compile(r"(?<!\w)" + re.escape(_normalize(request.subject.name)) + r"(?!\w)")
 
     def enqueue(candidate, priority):
@@ -280,23 +329,28 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
 
     def children(document, item):
         cards, named, targets = _person_cards(document, name)
+        news_links = set() if item.news_branch else _news_links(document)
         for link in document.links:
-            priority = _priority(link, name, cards.get(link.block_id), named, targets)
+            card = cards.get(link.block_id)
+            priority = _priority(link, name, card, named, targets)
             if priority is None:
-                continue
+                if card is not None or link.block_id not in news_links:
+                    continue
+                priority = _NEWS_PRIORITY
             try:
                 href = link.href.strip(" ")
                 check_url_text(href)
                 url = scope.prepare(urljoin(document.final_url, href))
             except (FetchProblem, ValueError):
                 continue
-            enqueue(_Candidate(url, item.root, document.source_id, item.depth + 1, item.rank), priority)
+            enqueue(_Candidate(url, item.root, document.source_id, item.depth + 1, item.rank,
+                               news_branch=item.news_branch or priority == _NEWS_PRIORITY), priority)
 
     for seed in sorted(request.search_results, key=lambda seed: (seed.rank, seed.source_id)):
         enqueue(_Candidate(seed.url, seed.source_id, None, 0, seed.rank), 0)
 
     while queue:
-        _, _, _, _, item = heapq.heappop(queue)
+        _, priority, _, _, item = heapq.heappop(queue)
         source_id = item.root if item.depth == 0 else None
         if scope is None or not scope.contains(item.url):
             # Out-of-scope child links are not carried into public history.
@@ -320,6 +374,11 @@ def explore(request, *, scope, robots_approved, network, limits=Limits(), clock=
             session.limit_reached = True
             record(item, source_id, NavigationStatus.SKIPPED, reason="exploration_limit")
             continue
+        if priority == _NEWS_PRIORITY:
+            if news_pages >= _NEWS_PAGE_CAP:
+                record(item, source_id, NavigationStatus.SKIPPED, reason="news_candidate_budget")
+                continue
+            news_pages += 1
 
         seen[key] = source_id
         session.page()
