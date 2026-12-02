@@ -471,7 +471,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     return report, exit_code
 
 
-def _interactive_identity_terminal():
+def _interactive_terminal():
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
@@ -507,9 +507,12 @@ def main(argv=None):
         print("--rule-only requires --until profiling or analysis, with Gateway and Identity preflight disabled.")
         return 2
     if args.test_seed_url is not None and (
-        args.until not in {"profiling", "analysis"} or args.details or args.identity_inspect_documents
+        args.until not in {"profiling", "analysis"} or args.identity_inspect_documents
     ):
-        print("--test-seed-url requires --until profiling or analysis and summary output without document inspection.")
+        print("--test-seed-url requires --until profiling or analysis without focused document inspection.")
+        return 2
+    if args.test_seed_url is not None and args.details and (args.until != "analysis" or not args.gateway_approved):
+        print("Seeded detailed output requires --until analysis and --gateway-approved.")
         return 2
     if args.identity_diagnostics_only and (args.until != "profiling" or args.details or args.gateway_approved):
         print("Identity diagnostics require --until profiling with summary output and Gateway disabled.")
@@ -520,7 +523,7 @@ def main(argv=None):
         return 2
     numbers = args.identity_inspect_documents
     if numbers and (
-        not args.identity_diagnostics_only or not _interactive_identity_terminal()
+        not args.identity_diagnostics_only or not _interactive_terminal()
         or len(numbers) > 3 or len(numbers) != len(set(numbers)) or any(number < 1 for number in numbers)
     ):
         print("Focused Identity inspection requires Gateway-free preflight, an interactive terminal and 1 to 3 distinct positive document numbers.")
@@ -537,7 +540,7 @@ def main(argv=None):
         if not args.gateway_approved or not os.getenv("DFSA_LLM_API_KEY", "").strip():
             print("Profiling requires --gateway-approved and a configured DFSA_LLM_API_KEY.")
             return 2
-    if args.details and not sys.stdout.isatty():
+    if args.details and not _interactive_terminal():
         print("Detailed output requires a local terminal. Summary output is available without --details.")
         return 2
     try:

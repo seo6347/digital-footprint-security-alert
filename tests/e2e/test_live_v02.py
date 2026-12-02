@@ -526,6 +526,46 @@ def test_seed_analysis_calls_production_b_and_c_without_search(seeded_live, caps
     assert all(row["reference_count"] == 2 and row["completed_reference_count"] == 1 for row in repaired)
 
 
+def test_seed_analysis_terminal_details_show_production_b_and_c_results(seeded_live, capsys, monkeypatch):
+    from dfsa.modules.risk.analysis import run_analysis
+
+    seen_analysis = []
+
+    def analysis(request):
+        response = run_analysis(request)
+        seen_analysis.append(response)
+        return response
+
+    seeded_live.handlers["run_analysis"] = analysis
+    status, media, html = seeded_live.pages[SEED]
+    seeded_live.pages[SEED] = (status, media, "<title>Review synthetic-key</title>" + html)
+    monkeypatch.setattr(live_v02.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(live_v02.sys.stdout, "isatty", lambda: True)
+
+    assert live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", "analysis", "--gateway-approved", "--details"]) == 0
+    serialized = capsys.readouterr().out
+    report = json.loads(serialized)
+    stages = report["stages"]
+    assert report["mode"] == "analysis_test_seed" and report["st6_integration"] is False
+    assert report["search_requests"] == 0 and stages["search"]["status"] == "skipped"
+    assert "details" not in stages["search"] and report["robots_requests"] == 1
+    assert seeded_live.imports == ["exploration", "profiling", "analysis"]
+    assert len(seeded_live.gateway_calls) == 2
+    exposures = seeded_live.inputs[-1].exposures
+    assert exposures and report["analysis_handoff"] == {"exposures_match": True, "exposure_count": len(exposures)}
+    profiling = stages["profiling"]["details"]
+    assert profiling["exposures"] == [exposure.model_dump(mode="json") for exposure in exposures]
+    confirmed_ids = {source["source_id"] for source in profiling["sources"] if source["identity_status"] == "confirmed"}
+    assert confirmed_ids == {source.source_id for exposure in exposures for source in exposure.sources}
+    assert stages["analysis"]["status"] == "success"
+    (analysis_response,) = seen_analysis
+    assert stages["analysis"]["details"] == analysis_response.model_dump(mode="json", include={
+        "personal_profile", "relationship_graph", "phishing_risk_scenarios", "security_recommendations",
+    })
+    assert stages["exploration"]["details"]["document_summaries"][0]["title"] == "Review [REDACTED]"
+    assert all(value not in serialized for value in ("synthetic-key", '"html_text"', html))
+
+
 def test_seeded_safe_structure_inspection_preserves_requests_and_preflight_result(seeded_live, capsys):
     profile = SITE + "profile/"
     seeded_live.pages[SEED] = (200, "text/html", f"""
@@ -848,18 +888,37 @@ def test_scope_can_allow_one_page_and_blocks_network_in_profiling():
         socket.create_connection(("lab.example.org", 443))
 
 
-def test_details_are_kept_out_of_redirected_output(configure, capsys, monkeypatch):
+@pytest.mark.parametrize(("stdin_tty", "stdout_tty"), [(False, True), (True, False)])
+@pytest.mark.parametrize("seeded", [False, True])
+def test_details_require_interactive_input_and_output(configure, capsys, monkeypatch, stdin_tty, stdout_tty, seeded):
     imports, _, _ = configure
-    monkeypatch.setattr(live_v02.sys.stdout, "isatty", lambda: False)
-    assert live_v02.main([*APPROVALS, "--site-url", SITE, "--until", "search", "--details"]) == 2
+    monkeypatch.setattr(live_v02.sys.stdin, "isatty", lambda: stdin_tty)
+    monkeypatch.setattr(live_v02.sys.stdout, "isatty", lambda: stdout_tty)
+    monkeypatch.setattr(live_v02, "LiveTransport", lambda *args, **kwargs: pytest.fail("Network setup began"))
+    flags = [*SEED_FLAGS, "--until", "analysis", "--gateway-approved"] if seeded else ["--until", "search"]
+    assert live_v02.main([*APPROVALS, *flags, "--details"]) == 2
     assert imports == []
     assert "requires a local terminal" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("flags", "message"), [
+    ([], "--gateway-approved"),
+    (["--rule-only"], "--gateway-approved"),
+    (["--gateway-approved", "--extraction-diagnostics"], "summary output"),
+])
+def test_seed_analysis_details_reject_incompatible_modes(configure, capsys, monkeypatch, flags, message):
+    imports, _, _ = configure
+    monkeypatch.setattr(live_v02, "_interactive_terminal", lambda: True)
+    monkeypatch.setattr(live_v02, "LiveTransport", lambda *args, **kwargs: pytest.fail("Network setup began"))
+    assert live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", "analysis", "--details", *flags]) == 2
+    assert not imports and message in capsys.readouterr().out
 
 
 def test_terminal_details_show_actual_content_except_credentials_and_raw_html(
     configure, capsys, monkeypatch, v02_fixtures,
 ):
     _, _, handlers = configure
+    monkeypatch.setattr(live_v02.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(live_v02.sys.stdout, "isatty", lambda: True)
     monkeypatch.setenv("SERPAPI_API_KEY", "synthetic+private-key")
     url = "https://user:credential@unapproved.example.org/result?view=public&api%5Fkey=other-secret"
@@ -1254,7 +1313,7 @@ def test_focused_identity_inspection_compares_parser_units_without_dumping_other
 ])
 def test_focused_identity_inspection_rejects_noninteractive_or_other_modes(flags, configure, monkeypatch, capsys):
     imports, _, _ = configure
-    monkeypatch.setattr(live_v02, "_interactive_identity_terminal", lambda: False)
+    monkeypatch.setattr(live_v02, "_interactive_terminal", lambda: False)
     assert live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved", "--site-url", SITE,
                          "--identity-inspect-documents", "1", *flags]) == 2
     assert not imports
@@ -1266,7 +1325,7 @@ def test_interactive_focused_inspection_prints_after_default_summary(configure, 
 
     _, _, handlers = configure
     handlers["run_profiling"] = run_profiling
-    monkeypatch.setattr(live_v02, "_interactive_identity_terminal", lambda: True)
+    monkeypatch.setattr(live_v02, "_interactive_terminal", lambda: True)
     monkeypatch.setattr(live_v02, "GatewayTransport", lambda *args: pytest.fail("Gateway initialized"))
     code = live_v02.main([*APPROVALS, "--until", "profiling", "--robots-approved", "--site-url", SITE,
                           "--identity-diagnostics-only", "--identity-inspect-documents", "1", "99"])
