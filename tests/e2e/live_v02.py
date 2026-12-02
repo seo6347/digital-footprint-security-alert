@@ -23,7 +23,7 @@ from pydantic import ValidationError
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from dfsa.contracts import ExplorationResult, SearchResponse, StageStatus, Subject
+from dfsa.contracts import ExplorationResult, ProfilingResponse, SearchResponse, StageStatus, Subject
 from dfsa.modules.explorer._types import FetchError, FetchProblem
 from dfsa.modules.explorer.runner import approved_exploration
 from dfsa.modules.explorer.transport import SiteScope
@@ -169,6 +169,8 @@ def _diagnostic(error, phase):
         code = "network_timeout"
     elif isinstance(error, URLError):
         code = "network_error"
+    elif phase == "analysis_input_validation" and isinstance(error, ValueError):
+        code = "analysis_input_mismatch"
     elif phase == "reference_validation" and isinstance(error, ValueError):
         code = "invalid_reference"
     else:
@@ -232,6 +234,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     outcome = "completed"
     exit_code = 0
     phase = "runner_setup"
+    profiling_exposures = ()
+    analysis_handoff = None
 
     profiling_diagnostics = {}
 
@@ -284,7 +288,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
 
     def boundary(stage):
         def call(request):
-            nonlocal problem_stage, phase
+            nonlocal problem_stage, phase, analysis_handoff
             # Reaching this callable means existing response and cross-stage
             # validation for all preceding calls has already completed.
             validated.update(responses)
@@ -294,6 +298,12 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
             if stage not in selected:
                 raise _StopAtBoundary
             problem_stage = stage
+            if stage == "analysis":
+                phase = "analysis_input_validation"
+                matches = tuple(request.exposures) == profiling_exposures
+                analysis_handoff = {"exposures_match": matches, "exposure_count": len(request.exposures)}
+                if not matches:
+                    raise ValueError("Analysis input does not match the Profiling response")
             phase = "module_load"
             function = _load(stage)
             if stage == "search" and not os.environ.get("SERPAPI_API_KEY", "").strip():
@@ -341,13 +351,15 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     call_stage = orchestrator._call
 
     def observe(module, request, model):
-        nonlocal phase
+        nonlocal phase, profiling_exposures
         response, elapsed = call_stage(module, request, model)
         if isinstance(response, ExplorationResult) and any(
             not transport.scope.contains(document.original_url)
             or not transport.scope.contains(document.final_url) for document in response.documents
         ):
             raise LivePolicyError("An acquired document is outside the approved scope", PolicyReason.PAGE_SCOPE)
+        if isinstance(response, ProfilingResponse) and "analysis" in selected:
+            profiling_exposures = tuple(exposure.model_copy(deep=True) for exposure in response.exposures)
         responses[problem_stage] = (response, elapsed)
         phase = "reference_validation"
         return response, elapsed
@@ -439,6 +451,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     }
     if test_seed_url is not None:
         report.update(mode="profiling_test_seed", seed_count=1, st6_integration=False)
+    if analysis_handoff is not None:
+        report["analysis_handoff"] = analysis_handoff
     if outcome == "not_connected":
         report["expected_callable"] = f"{MODULES[problem_stage]}.run_{problem_stage}"
     return report, exit_code

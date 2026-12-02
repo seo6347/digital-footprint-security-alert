@@ -2,6 +2,7 @@
 """Produce and validate request-local Exposure evidence in confirmed regions."""
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
@@ -11,7 +12,8 @@ from dfsa.contracts.profiling import Exposure, ExposureSource
 from ._provenance import link_has_original_href
 from ._structure import _HEADINGS, _normalize
 from .identity_v2 import (
-    Joining, _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references, standalone_profile,
+    Joining, _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, _TITLE_HEAD, _field, contains_name,
+    organization_subtype, references, standalone_profile,
 )
 from .llm_tasks import Reference, check_reference, normalize_value, valid_email_value
 
@@ -93,6 +95,17 @@ _ROLE = re.compile(
     r"(?:(?:PhD|doctoral|graduate|master['’]s) student|postdoctoral fellow|"
     r"research (?:assistant|fellow|engineer)|software engineer|lecturer)", re.I,
 )
+_ROLE_MODIFIERS = re.compile(
+    r"(?:academic|adjunct|doctoral|graduate|junior|postdoctoral|research|senior|teaching|"
+    r"undergrad(?:uate)?|visiting)(?: [a-z]+){0,2} ", re.I,
+)
+_ROLE_AMBIGUITY = re.compile(
+    r"\b(?:and|as|at|by|contact|for|former|future|incoming|of|office|or|other|possible|"
+    r"prospective|retired|shared)\b|공용|연락처|담당자", re.I,
+)
+_ROLE_FIELD_VALUE = re.compile(r"[^\W\d_]+(?:[ &/-][^\W\d_]+){0,7}[.]?")
+_INLINE_CLOSERS = r"(?:\s*</(?:span|b|strong|em|i|small|label|code|mark)\s*>)*"
+_AFTER_NAME_LINK = re.compile(rf"{_INLINE_CLOSERS}\s*</a\s*>{_INLINE_CLOSERS}\s*", re.I)
 _PROSE_EVIDENCE = {
     ExposureType.ACTIVITY: (
         r"(?P<owner>.+?) (?:presented|published|participated in|worked on) (?P<value>.+?)",
@@ -212,7 +225,61 @@ def _account_link_matches(doc, field):
         return False
 
 
-def statements(doc, region):
+def _directory_role(doc, tree, region, other_names):
+    # Discovery already established a repeated, individually owned card.
+    links = [link for link in doc.links if tree.inside(link.block_id, region.root)]
+    if len(links) != 1 or not link_has_original_href(doc, links[0]):
+        return None
+    anchors = tuple(ref.text_id for ref in references(doc, links[0].text_indices))
+    if not anchors or anchors != region.anchor_indices:
+        return None
+    if not all(check_reference({doc.source_id: doc}, ref).quote_matches for ref in references(doc, anchors)):
+        return None
+
+    units = [unit for unit in tree.units if tree.inside(unit.block_id, region.root)]
+    by_block = defaultdict(list)
+    for unit in units:
+        by_block[unit.block_id].append(unit)
+    declared = [(unit, field) for unit in units if (field := _field(tree, unit, by_block))
+                and _LABELS.get(field.label) == ("identity", "role")]
+    inline = _inline_directory_role(doc, tree, region, units, anchors)
+    if declared:
+        if len(declared) != 1 or not tree.local(declared[0][0], region.root):
+            return None
+        _, field = declared[0]
+        value, indices = field.value, field.indices
+        if inline is not None and _normalize(inline[0]) != _normalize(value):
+            return None
+    elif inline is not None:
+        value, indices = inline
+    else:
+        return None
+
+    if (not _ROLE_FIELD_VALUE.fullmatch(value) or _ROLE_AMBIGUITY.search(value)
+            or _NEGATED.search(value) or _PRIVATE.search(value) or contains_name(value, other_names)):
+        return None
+    return _fact(doc, "identity", "role", value, indices)
+
+
+def _inline_directory_role(doc, tree, region, units, anchors):
+    unit = next((unit for unit in units if anchors[-1] in unit.indices), None)
+    if unit is None or not tree.local(unit, region.root):
+        return None
+    visible = tuple(i for i in unit.indices if doc.texts[i].raw_text.strip())
+    if len(visible) != len(anchors) + 1 or visible[:-1] != anchors:
+        return None
+    role_index = visible[-1]
+    role = doc.texts[role_index]
+    value = role.raw_text.strip()
+    head = _TITLE_HEAD.search(value)
+    if not head or (head.start() and not _ROLE_MODIFIERS.fullmatch(value[:head.start()])):
+        return None
+    if not _AFTER_NAME_LINK.fullmatch(doc.html_text[doc.texts[anchors[-1]].end:role.start]):
+        return None
+    return value, (role_index,)
+
+
+def statements(doc, region, *, tree=None, other_names=()):
     """Generate rule candidates from explicitly labeled fields and the name anchor."""
     email_values = {field.value.rstrip(".").casefold() for field in region.fields
                     if _LABELS.get(field.label) == ("contact", "email")}
@@ -230,6 +297,10 @@ def statements(doc, region):
             if region.joining is not None:
                 fact = replace(fact, evidence=references(doc, field.indices))
             yield fact
+    if (tree is not None and region.directory_card
+            and not any(_LABELS.get(field.label) == ("identity", "role") for field in region.fields)
+            and (role := _directory_role(doc, tree, region, other_names)) is not None):
+        yield role
 
 
 def prose_context(doc, tree, region):

@@ -920,8 +920,9 @@ def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other
     contexts = {}
     for outcome in outcomes.values():
         doc = outcome.document
+        tree = trees[doc.source_id]
         for region in outcome.confirmed:
-            facts.extend(extraction.statements(doc, region))
+            facts.extend(extraction.statements(doc, region, tree=tree, other_names=other_names))
             if region.joining:
                 joining = extraction.joining_context(doc, region)
                 if joining and all(_region_shareable(ref, other_names, region, extraction_job=True)
@@ -932,7 +933,7 @@ def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other
                     contexts[joining.body.location] = joining
                 else:
                     diagnostics.omitted["context_not_shareable"] += 1
-            for context in extraction.prose_context(doc, trees[doc.source_id], region):
+            for context in extraction.prose_context(doc, tree, region):
                 if context is None or not all(_safe(ref, other_names, extraction=True) for ref in context.refs):
                     diagnostics.omitted["context_not_shareable"] += 1
                     continue

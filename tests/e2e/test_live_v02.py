@@ -93,6 +93,10 @@ def test_selected_prefix_passes_real_outputs_through_orchestrator(until, configu
         assert getattr(request, field) == expected_payload
     assert report["outcome"] == ("completed" if until == "analysis" else "reached_requested_stage")
     assert report["pipeline_status"] == ("success" if until == "analysis" else None)
+    if until == "analysis":
+        assert report["analysis_handoff"] == {"exposures_match": True, "exposure_count": len(profiling.exposures)}
+    else:
+        assert "analysis_handoff" not in report
     assert {"mode", "seed_count", "st6_integration"}.isdisjoint(report)
     for stage in expected:
         assert report["stages"][stage]["status"] == "success"
@@ -101,6 +105,26 @@ def test_selected_prefix_passes_real_outputs_through_orchestrator(until, configu
         assert "details" not in report["stages"][stage]
     for stage in live_v02.STAGES[len(expected):]:
         assert report["stages"][stage] == {"status": "out_of_scope", "elapsed_ms": None}
+
+
+def test_analysis_handoff_rejects_changed_evidence_before_module_call(configure, capsys, monkeypatch):
+    imports, _, _ = configure
+    analysis_request = orchestrator.AnalysisRequest
+
+    def change_evidence(**fields):
+        fields["exposures"][0].sources[0].evidence = "Changed synthetic evidence"
+        return analysis_request(**fields)
+
+    monkeypatch.setattr(orchestrator, "AnalysisRequest", change_evidence)
+    code, report = invoke("analysis", capsys)
+    assert code == 1
+    assert imports == ["search", "exploration", "profiling"]
+    assert report["stages"]["profiling"]["status"] == "success"
+    assert report["analysis_handoff"] == {"exposures_match": False, "exposure_count": 1}
+    assert report["stages"]["analysis"]["diagnostic"] == {
+        "phase": "analysis_input_validation", "code": "analysis_input_mismatch",
+    }
+    assert "Changed synthetic evidence" not in json.dumps(report)
 
 
 def test_missing_module_only_blocks_when_needed(configure, capsys):

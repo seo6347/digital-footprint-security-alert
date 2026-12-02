@@ -698,6 +698,49 @@ def test_repeat_card_discovery_is_independent_of_its_identity_decision(gateway, 
     ) for exposure in result.exposures for ref in exposure.sources)
 
 
+@pytest.mark.parametrize("tail,field,expected,evidence", [
+    (" Junior Design Engineer", "", "Junior Design Engineer", " Junior Design Engineer"),
+    ("", "<p>Role: Curriculum Steward</p>", "Curriculum Steward", "Role: Curriculum Steward"),
+    (" Former Research Fellow", "", None, None),
+    (" Senior Other Person Fellow", "", None, None),
+    (" Senior Home Researcher", "", None, None),
+    ('<a href="mailto:role@example.invalid">Academic Reviewer</a>', "", None, None),
+    (" Academic Reviewer", "<p>Role: Curriculum Steward</p>", None, None),
+])
+def test_new_directory_role_requires_verified_ownership(gateway, tail, field, expected, evidence):
+    directory = document(f"""<main><div>
+      <span><a href="/src_profile">Example Person</a></span>{tail}<p>University: Example University</p>{field}</div>
+      <div><a href="/src_other">Other Person</a> Senior Engineer
+      <p>University: Other University</p></div></main>""", "src_directory")
+    profile = document("<p>Welcome.</p>", "src_profile")
+    result, calls, _ = gateway(request_for(directory, profile), lambda _: pytest.fail("unexpected request"))
+    assert not calls
+    assert result.sources[0].identity_status == "confirmed"
+    roles = [item for item in result.exposures if item.subtype == "role"]
+    if expected is None:
+        assert not roles
+    else:
+        role, = roles
+        assert role.value == expected
+        assert [(ref.source_id, ref.evidence) for ref in role.sources] == [("src_directory", evidence)]
+
+
+def test_new_directory_role_rejects_tampered_original_offset(gateway):
+    directory = document("""<main><div><a href="/src_profile">Example Person</a> Academic Reviewer
+      <p>University: Example University</p></div><div><a href="/src_other">Other Person</a> Senior Engineer
+      <p>University: Other University</p></div></main>""", "src_directory")
+    index = next(i for i, text in enumerate(directory.texts) if text.raw_text.strip() == "Academic Reviewer")
+    text = directory.texts[index]
+    tampered = replace(directory, texts=(
+        *directory.texts[:index], replace(text, end=text.end - 1), *directory.texts[index + 1:],
+    ))
+    profile = document("<p>Welcome.</p>", "src_profile")
+    result, calls, _ = gateway(request_for(tampered, profile), lambda _: pytest.fail("unexpected request"))
+    assert not calls
+    assert result.sources[0].identity_status == "confirmed"
+    assert all(item.subtype != "role" for item in result.exposures)
+
+
 @pytest.mark.parametrize(("competing", "expected"), [
     ("none", "confirmed"),
     ("directory", "uncertain"),
