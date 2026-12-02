@@ -69,6 +69,11 @@ def link_has_original_href(document, link):
             and [value for key, value in link.attributes if key == "href"] == [link.href])
 
 
+def has_original_structure(document):
+    tags = _tags(document)
+    return tags is not None and tags.structure_matches
+
+
 def original_link_image_alts(document, link):
     tags = _tags(document)
     return tags.link_alts.get(id(link), ()) if tags is not None else ()

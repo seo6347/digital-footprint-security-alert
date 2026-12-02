@@ -9,6 +9,7 @@ import re
 import sys
 from collections import Counter
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from contextvars import copy_context
 from datetime import datetime, timezone
 from functools import partial
 from importlib import import_module
@@ -23,7 +24,7 @@ from pydantic import ValidationError
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from dfsa.contracts import ExplorationResult, SearchResponse, StageStatus, Subject
+from dfsa.contracts import ExplorationResult, ProfilingResponse, SearchResponse, StageStatus, Subject
 from dfsa.modules.explorer._types import FetchError, FetchProblem
 from dfsa.modules.explorer.runner import approved_exploration
 from dfsa.modules.explorer.transport import SiteScope
@@ -169,6 +170,8 @@ def _diagnostic(error, phase):
         code = "network_timeout"
     elif isinstance(error, URLError):
         code = "network_error"
+    elif phase == "analysis_input_validation" and isinstance(error, ValueError):
+        code = "analysis_input_mismatch"
     elif phase == "reference_validation" and isinstance(error, ValueError):
         code = "invalid_reference"
     else:
@@ -214,7 +217,7 @@ def _test_seed_response(request, url):
 
 def _run(subject, until, transport, *, robots_approved=False, details=False,
          identity_diagnostics_only=False, organization_aliases=(), inspect_documents=None,
-         test_seed_url=None, structure_documents=()):
+         test_seed_url=None, structure_documents=(), rule_only=False, extraction_diagnostics=False):
     selected = STAGES[:STAGES.index(until) + 1]
     if test_seed_url is not None:
         selected = selected[1:]
@@ -232,10 +235,14 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     outcome = "completed"
     exit_code = 0
     phase = "runner_setup"
+    profiling_exposures = ()
+    analysis_handoff = None
 
     profiling_diagnostics = {}
 
     def record_profiling(diagnostics):
+        if diagnostics.extraction_validation is not None:
+            profiling_diagnostics["extraction_validation"] = diagnostics.extraction_validation
         document_numbers = {sid: number for number, sid in enumerate(diagnostics.document_identity, 1)}
         profiling_diagnostics.update(
             identity=dict(diagnostics.identity), omitted=dict(diagnostics.omitted),
@@ -284,7 +291,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
 
     def boundary(stage):
         def call(request):
-            nonlocal problem_stage, phase
+            nonlocal problem_stage, phase, analysis_handoff
             # Reaching this callable means existing response and cross-stage
             # validation for all preceding calls has already completed.
             validated.update(responses)
@@ -294,6 +301,12 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
             if stage not in selected:
                 raise _StopAtBoundary
             problem_stage = stage
+            if stage == "analysis":
+                phase = "analysis_input_validation"
+                matches = tuple(request.exposures) == profiling_exposures
+                analysis_handoff = {"exposures_match": matches, "exposure_count": len(request.exposures)}
+                if not matches:
+                    raise ValueError("Analysis input does not match the Profiling response")
             phase = "module_load"
             function = _load(stage)
             if stage == "search" and not os.environ.get("SERPAPI_API_KEY", "").strip():
@@ -319,9 +332,10 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                             record_profiling, inspect_documents=inspect_documents,
                             structure_documents=structure_documents,
                         )
-                    else:
+                    elif not rule_only:
                         approval = approved_profiling(
                             transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
+                            extraction_diagnostics=extraction_diagnostics,
                         )
                 with ExitStack() as contexts:
                     contexts.enter_context(approval)
@@ -329,6 +343,12 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                         if transport.scope is not None:
                             contexts.enter_context(profiling_site_scope(transport.scope))
                         contexts.enter_context(verified_organization_aliases(organization_aliases))
+                        if rule_only:
+                            # Reuse the loop opened before the network guard on Windows.
+                            # Carry B's request-local evidence into the coroutine.
+                            contexts.enter_context(patch.object(
+                                asyncio, "run", lambda coro: loop.run(coro, context=copy_context()),
+                            ))
                     response = function(request)
                 returned.add(stage)
                 phase = "response_validation"
@@ -341,13 +361,15 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     call_stage = orchestrator._call
 
     def observe(module, request, model):
-        nonlocal phase
+        nonlocal phase, profiling_exposures
         response, elapsed = call_stage(module, request, model)
         if isinstance(response, ExplorationResult) and any(
             not transport.scope.contains(document.original_url)
             or not transport.scope.contains(document.final_url) for document in response.documents
         ):
             raise LivePolicyError("An acquired document is outside the approved scope", PolicyReason.PAGE_SCOPE)
+        if isinstance(response, ProfilingResponse) and "analysis" in selected:
+            profiling_exposures = tuple(exposure.model_copy(deep=True) for exposure in response.exposures)
         responses[problem_stage] = (response, elapsed)
         phase = "reference_validation"
         return response, elapsed
@@ -438,13 +460,18 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
         "robots_requests": transport.robots_requests,
     }
     if test_seed_url is not None:
-        report.update(mode="profiling_test_seed", seed_count=1, st6_integration=False)
+        report.update(mode="analysis_test_seed" if until == "analysis" else "profiling_test_seed",
+                      seed_count=1, st6_integration=False)
+    if rule_only:
+        report["profiling_mode"] = "rule_only"
+    if analysis_handoff is not None:
+        report["analysis_handoff"] = analysis_handoff
     if outcome == "not_connected":
         report["expected_callable"] = f"{MODULES[problem_stage]}.run_{problem_stage}"
     return report, exit_code
 
 
-def _interactive_identity_terminal():
+def _interactive_terminal():
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
@@ -455,9 +482,12 @@ def main(argv=None):
     parser.add_argument("--consent-confirmed", action="store_true", help="Confirm target consent")
     parser.add_argument("--scope-approved", action="store_true", help="Confirm approval of site and providers")
     parser.add_argument("--site-url", help="Approved HTTPS page or subtree, required for Explorer and later")
-    parser.add_argument("--test-seed-url", help="Operator-approved start URL for a Profiling test without Search")
+    parser.add_argument("--test-seed-url", help="Operator-approved start URL for Profiling or Analysis without Search")
     parser.add_argument("--robots-approved", action="store_true", help="Confirm same-host robots.txt approval")
     parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
+    parser.add_argument("--rule-only", action="store_true", help="Run Profiling without Gateway access")
+    parser.add_argument("--extraction-diagnostics", action="store_true",
+                        help="Report Hybrid candidate validation codes without values or source quotes")
     parser.add_argument("--identity-diagnostics-only", action="store_true",
                         help="Run local Identity preflight with safe counts and no Gateway calls")
     parser.add_argument("--identity-inspect-documents", type=int, nargs="+", metavar="NUMBER",
@@ -472,17 +502,28 @@ def main(argv=None):
     if args.until != "search" and not args.robots_approved:
         print("Explorer requires approval for same-host /robots.txt and --robots-approved.")
         return 2
+    if args.rule_only and (args.until not in {"profiling", "analysis"}
+                           or args.gateway_approved or args.identity_diagnostics_only):
+        print("--rule-only requires --until profiling or analysis, with Gateway and Identity preflight disabled.")
+        return 2
     if args.test_seed_url is not None and (
-        args.until != "profiling" or args.details or args.identity_inspect_documents
+        args.until not in {"profiling", "analysis"} or args.identity_inspect_documents
     ):
-        print("--test-seed-url requires --until profiling and summary output without document inspection.")
+        print("--test-seed-url requires --until profiling or analysis without focused document inspection.")
+        return 2
+    if args.test_seed_url is not None and args.details and (args.until != "analysis" or not args.gateway_approved):
+        print("Seeded detailed output requires --until analysis and --gateway-approved.")
         return 2
     if args.identity_diagnostics_only and (args.until != "profiling" or args.details or args.gateway_approved):
         print("Identity diagnostics require --until profiling with summary output and Gateway disabled.")
         return 2
+    if args.extraction_diagnostics and (args.until not in {"profiling", "analysis"}
+                                        or args.rule_only or args.identity_diagnostics_only or args.details):
+        print("Extraction diagnostics require Hybrid Profiling or Analysis with summary output.")
+        return 2
     numbers = args.identity_inspect_documents
     if numbers and (
-        not args.identity_diagnostics_only or not _interactive_identity_terminal()
+        not args.identity_diagnostics_only or not _interactive_terminal()
         or len(numbers) > 3 or len(numbers) != len(set(numbers)) or any(number < 1 for number in numbers)
     ):
         print("Focused Identity inspection requires Gateway-free preflight, an interactive terminal and 1 to 3 distinct positive document numbers.")
@@ -495,11 +536,11 @@ def main(argv=None):
     ):
         print("Structure inspection requires Gateway-free preflight and 1 to 3 distinct positive document numbers.")
         return 2
-    if args.until in {"profiling", "analysis"} and not args.identity_diagnostics_only:
+    if args.until in {"profiling", "analysis"} and not (args.identity_diagnostics_only or args.rule_only):
         if not args.gateway_approved or not os.getenv("DFSA_LLM_API_KEY", "").strip():
             print("Profiling requires --gateway-approved and a configured DFSA_LLM_API_KEY.")
             return 2
-    if args.details and not sys.stdout.isatty():
+    if args.details and not _interactive_terminal():
         print("Detailed output requires a local terminal. Summary output is available without --details.")
         return 2
     try:
@@ -544,6 +585,8 @@ def main(argv=None):
         inspect_documents=inspect_documents,
         test_seed_url=test_seed_url,
         structure_documents=structure_numbers,
+        rule_only=args.rule_only,
+        extraction_diagnostics=args.extraction_diagnostics,
     )
     if structure_numbers and (output := report["stages"]["profiling"].get("output")):
         output["diagnostics"]["structure_inspection"] = inspected

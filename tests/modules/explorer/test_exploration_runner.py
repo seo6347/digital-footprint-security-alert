@@ -127,6 +127,56 @@ def test_bfs_uses_uncertain_seed_and_target_links_without_collecting_other_profi
     assert any(seed.decode("utf-8")[text.start:text.end] == "&amp;" for text in result.documents[0].texts)
 
 
+def test_news_index_adds_at_most_two_distinct_posts_without_expanding_news_recursively():
+    index, about, first, second, third, related = (
+        HOST + "/pages/" + path for path in ("updates", "about", "first", "second", "third", "related")
+    )
+    network = Network({
+        PEOPLE: Reply(b'<a href="updates">Lab News</a>'),
+        index: Reply(b"""<h1>Lab News</h1><a href="about">About</a>
+          <aside><article><a href="sidebar">Welcome new researchers</a></article></aside>
+          <article><a href="https://other.example.org/post">Welcome new students</a></article>
+          <article><a href="workshop">Workshop announcement</a></article>
+          <article><a href="ambiguous">New lab members</a><a href="resource">Resource</a></article>
+          <article><p>New lab members</p><a href="first">Read more</a></article>
+          <article><a href="first#section">Welcome new researchers</a></article>
+          <ul><li><a href="second">Students join the lab</a></li>
+          <li><a href="third">Welcome new members</a></li></ul>"""),
+        about: Reply(b"<p>About our lab</p>"),
+        first: Reply(b"""<title>News</title><a href="related">News</a>
+          <article><a href="recursive">Welcome new members</a></article>"""),
+        second: Reply(b"<p>Second post</p>"),
+        related: Reply(b'<title>News</title><article><a href="nested">Welcome new members</a></article>'),
+    })
+    request = make_request(PEOPLE)
+    snapshots = []
+    result = runner.explore(request, scope=SiteScope(HOST + "/pages/"), robots_approved=True, network=network,
+                            limits=runner.Limits(max_depth=5), snapshot_observer=snapshots.append)
+    validate_navigation(result.navigation_history, request.search_results)
+    assert [url for url, _, _ in network.calls] == [ROBOTS, PEOPLE, index, about, first, second, related]
+    assert [snapshot.document for snapshot in snapshots] == list(result.documents)
+    assert [(entry.url, entry.reason) for entry in result.navigation_history if entry.status == "skipped"] == [
+        (first, "duplicate_page"), (third, "news_candidate_budget"),
+    ]
+    assert result.status == "success"
+
+
+@pytest.mark.parametrize(("limits", "reason"), [
+    (runner.Limits(max_depth=0), "exploration_limit"),
+    (runner.Limits(max_requests=2), "exploration_limit"),
+    (runner.Limits(), "robots_disallowed"),
+])
+def test_news_index_posts_use_existing_limits_and_robots(limits, reason):
+    index = HOST + "/pages/updates"
+    post = HOST + "/pages/restricted"
+    network = Network({index: Reply(b'<title>News</title><article><a href="restricted">New members</a></article>')},
+                      robots=b"User-agent: DFSA\nDisallow: /pages/restricted\n")
+    result = run(network, index, limits=limits)
+    assert [url for url, _, _ in network.calls] == [ROBOTS, index]
+    assert result.navigation_history[-1].url == post
+    assert result.navigation_history[-1].reason == reason
+
+
 def test_redirect_convergence_and_rediscovery_through_orchestrator(monkeypatch, v02_fixtures):
     first = HOST + "/pages/first"
     alias = HOST + "/pages/alias"

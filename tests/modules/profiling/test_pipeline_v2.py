@@ -1,5 +1,6 @@
 
 import json
+from contextvars import copy_context
 from dataclasses import replace
 
 import httpx
@@ -698,6 +699,203 @@ def test_repeat_card_discovery_is_independent_of_its_identity_decision(gateway, 
     ) for exposure in result.exposures for ref in exposure.sources)
 
 
+DIRECTORY_REVIEW_TEXT = " Worked on a lab project at Example University"
+
+
+def directory_review_request(text):
+    directory = document(f"""<main><div>
+      <a href="/src_profile">Example Person</a>{text}<p>Email: private@example.invalid</p></div>
+      <div><a href="/src_other">Other Person</a><p>University: Other University</p></div>
+      <footer>Example University</footer></main>""", "src_directory")
+    return request_for(directory, document("<p>Welcome.</p>", "src_profile"))
+
+
+@pytest.mark.parametrize(("tamper", "failure"), [
+    (None, "identity_proof_failed"),
+    ("quote", "text_original_mismatch"),
+    ("unsent", "text_ref_id_mismatch"),
+])
+def test_directory_context_reaches_review_without_creating_independent_proof(gateway, tamper, failure):
+    request = directory_review_request(DIRECTORY_REVIEW_TEXT)
+
+    def answer(data):
+        evidence = citations(data)
+        assert [ref["quote"] for ref in evidence] == ["Example Person", DIRECTORY_REVIEW_TEXT]
+        assert all(ref["document_id"] == "src_directory" for ref in evidence)
+        if tamper == "quote":
+            evidence[-1]["quote"] = "Fabricated organization statement"
+        elif tamper == "unsent":
+            directory = request.documents[0]
+            index, unit = next((i, unit) for i, unit in enumerate(directory.texts) if "Other University" in unit.raw_text)
+            evidence[-1] = {"document_id": directory.source_id, "block_id": unit.block_id,
+                            "text_id": index, "quote": unit.raw_text}
+        return completion({"identity": "confirmed", "identity_evidence": evidence})
+
+    result, calls, diagnostics = gateway(request, answer)
+    trace = diagnostics.document_identity["src_directory"]
+    assert len(calls) == 1
+    assert trace.reasons["directory_context_review"] == trace.reasons["llm_review_eligible"] == 1
+    assert trace.affiliation["independent_proof"] == trace.affiliation["shareable_proof"] == 0
+    assert trace.proof_validation[failure] == 1
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+@pytest.mark.parametrize("text", [
+    " Example University",
+    " Visiting Researcher",
+    " Worked on a lab project with Other Person at Example University",
+    " Unknown Visitor worked on a lab project at Example University",
+    " Worked on a lab project at Example University private@example.invalid",
+    " Not affiliated with Example University",
+    "<p>Worked on a lab project at Example University</p>",
+    '<a href="/about">Worked on a lab project at Example University</a>',
+    DIRECTORY_REVIEW_TEXT,
+])
+def test_directory_review_requires_local_safe_verified_context(gateway, text):
+    request = directory_review_request(text)
+    if text == DIRECTORY_REVIEW_TEXT:
+        directory, profile = request.documents
+        units = tuple(replace(unit, end=unit.end - 1) if unit.raw_text == text else unit for unit in directory.texts)
+        request = request_for(replace(directory, texts=units), profile)
+    result, calls, _ = gateway(request, lambda _: pytest.fail("Unexpected Gateway call"))
+    assert not calls
+    assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+def test_new_directory_candidate_preserves_gateway_free_preflight_and_rule_only(monkeypatch, offline_async_runner):
+    request = directory_review_request(DIRECTORY_REVIEW_TEXT)
+    diagnostics = []
+    monkeypatch.setenv("DFSA_LLM_API_KEY", "synthetic-test-only")
+    monkeypatch.setattr(pipeline.MindlogicSession, "from_env", lambda **kwargs: pytest.fail("Gateway initialized"))
+    monkeypatch.setattr(pipeline.asyncio, "run", lambda coro: offline_async_runner.run(coro, context=copy_context()))
+    with pipeline.local_identity_diagnostics(diagnostics.append):
+        preview = pipeline.run_profiling(request)
+    rule_only = pipeline.run_profiling(request)
+    assert not diagnostics[0].calls
+    trace = diagnostics[0].document_identity["src_directory"]
+    assert trace.reasons["directory_context_review"] == trace.reasons["gateway_disabled_for_diagnostics"] == 1
+    assert preview.status == "success" and rule_only.status == "partial_success"
+    for result in (preview, rule_only):
+        assert result.sources[0].identity_status == "uncertain" and not result.exposures
+
+
+@pytest.mark.parametrize("tail,field,expected,evidence", [
+    (" Junior Design Engineer", "", "Junior Design Engineer", " Junior Design Engineer"),
+    ("", "<p>Role: Curriculum Steward</p>", "Curriculum Steward", "Role: Curriculum Steward"),
+    (" Former Research Fellow", "", None, None),
+    (" Senior Other Person Fellow", "", None, None),
+    (" Senior Home Researcher", "", None, None),
+    ('<a href="mailto:role@example.invalid">Academic Reviewer</a>', "", None, None),
+    (" Academic Reviewer", "<p>Role: Curriculum Steward</p>", None, None),
+])
+def test_new_directory_role_requires_verified_ownership(gateway, tail, field, expected, evidence):
+    directory = document(f"""<main><div>
+      <span><a href="/src_profile">Example Person</a></span>{tail}<p>University: Example University</p>{field}</div>
+      <div><a href="/src_other">Other Person</a> Senior Engineer
+      <p>University: Other University</p></div></main>""", "src_directory")
+    profile = document("<p>Welcome.</p>", "src_profile")
+    result, calls, _ = gateway(request_for(directory, profile), lambda _: pytest.fail("unexpected request"))
+    assert not calls
+    assert result.sources[0].identity_status == "confirmed"
+    roles = [item for item in result.exposures if item.subtype == "role"]
+    if expected is None:
+        assert not roles
+    else:
+        role, = roles
+        assert role.value == expected
+        assert [(ref.source_id, ref.evidence) for ref in role.sources] == [("src_directory", evidence)]
+
+
+def test_new_directory_role_rejects_tampered_original_offset(gateway):
+    directory = document("""<main><div><a href="/src_profile">Example Person</a> Academic Reviewer
+      <p>University: Example University</p></div><div><a href="/src_other">Other Person</a> Senior Engineer
+      <p>University: Other University</p></div></main>""", "src_directory")
+    index = next(i for i, text in enumerate(directory.texts) if text.raw_text.strip() == "Academic Reviewer")
+    text = directory.texts[index]
+    tampered = replace(directory, texts=(
+        *directory.texts[:index], replace(text, end=text.end - 1), *directory.texts[index + 1:],
+    ))
+    profile = document("<p>Welcome.</p>", "src_profile")
+    result, calls, _ = gateway(request_for(tampered, profile), lambda _: pytest.fail("unexpected request"))
+    assert not calls
+    assert result.sources[0].identity_status == "confirmed"
+    assert all(item.subtype != "role" for item in result.exposures)
+
+
+def nameless_profile(fields, *, heading="Academic Profile"):
+    return document(f"""<main><h1>{heading}</h1>
+      <article itemscope itemtype="https://schema.org/Person">{fields}</article></main>""", "src_profile")
+
+
+@pytest.mark.parametrize("response", ["complete", "incomplete", "uncertain"])
+def test_linked_nameless_profile_requires_original_name_link_and_independent_affiliation(gateway, response):
+    directory = repeated_directory()
+    profile = nameless_profile("<p>University: Example University</p><p>Role: doctoral student</p>")
+
+    def answer(data):
+        refs = citations(data)
+        assert data["named_link"]["from_document_id"] == directory.source_id
+        assert data["named_link"]["to_document_id"] == profile.source_id
+        assert {ref["quote"] for ref in refs if ref["document_id"] == profile.source_id} == {
+            "University: Example University",
+        }
+        assert all("private@" not in ref["quote"] and "Other Person" not in ref["quote"] for ref in refs)
+        return completion({"identity": "uncertain" if response == "uncertain" else "confirmed",
+                           "identity_evidence": refs[1:] if response == "incomplete" else refs})
+
+    result, calls, diagnostics = gateway(request_for(directory, profile), answer)
+    assert len(calls) == 1
+    trace = diagnostics.document_identity[profile.source_id]
+    assert trace.reasons["linked_visible_name_missing"] == trace.reasons["linked_nameless_profile_review"] == 1
+    assert trace.proof_validation["confirmed_scope_created"] == int(response == "complete")
+    assert [source.identity_status for source in result.sources] == [
+        "uncertain", "confirmed" if response == "complete" else "uncertain",
+    ]
+    assert [(exposure.value, exposure.sources[0].source_id) for exposure in result.exposures] == (
+        [("Example University", "src_profile")] if response == "complete" else []
+    )
+
+
+@pytest.mark.parametrize("scenario", [
+    "no_card", "forged_href", "forged_structure", "competing_link", "competing_title", "unknown_text",
+    "wrong_affiliation", "source_conflict", "multiple_orgs", "public_page", "confirmed_origin_without_destination_proof",
+])
+def test_nameless_profile_rejects_unverified_ownership_and_incomplete_proof(gateway, scenario):
+    directory = repeated_directory()
+    profile = nameless_profile("<p>University: Example University</p>")
+    if scenario == "no_card":
+        directory = linked_div_directory("Example Person")
+    elif scenario == "forged_href":
+        link, *others = directory.links
+        directory = replace(directory, links=(replace(link, attributes=(("href", "/changed"),)), *others))
+    elif scenario == "forged_structure":
+        blocks = tuple(replace(block, tag="section") if block.tag == "article" else block for block in profile.blocks)
+        profile = replace(profile, blocks=blocks)
+    elif scenario == "competing_link":
+        directory = repeated_directory(peer_url="/src_profile")
+    elif scenario == "competing_title":
+        profile = nameless_profile("<p>University: Example University</p>", heading="Different Person")
+    elif scenario == "unknown_text":
+        profile = nameless_profile("<p>University: Example University</p><p>Shared office information</p>")
+    elif scenario == "wrong_affiliation":
+        profile = nameless_profile("<p>University: Other University</p>")
+    elif scenario == "source_conflict":
+        directory = repeated_directory("<p>University: Other University</p>")
+    elif scenario == "multiple_orgs":
+        profile = nameless_profile("<p>University: Example University</p><p>Organization: Other University</p>")
+    elif scenario == "public_page":
+        profile = document("<main><h1>Academic Profile</h1><p>University: Example University</p></main>", "src_profile")
+    elif scenario == "confirmed_origin_without_destination_proof":
+        directory = repeated_directory("<p>University: Example University</p>")
+        profile = nameless_profile("<p>Role: doctoral student</p>")
+
+    result, calls, _ = gateway(request_for(directory, profile), lambda _: pytest.fail("Unexpected Gateway call"))
+    assert not calls and result.sources[-1].identity_status == "uncertain"
+    assert not any(ref.source_id == profile.source_id for exposure in result.exposures for ref in exposure.sources)
+    if scenario == "confirmed_origin_without_destination_proof":
+        assert result.sources[0].identity_status == "confirmed"
+
+
 @pytest.mark.parametrize(("competing", "expected"), [
     ("none", "confirmed"),
     ("directory", "uncertain"),
@@ -1059,6 +1257,57 @@ def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, 
     assert diagnostics.contributions["llm_added_unique_exposures"] == 2
     assert diagnostics.omitted["invalid_reference"] == 1
     assert diagnostics.omitted["unsupported_statement"] == 2
+
+
+@pytest.mark.parametrize(("scenario", "reason"), [
+    ("forged_citation", "invalid_reference"),
+    ("unsent_citation", "outside_confirmed_scope"),
+    ("wrong_value", "unsupported_statement"),
+    ("other_item_in_sent", "unsupported_statement"),
+    ("missing_from_sent_bundle", "unsupported_statement"),
+    ("forged_completion", "unsupported_statement"),
+    ("incomplete_context", "unsupported_statement"),
+    ("intro_only", "unsupported_statement"),
+])
+def test_joining_completion_rejects_unverified_or_unrelated_evidence(scenario, reason):
+    doc = document("""<article><p>The following new members joined Signal Lab on 2026-04-10:</p><ul>
+      <li><span>Example Person</span> joined as an Undergraduate Intern.</li>
+      <li>Other Person joined as a Graduate Student.</li></ul></article>""")
+    identity = pipeline.identity
+    tree = identity.index_document(doc, scope=SITE_SCOPE)
+    region, = [region for region in identity.discover(tree, SUBJECT, identity.aliases(SUBJECT, ())) if region.joining]
+    context = pipeline.extraction.joining_context(doc, region)
+    assert len(context.item) == 2
+    sent = {ref.location for ref in context.refs}
+    refs = [context.body, context.item[0]]
+    value = "Signal Lab"
+    if scenario == "forged_citation":
+        refs[0] = context.body.model_copy(update={"quote": "Forged original"})
+    elif scenario in {"unsent_citation", "other_item_in_sent"}:
+        other_index = next(i for i, text in enumerate(doc.texts) if "Other Person" in text.raw_text)
+        other, = identity.references(doc, (other_index,))
+        refs.append(other)
+        if scenario == "other_item_in_sent":
+            sent.add(other.location)
+    elif scenario == "wrong_value":
+        value = "Other Lab"
+    elif scenario == "missing_from_sent_bundle":
+        sent.remove(context.item[-1].location)
+    elif scenario == "forged_completion":
+        context = replace(context, item=(context.item[0], context.item[-1].model_copy(update={"quote": "Forged"})))
+    elif scenario == "incomplete_context":
+        context = replace(context, item=())
+    elif scenario == "intro_only":
+        refs = [context.body]
+
+    candidate = pipeline.ExtractionAnswer.model_validate({"exposures": [{
+        "type": "affiliation", "subtype": "laboratory", "relation": None,
+        "value": value, "evidence": refs,
+    }]}).exposures[0]
+    fact, omitted_reason = pipeline.extraction.validate_candidate(
+        candidate, {doc.source_id: doc}, sent, {context.body.location: context},
+    )
+    assert fact is None and omitted_reason == reason
 
 
 def test_joining_confirmation_requires_independent_organization_quote(gateway):

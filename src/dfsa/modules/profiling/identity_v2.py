@@ -12,7 +12,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 from dfsa.contracts.common import IdentityStatus
 from dfsa.modules.explorer._types import FetchProblem
 
-from ._provenance import link_has_original_href, original_link_image_alts
+from ._provenance import has_original_structure, link_has_original_href, original_link_image_alts
 from ._structure import _HEADINGS, _INLINE, _Document, _chrome, _footer, _name, _normalize, _person, _property
 from .llm_tasks import ImageAltReference, Reference, check_reference, image_attributes, valid_email_value
 
@@ -1368,6 +1368,50 @@ def _linked_heading_conflict(tree, unit, names):
         and not _known_display_name(other.value, names)
         for other in tree.units
     )
+
+
+def nameless_profile_review(tree, owner, organizations):
+    """Bind one explicit personal record to an independently verified directory owner."""
+    doc = tree.document
+    roots = []
+    for block in doc.blocks:
+        attrs = dict(block.attributes)
+        if ("itemscope" in attrs and len(attrs) == len(block.attributes)
+                and attrs.get("itemtype", "").rstrip("/") in {"https://schema.org/Person", "http://schema.org/Person"}):
+            roots.append(block.block_id)
+    if len(roots) != 1 or not has_original_structure(doc):
+        return None
+    root, = roots
+    if not _person(tree.blocks[root]) or any(
+        _chrome(tree.blocks[bid]) or _shared_container(tree.blocks[bid]) or bid in tree.ambiguous_lists
+        for bid in tree.paths[root]
+    ) or any(_person(block) and block.block_id != root for block in doc.blocks):
+        return None
+
+    by_block = {}
+    for unit in tree.units:
+        if tree.blocks[unit.block_id].tag in _HEADINGS and _generic_heading(unit.value):
+            continue
+        if not tree.local(unit, root):
+            return None
+        by_block.setdefault(unit.block_id, []).append(unit)
+    units = [unit for group in by_block.values() for unit in group]
+    fields = [field for unit in units if (field := _field(tree, unit, by_block)) is not None]
+    affiliations = [field for field in fields if field.label in _ORG_LABELS]
+    if len(affiliations) != 1:
+        return None
+    organization, = affiliations
+    allowed = set(organization.indices)
+    for field in fields:
+        if field.label in {"role", "title"} and _ROLE_VALUE.fullmatch(field.value):
+            allowed.update(field.indices)
+    if any(set(unit.indices) - allowed for unit in units):
+        return None
+    link = _link(doc, "person_org", owner, organization.value, organization.indices)
+    if not link or not link.matches_organization(organizations):
+        return None
+    scope = Region(doc.source_id, root, root, owner, (), (organization,), minimal=True)
+    return LinkedReview(scope, organization.indices, link)
 
 
 # A candidate can use explicit fields without requiring an English sentence.

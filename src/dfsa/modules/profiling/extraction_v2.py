@@ -2,6 +2,7 @@
 """Produce and validate request-local Exposure evidence in confirmed regions."""
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
@@ -11,7 +12,8 @@ from dfsa.contracts.profiling import Exposure, ExposureSource
 from ._provenance import link_has_original_href
 from ._structure import _HEADINGS, _normalize
 from .identity_v2 import (
-    Joining, _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, organization_subtype, references, standalone_profile,
+    Joining, _LAB_LABELS, _ORG_LABELS, _PERSON_STATEMENT, _TITLE_HEAD, _field, contains_name,
+    organization_subtype, references, standalone_profile,
 )
 from .llm_tasks import Reference, check_reference, normalize_value, valid_email_value
 
@@ -93,6 +95,17 @@ _ROLE = re.compile(
     r"(?:(?:PhD|doctoral|graduate|master['’]s) student|postdoctoral fellow|"
     r"research (?:assistant|fellow|engineer)|software engineer|lecturer)", re.I,
 )
+_ROLE_MODIFIERS = re.compile(
+    r"(?:academic|adjunct|doctoral|graduate|junior|postdoctoral|research|senior|teaching|"
+    r"undergrad(?:uate)?|visiting)(?: [a-z]+){0,2} ", re.I,
+)
+_ROLE_AMBIGUITY = re.compile(
+    r"\b(?:and|as|at|by|contact|for|former|future|incoming|of|office|or|other|possible|"
+    r"prospective|retired|shared)\b|공용|연락처|담당자", re.I,
+)
+_ROLE_FIELD_VALUE = re.compile(r"[^\W\d_]+(?:[ &/-][^\W\d_]+){0,7}[.]?")
+_INLINE_CLOSERS = r"(?:\s*</(?:span|b|strong|em|i|small|label|code|mark)\s*>)*"
+_AFTER_NAME_LINK = re.compile(rf"{_INLINE_CLOSERS}\s*</a\s*>{_INLINE_CLOSERS}\s*", re.I)
 _PROSE_EVIDENCE = {
     ExposureType.ACTIVITY: (
         r"(?P<owner>.+?) (?:presented|published|participated in|worked on) (?P<value>.+?)",
@@ -212,7 +225,61 @@ def _account_link_matches(doc, field):
         return False
 
 
-def statements(doc, region):
+def _directory_role(doc, tree, region, other_names):
+    # Discovery already established a repeated, individually owned card.
+    links = [link for link in doc.links if tree.inside(link.block_id, region.root)]
+    if len(links) != 1 or not link_has_original_href(doc, links[0]):
+        return None
+    anchors = tuple(ref.text_id for ref in references(doc, links[0].text_indices))
+    if not anchors or anchors != region.anchor_indices:
+        return None
+    if not all(check_reference({doc.source_id: doc}, ref).quote_matches for ref in references(doc, anchors)):
+        return None
+
+    units = [unit for unit in tree.units if tree.inside(unit.block_id, region.root)]
+    by_block = defaultdict(list)
+    for unit in units:
+        by_block[unit.block_id].append(unit)
+    declared = [(unit, field) for unit in units if (field := _field(tree, unit, by_block))
+                and _LABELS.get(field.label) == ("identity", "role")]
+    inline = _inline_directory_role(doc, tree, region, units, anchors)
+    if declared:
+        if len(declared) != 1 or not tree.local(declared[0][0], region.root):
+            return None
+        _, field = declared[0]
+        value, indices = field.value, field.indices
+        if inline is not None and _normalize(inline[0]) != _normalize(value):
+            return None
+    elif inline is not None:
+        value, indices = inline
+    else:
+        return None
+
+    if (not _ROLE_FIELD_VALUE.fullmatch(value) or _ROLE_AMBIGUITY.search(value)
+            or _NEGATED.search(value) or _PRIVATE.search(value) or contains_name(value, other_names)):
+        return None
+    return _fact(doc, "identity", "role", value, indices)
+
+
+def _inline_directory_role(doc, tree, region, units, anchors):
+    unit = next((unit for unit in units if anchors[-1] in unit.indices), None)
+    if unit is None or not tree.local(unit, region.root):
+        return None
+    visible = tuple(i for i in unit.indices if doc.texts[i].raw_text.strip())
+    if len(visible) != len(anchors) + 1 or visible[:-1] != anchors:
+        return None
+    role_index = visible[-1]
+    role = doc.texts[role_index]
+    value = role.raw_text.strip()
+    head = _TITLE_HEAD.search(value)
+    if not head or (head.start() and not _ROLE_MODIFIERS.fullmatch(value[:head.start()])):
+        return None
+    if not _AFTER_NAME_LINK.fullmatch(doc.html_text[doc.texts[anchors[-1]].end:role.start]):
+        return None
+    return value, (role_index,)
+
+
+def statements(doc, region, *, tree=None, other_names=()):
     """Generate rule candidates from explicitly labeled fields and the name anchor."""
     email_values = {field.value.rstrip(".").casefold() for field in region.fields
                     if _LABELS.get(field.label) == ("contact", "email")}
@@ -230,6 +297,10 @@ def statements(doc, region):
             if region.joining is not None:
                 fact = replace(fact, evidence=references(doc, field.indices))
             yield fact
+    if (tree is not None and region.directory_card
+            and not any(_LABELS.get(field.label) == ("identity", "role") for field in region.fields)
+            and (role := _directory_role(doc, tree, region, other_names)) is not None):
+        yield role
 
 
 def prose_context(doc, tree, region):
@@ -343,36 +414,88 @@ def _heading_support(candidate, value, context, cited):
             and value in _literal_items(body))
 
 
-def validate_candidate(candidate, documents, sent, contexts):
+def _joining_values(context):
+    joining = context.joining
+    return {
+        (ExposureType.AFFILIATION, "laboratory"): joining.laboratory,
+        (ExposureType.ACTIVITY, None): joining.activity,
+        (ExposureType.TEMPORAL, None): joining.date,
+    }
+
+
+def validate_candidate(candidate, documents, sent, contexts, *, diagnostic=None):
     refs = candidate.evidence
-    if any(not check_reference(documents, ref).quote_matches for ref in refs):
+    references_match = all(check_reference(documents, ref).quote_matches for ref in refs)
+    if diagnostic is not None:
+        diagnostic.update(reference_count=len(refs), references_match=references_match)
+    if not references_match:
         return None, "invalid_reference"
     cited = {ref.location for ref in refs}
-    if not cited <= sent:
+    references_were_sent = cited <= sent
+    if diagnostic is not None:
+        diagnostic["references_were_sent"] = references_were_sent
+    if not references_were_sent:
         return None, "outside_confirmed_scope"
     value = _value(candidate.value, candidate.subtype, tuple(ref.quote for ref in refs))
-    if candidate.relation is not None or not value or _normalize(value) in _GENERIC:
+    category = (candidate.type, candidate.subtype)
+    unusable_value = not value or _normalize(value) in _GENERIC
+    if diagnostic is not None:
+        diagnostic.update(relation_present=candidate.relation is not None, usable_value=not unusable_value,
+                          value_in_cited_text=bool(value) and any(value in ref.quote for ref in refs))
+    if candidate.relation is not None or unusable_value:
+        if diagnostic is not None:
+            diagnostic["failure_stage"] = "relation_or_value"
         return None, "unsupported_statement"
-    # Shared text supplies a date, laboratory or event only with the entire
-    # individually owned item cited. The introduction is never itself a scope.
+    if diagnostic is not None:
+        diagnostic["joining_checks"] = [
+            {"taxonomy_supported": category in allowed, "has_expected_value": allowed.get(category) is not None,
+             "value_matches": value == allowed.get(category),
+             "item_refs_complete": all(ref.location in cited for ref in context.item),
+             "intro_ref_cited": location in cited,
+             "extra_refs": len(cited - {ref.location for ref in context.refs}),
+             "negated": any(_NEGATED.search(ref.quote) for ref in context.refs)}
+            for location, context in contexts.items()
+            if location in sent and isinstance(context, JoiningContext)
+            for allowed in (_joining_values(context),)
+        ]
+        diagnostic["prose_checks"] = {}
+
+    def note_prose(code):
+        if diagnostic is not None:
+            checks = diagnostic["prose_checks"]
+            checks[code] = checks.get(code, 0) + 1
+
+    # Shared text supplies a fact only with the complete, individually owned item.
     for location in cited:
         context = contexts.get(location)
-        if not isinstance(context, JoiningContext):
+        if not isinstance(context, JoiningContext) or not context.item:
             continue
-        joining = context.joining
-        allowed = {
-            (ExposureType.AFFILIATION, "laboratory"): joining.laboratory,
-            (ExposureType.ACTIVITY, None): joining.activity,
-            (ExposureType.TEMPORAL, None): joining.date,
-        }
-        if (value == allowed.get((candidate.type, candidate.subtype))
-                and {ref.location for ref in context.refs} == cited
+        if value != _joining_values(context).get(category):
+            continue
+        required = {ref.location for ref in context.refs}
+        evidence = cited
+        # Repair only a partial citation of the dedicated, already-sent joining bundle.
+        if (category in {(ExposureType.AFFILIATION, "laboratory"), (ExposureType.TEMPORAL, None)}
+                and required == sent and cited < required
+                and any(ref.location in cited for ref in context.item)):
+            evidence = required
+        if (required == evidence and context.body.location == location
+                and all(ref.document_id == context.body.document_id for ref in context.item)
+                and all(check_reference(documents, ref).quote_matches for ref in context.refs)
                 and not any(_NEGATED.search(ref.quote) for ref in context.refs)):
+            if diagnostic is not None:
+                diagnostic["completed_reference_count"] = len(evidence - cited)
             return Fact(candidate.type.value, candidate.subtype, None, value, context.refs), None
     supporting = {}
     for ref in refs:
         context = contexts.get(ref.location)
-        if not isinstance(context, ProseContext) or value not in ref.quote or _NEGATED.search(ref.quote):
+        if not isinstance(context, ProseContext):
+            continue
+        if value not in ref.quote:
+            note_prose("value_not_in_body")
+            continue
+        if _NEGATED.search(ref.quote):
+            note_prose("negated_body")
             continue
         if any(
             isinstance(other, ProseContext) and other.root == context.root and other.body.document_id == ref.document_id
@@ -380,6 +503,7 @@ def validate_candidate(candidate, documents, sent, contexts):
             and re.search(rf"(?<!\w){re.escape(value)}(?!\w)", other.body.quote, re.I)
             for other in contexts.values()
         ):
+            note_prose("contradictory_body")
             continue
         explicit = _supports(candidate, value, ref.quote, context.owner)
         if explicit or (context.implicit and _implicit_support(candidate, value, context)):
@@ -387,7 +511,17 @@ def validate_candidate(candidate, documents, sent, contexts):
         elif context.implicit and _heading_support(candidate, value, context, cited):
             supporting[context.heading.location] = context.heading
             supporting[ref.location] = ref
+        else:
+            note_prose("explicit_unsupported")
+            if context.implicit:
+                note_prose("implicit_unsupported")
+                if context.heading is None or context.heading.location not in cited:
+                    note_prose("heading_not_cited")
+                else:
+                    note_prose("heading_unsupported")
     if not supporting:
+        if diagnostic is not None:
+            diagnostic["failure_stage"] = "semantic_support"
         return None, "unsupported_statement"
     return Fact(candidate.type.value, candidate.subtype, candidate.relation, value,
                 tuple(supporting.values())), None

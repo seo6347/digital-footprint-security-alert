@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -18,7 +18,7 @@ from dfsa.modules.explorer.transport import SiteScope
 
 from . import extraction_v2 as extraction
 from . import identity_v2 as identity
-from ._provenance import request_evidence
+from ._provenance import has_original_structure, request_evidence
 from ._structure import _normalize, _person
 from .llm_adapter import (
     CALL_SECONDS, DEFAULT_TOKENS, MAX_REQUEST_BYTES, SESSION_SECONDS, MindlogicSession,
@@ -70,9 +70,9 @@ _EXTRA_CLAUSE = re.compile(r"\.\s+\S")
 
 
 @contextmanager
-def approved_profiling(*, transport=None, runner=None, observer=None):
+def approved_profiling(*, transport=None, runner=None, observer=None, extraction_diagnostics=False):
     """Bind reviewed Gateway access at the caller's request boundary."""
-    token = _APPROVAL.set((transport, runner, observer))
+    token = _APPROVAL.set((transport, runner, observer, extraction_diagnostics))
     try:
         yield
     finally:
@@ -157,6 +157,7 @@ class Diagnostics:
     validated_count: int = 0
     llm_ms: float = 0.0
     tokens: int = 0
+    extraction_validation: list[dict] | None = None
 
 
 @dataclass
@@ -181,6 +182,7 @@ class IdentityCandidate:
     context: tuple[identity.Link, ...] = ()
     linked_scope: Region | None = None
     organization: identity.OrganizationReview | None = None
+    directory_context_only: bool = False
 
     @property
     def response_format(self):
@@ -315,6 +317,59 @@ def _region_identity(subject, tree, region, organizations):
         tuple(identity.cited_affiliations(tree.document, region, prose, standalone=standalone)),
         standalone, identity.disambiguates(subject, region, verified, organizations),
     )
+
+
+def _directory_review_context(tree, region, organizations, other_names):
+    """Use one organization-bearing text unit adjacent to a verified directory name link."""
+    document = tree.document
+    links = [link for link in document.links if tree.inside(link.block_id, region.root)]
+    if len(links) != 1 or links[0].block_id != region.anchor:
+        return ()
+    for unit in tree.units:
+        if region.anchor_indices[-1] not in unit.indices or not tree.local(unit, region.root):
+            continue
+        refs = identity.references(document, unit.indices)
+        if tuple(ref.text_id for ref in refs[:-1]) != region.anchor_indices:
+            continue
+        ref = refs[-1]
+        name_end = document.texts[region.anchor_indices[-1]].end
+        context_start = document.texts[ref.text_id].start
+        name = _normalize(" ".join(item.quote for item in refs[:-1]))
+        context = _normalize(ref.quote).rstrip(" .")
+        statement = extraction._OWNED_PROSE.fullmatch(f"{name} {context}")
+        if (not extraction._AFTER_NAME_LINK.fullmatch(document.html_text[name_end:context_start])
+                or statement is None or _normalize(statement["owner"]) != name
+                or not any(context.endswith(f" {organization}") for organization in organizations)
+                or not _region_shareable(ref, other_names, region)
+                or extraction._MIXED_PROSE.search(ref.quote)
+                or extraction._SHARED_PROSE.search(ref.quote)
+                or extraction._NEGATED.search(ref.quote)):
+            continue
+        if all(check_reference({document.source_id: document}, item).quote_matches for item in refs):
+            return (ref,)
+    return ()
+
+
+def _linked_directory_owner(subject, anchor, trees, discovered, evidence, organizations, context, site_context):
+    source = anchor.refs[0].document_id
+    regions = [region for region in discovered[source] if region in evidence]
+    if len(regions) != 1:
+        return None
+    region, = regions
+    if (not region.directory_card or tuple(ref.text_id for ref in anchor.refs) != region.anchor_indices
+            or not has_original_structure(trees[source].document)):
+        return None
+    original = evidence[region]
+    local = (*original.local, *original.affiliations)
+    _, conflict = identity.local_status(subject, region, local, organizations)
+    labs = {link.right for link in local if link.kind == "person_lab"}
+    if original.refuted or conflict or len(labs) > 1:
+        return None
+    affiliations = (*context, *identity.matching_footer_links(site_context, labs))
+    if any(link.kind == "lab_org" and link.matches_lab(labs) and not link.matches_organization(organizations)
+           for link in affiliations):
+        return None
+    return region.name
 
 
 def _linked_affiliation(subject, region, trees, discovered, incoming, competing_links, evidence, names, organizations):
@@ -514,6 +569,10 @@ def _prepare(request, trees, diagnostics, organizations):
                     trace.reasons["linked_context_multiple_anchors"] += 1
                 elif (review := _linked_identity_candidate(
                     subject, trees, sid, anchors[0], other_names, organizations, regions, trace,
+                    directory_owner=_linked_directory_owner(
+                        subject, anchors[0], trees, discovered, evidence, organizations, context,
+                        site_context[origins[anchors[0].refs[0].document_id]],
+                    ) if not trace.discovery.name_present and not cross_collision else None,
                 )) is not None:
                     pending.append(review)
                     trace.linked_review_sources = 1
@@ -652,9 +711,8 @@ def _prepare(request, trees, diagnostics, organizations):
             has_context = related_prose or any(link.kind != "alias" for link in local + relevant)
             has_safe_context = prose or any(link.kind != "alias" for link in links)
             organization = None
+            directory_context = ()
             if region.minimal:
-                # New profile and announcement scopes require a complete, safe
-                # affiliation chain before their original texts can be shared.
                 possible_refs = frozenset().union(*(link.refs for link in (*local, *relevant)))
                 has_context = identity.proof(subject, region, local, relevant, possible_refs, organizations)
                 has_safe_context = has_context and identity.proof(
@@ -679,14 +737,22 @@ def _prepare(request, trees, diagnostics, organizations):
                             else:
                                 organization = None
                         trace.affiliation["logo_review_eligible"] = int(organization is not None)
-            if (has_safe_context or organization is not None) and anchor and all(_safe(ref, other_names) for ref in anchor):
+                if region.directory_card and not has_context and organization is None:
+                    directory_context = _directory_review_context(tree, region, organizations, other_names)
+            if ((has_safe_context or organization is not None or directory_context)
+                    and anchor and all(_safe(ref, other_names) for ref in anchor)):
+                if directory_context:
+                    # Keep the new review limited to the anchor and the card's own context.
+                    cited, prose = frozenset(), directory_context
+                    trace.reasons["directory_context_review"] += 1
                 cited = cited | {ref.location for ref in (*anchor, *prose)}
                 job = _job(subject, trees, (), _refs(trees, cited), focus=(sid, region.anchor))
                 if region.joining is not None:
                     job.payload["joining_context"] = _joining_payload(region, job.refs)
                 if organization is not None:
                     job.payload["organization_context"] = _organization_payload(organization, anchor, local)
-                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant), organization=organization))
+                pending.append(IdentityCandidate(job, region, tuple(local), tuple(relevant), organization=organization,
+                                                 directory_context_only=bool(directory_context)))
                 trace.review_units += len(cited) + (len(organization.attributes) if organization is not None else 0)
                 trace.reasons["llm_review_eligible"] += 1
                 if not region.minimal:
@@ -710,7 +776,7 @@ def _prepare(request, trees, diagnostics, organizations):
             priority = 1
         else:
             priority = 2 if region is None else 3
-        return priority, len(entry.job.refs), entry.job.source_ids
+        return entry.directory_context_only, priority, len(entry.job.refs), entry.job.source_ids
 
     return outcomes, other_names, sorted(
         (entry for entry in pending if not outcomes[entry.job.source_ids[0]].confirmed), key=review_order,
@@ -863,12 +929,19 @@ def _final_identity_proof(subject, region, local, context, cited, organizations,
     return verified
 
 
-def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace):
+def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace,
+                               *, directory_owner=None):
     tree = trees[sid]
     aliases = (anchor.alias,) if anchor.alias else ()
     names = identity.aliases(subject, aliases)
     records = tuple(identity.unscoped_review(tree, names, organizations, regions, trace.reasons))
-    if len(records) != 1 or identity.competing_profile_owner(tree, regions, names):
+    competing_owner = identity.competing_profile_owner(tree, regions, names)
+    nameless = None
+    if directory_owner and not records and not competing_owner and not trace.reasons["linked_context_competing_boundary"]:
+        nameless = identity.nameless_profile_review(tree, directory_owner, organizations)
+        if nameless is not None:
+            records = (nameless,)
+    if len(records) != 1 or competing_owner:
         if (records or trace.reasons["linked_context_competing_boundary"]
                 or any(identity.region_origin(tree, region) != "heading_only" for region in regions)):
             trace.reasons["linked_context_ambiguous"] += 1
@@ -910,7 +983,11 @@ def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organiz
         "text_ids": [ref.text_id for ref in anchor.refs],
         "to_document_id": sid,
     }
-    local = (record.organization,) if record.organization else ()
+    organization = record.organization
+    if nameless is not None:
+        organization = replace(organization, refs=organization.refs | {ref.location for ref in anchor.refs})
+        trace.reasons["linked_nameless_profile_review"] += 1
+    local = (organization,) if organization else ()
     return IdentityCandidate(job, local=local, context=aliases, linked_scope=scope)
 
 
@@ -920,8 +997,9 @@ def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other
     contexts = {}
     for outcome in outcomes.values():
         doc = outcome.document
+        tree = trees[doc.source_id]
         for region in outcome.confirmed:
-            facts.extend(extraction.statements(doc, region))
+            facts.extend(extraction.statements(doc, region, tree=tree, other_names=other_names))
             if region.joining:
                 joining = extraction.joining_context(doc, region)
                 if joining and all(_region_shareable(ref, other_names, region, extraction_job=True)
@@ -932,7 +1010,7 @@ def _extraction_jobs(subject, trees, outcomes, model, tokens, diagnostics, other
                     contexts[joining.body.location] = joining
                 else:
                     diagnostics.omitted["context_not_shareable"] += 1
-            for context in extraction.prose_context(doc, trees[doc.source_id], region):
+            for context in extraction.prose_context(doc, tree, region):
                 if context is None or not all(_safe(ref, other_names, extraction=True) for ref in context.refs):
                     diagnostics.omitted["context_not_shareable"] += 1
                     continue
@@ -1108,7 +1186,13 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         diagnostics.candidate_count += len(answer.exposures)
         diagnostics.contributions["llm_extraction_candidates"] += len(answer.exposures)
         for candidate in answer.exposures:
-            verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts)
+            if diagnostics.extraction_validation is None:
+                verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts)
+            else:
+                detail = {"type": candidate.type.value, "subtype": candidate.subtype}
+                verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts, diagnostic=detail)
+                detail["result"] = reason or "accepted"
+                diagnostics.extraction_validation.append(detail)
             if verified is None:
                 diagnostics.omitted[reason] += 1
             else:
@@ -1134,7 +1218,9 @@ def _profile(request):
     errors = []
     default, models = _models()
     approval = _APPROVAL.get()
-    transport, runner, observer = approval or (None, None, None)
+    transport, runner, observer, extraction_diagnostics = approval or (None, None, None, False)
+    if extraction_diagnostics:
+        diagnostics.extraction_validation = []
     blocked = "gateway_not_approved" if approval is None else "invalid_configuration"
     preview = _IDENTITY_PREVIEW.get()
     if preview is not None:
