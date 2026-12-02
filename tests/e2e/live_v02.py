@@ -9,6 +9,7 @@ import re
 import sys
 from collections import Counter
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from contextvars import copy_context
 from datetime import datetime, timezone
 from functools import partial
 from importlib import import_module
@@ -216,7 +217,7 @@ def _test_seed_response(request, url):
 
 def _run(subject, until, transport, *, robots_approved=False, details=False,
          identity_diagnostics_only=False, organization_aliases=(), inspect_documents=None,
-         test_seed_url=None, structure_documents=()):
+         test_seed_url=None, structure_documents=(), rule_only=False):
     selected = STAGES[:STAGES.index(until) + 1]
     if test_seed_url is not None:
         selected = selected[1:]
@@ -329,7 +330,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                             record_profiling, inspect_documents=inspect_documents,
                             structure_documents=structure_documents,
                         )
-                    else:
+                    elif not rule_only:
                         approval = approved_profiling(
                             transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
                         )
@@ -339,6 +340,12 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                         if transport.scope is not None:
                             contexts.enter_context(profiling_site_scope(transport.scope))
                         contexts.enter_context(verified_organization_aliases(organization_aliases))
+                        if rule_only:
+                            # Reuse the loop opened before the network guard on Windows.
+                            # Carry B's request-local evidence into the coroutine.
+                            contexts.enter_context(patch.object(
+                                asyncio, "run", lambda coro: loop.run(coro, context=copy_context()),
+                            ))
                     response = function(request)
                 returned.add(stage)
                 phase = "response_validation"
@@ -451,6 +458,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     }
     if test_seed_url is not None:
         report.update(mode="profiling_test_seed", seed_count=1, st6_integration=False)
+    if rule_only:
+        report["profiling_mode"] = "rule_only"
     if analysis_handoff is not None:
         report["analysis_handoff"] = analysis_handoff
     if outcome == "not_connected":
@@ -472,6 +481,7 @@ def main(argv=None):
     parser.add_argument("--test-seed-url", help="Operator-approved start URL for a Profiling test without Search")
     parser.add_argument("--robots-approved", action="store_true", help="Confirm same-host robots.txt approval")
     parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
+    parser.add_argument("--rule-only", action="store_true", help="Run Profiling without Gateway access")
     parser.add_argument("--identity-diagnostics-only", action="store_true",
                         help="Run local Identity preflight with safe counts and no Gateway calls")
     parser.add_argument("--identity-inspect-documents", type=int, nargs="+", metavar="NUMBER",
@@ -485,6 +495,10 @@ def main(argv=None):
         return 2
     if args.until != "search" and not args.robots_approved:
         print("Explorer requires approval for same-host /robots.txt and --robots-approved.")
+        return 2
+    if args.rule_only and (args.until not in {"profiling", "analysis"}
+                           or args.gateway_approved or args.identity_diagnostics_only):
+        print("--rule-only requires --until profiling or analysis, with Gateway and Identity preflight disabled.")
         return 2
     if args.test_seed_url is not None and (
         args.until != "profiling" or args.details or args.identity_inspect_documents
@@ -509,7 +523,7 @@ def main(argv=None):
     ):
         print("Structure inspection requires Gateway-free preflight and 1 to 3 distinct positive document numbers.")
         return 2
-    if args.until in {"profiling", "analysis"} and not args.identity_diagnostics_only:
+    if args.until in {"profiling", "analysis"} and not (args.identity_diagnostics_only or args.rule_only):
         if not args.gateway_approved or not os.getenv("DFSA_LLM_API_KEY", "").strip():
             print("Profiling requires --gateway-approved and a configured DFSA_LLM_API_KEY.")
             return 2
@@ -558,6 +572,7 @@ def main(argv=None):
         inspect_documents=inspect_documents,
         test_seed_url=test_seed_url,
         structure_documents=structure_numbers,
+        rule_only=args.rule_only,
     )
     if structure_numbers and (output := report["stages"]["profiling"].get("output")):
         output["diagnostics"]["structure_inspection"] = inspected

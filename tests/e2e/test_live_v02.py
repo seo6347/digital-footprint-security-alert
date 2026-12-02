@@ -127,6 +127,66 @@ def test_analysis_handoff_rejects_changed_evidence_before_module_call(configure,
     assert "Changed synthetic evidence" not in json.dumps(report)
 
 
+@pytest.mark.parametrize("key_present", [False, True])
+def test_rule_only_runs_production_b_and_c_without_gateway(configure, capsys, monkeypatch, key_present):
+    from dfsa.modules.explorer._types import FetchedHTML
+    from dfsa.modules.explorer.parsing import parse_html
+    from dfsa.modules.profiling import pipeline_v2
+    from dfsa.modules.risk.analysis import run_analysis
+
+    if not key_present:
+        monkeypatch.delenv("DFSA_LLM_API_KEY")
+
+    def unexpected_gateway(*args, **kwargs):
+        pytest.fail("Rule-only created a Gateway approval, transport, or session")
+
+    monkeypatch.setattr(live_v02, "GatewayTransport", unexpected_gateway)
+    monkeypatch.setattr(pipeline_v2, "approved_profiling", unexpected_gateway)
+    monkeypatch.setattr(pipeline_v2.MindlogicSession, "from_env", unexpected_gateway)
+    imports, inputs, handlers = configure
+    mock_explore = handlers["run_exploration"]
+
+    def explore(request):
+        response = mock_explore(request)
+        original, = response.documents
+        name, organization = request.subject.name, request.subject.organization
+        html = (f'<article class="profile"><h2>{name}</h2><p>University: {organization}</p>'
+                f'<p>{name} researches systems security.</p></article>')
+        parsed = parse_html(FetchedHTML(original.source_id, original.original_url, original.final_url,
+                                        html.encode(), "text/html", "utf-8", 200))
+        return response.model_copy(update={"documents": (parsed,)})
+
+    def profile(request):
+        with pytest.raises(live_v02.LivePolicyError) as blocked:
+            socket.getaddrinfo("example.invalid", 443)
+        assert blocked.value.reason == live_v02.PolicyReason.DIRECT_NETWORK
+        return pipeline_v2.run_profiling(request)
+
+    handlers.update(run_exploration=explore, run_profiling=profile, run_analysis=run_analysis)
+    code = live_v02.main([*APPROVALS, "--site-url", SITE, "--robots-approved", "--until", "analysis", "--rule-only"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 1 and report["pipeline_status"] == "partial_success"
+    assert imports == list(live_v02.STAGES)
+    assert report["profiling_mode"] == "rule_only"
+    profiling = report["stages"]["profiling"]
+    assert profiling["status"] == "partial_success"
+    assert profiling["output"]["identity_decisions"] == {"confirmed": 1}
+    assert profiling["errors"] == [{"code": "PROFILING_EXTRACTION_GATEWAY_NOT_APPROVED", "retryable": False}]
+    assert report["stages"]["analysis"]["status"] == "success"
+    assert report["analysis_handoff"] == {"exposures_match": True, "exposure_count": 2}
+    assert {source.evidence for item in inputs[-1].exposures for source in item.sources} == {
+        "Sample Researcher", "University: Example University",
+    }
+
+
+@pytest.mark.parametrize("extra", ["--gateway-approved", "--identity-diagnostics-only"])
+def test_rule_only_rejects_other_profiling_modes_before_transport(capsys, monkeypatch, extra):
+    monkeypatch.setattr(live_v02, "LiveTransport", lambda *args, **kwargs: pytest.fail("Network setup began"))
+    code = live_v02.main([*APPROVALS, "--robots-approved", "--until", "profiling", "--rule-only", extra])
+    assert code == 2
+    assert "--rule-only requires" in capsys.readouterr().out
+
+
 def test_missing_module_only_blocks_when_needed(configure, capsys):
     imports, _, handlers = configure
     del handlers["run_exploration"]
