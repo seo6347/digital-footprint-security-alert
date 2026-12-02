@@ -822,6 +822,80 @@ def test_new_directory_role_rejects_tampered_original_offset(gateway):
     assert all(item.subtype != "role" for item in result.exposures)
 
 
+def nameless_profile(fields, *, heading="Academic Profile"):
+    return document(f"""<main><h1>{heading}</h1>
+      <article itemscope itemtype="https://schema.org/Person">{fields}</article></main>""", "src_profile")
+
+
+@pytest.mark.parametrize("response", ["complete", "incomplete", "uncertain"])
+def test_linked_nameless_profile_requires_original_name_link_and_independent_affiliation(gateway, response):
+    directory = repeated_directory()
+    profile = nameless_profile("<p>University: Example University</p><p>Role: doctoral student</p>")
+
+    def answer(data):
+        refs = citations(data)
+        assert data["named_link"]["from_document_id"] == directory.source_id
+        assert data["named_link"]["to_document_id"] == profile.source_id
+        assert {ref["quote"] for ref in refs if ref["document_id"] == profile.source_id} == {
+            "University: Example University",
+        }
+        assert all("private@" not in ref["quote"] and "Other Person" not in ref["quote"] for ref in refs)
+        return completion({"identity": "uncertain" if response == "uncertain" else "confirmed",
+                           "identity_evidence": refs[1:] if response == "incomplete" else refs})
+
+    result, calls, diagnostics = gateway(request_for(directory, profile), answer)
+    assert len(calls) == 1
+    trace = diagnostics.document_identity[profile.source_id]
+    assert trace.reasons["linked_visible_name_missing"] == trace.reasons["linked_nameless_profile_review"] == 1
+    assert trace.proof_validation["confirmed_scope_created"] == int(response == "complete")
+    assert [source.identity_status for source in result.sources] == [
+        "uncertain", "confirmed" if response == "complete" else "uncertain",
+    ]
+    assert [(exposure.value, exposure.sources[0].source_id) for exposure in result.exposures] == (
+        [("Example University", "src_profile")] if response == "complete" else []
+    )
+
+
+@pytest.mark.parametrize("scenario", [
+    "no_card", "forged_href", "forged_structure", "competing_link", "competing_title", "unknown_text",
+    "wrong_affiliation", "source_conflict", "multiple_orgs", "public_page", "confirmed_origin_without_destination_proof",
+])
+def test_nameless_profile_rejects_unverified_ownership_and_incomplete_proof(gateway, scenario):
+    directory = repeated_directory()
+    profile = nameless_profile("<p>University: Example University</p>")
+    if scenario == "no_card":
+        directory = linked_div_directory("Example Person")
+    elif scenario == "forged_href":
+        link, *others = directory.links
+        directory = replace(directory, links=(replace(link, attributes=(("href", "/changed"),)), *others))
+    elif scenario == "forged_structure":
+        blocks = tuple(replace(block, tag="section") if block.tag == "article" else block for block in profile.blocks)
+        profile = replace(profile, blocks=blocks)
+    elif scenario == "competing_link":
+        directory = repeated_directory(peer_url="/src_profile")
+    elif scenario == "competing_title":
+        profile = nameless_profile("<p>University: Example University</p>", heading="Different Person")
+    elif scenario == "unknown_text":
+        profile = nameless_profile("<p>University: Example University</p><p>Shared office information</p>")
+    elif scenario == "wrong_affiliation":
+        profile = nameless_profile("<p>University: Other University</p>")
+    elif scenario == "source_conflict":
+        directory = repeated_directory("<p>University: Other University</p>")
+    elif scenario == "multiple_orgs":
+        profile = nameless_profile("<p>University: Example University</p><p>Organization: Other University</p>")
+    elif scenario == "public_page":
+        profile = document("<main><h1>Academic Profile</h1><p>University: Example University</p></main>", "src_profile")
+    elif scenario == "confirmed_origin_without_destination_proof":
+        directory = repeated_directory("<p>University: Example University</p>")
+        profile = nameless_profile("<p>Role: doctoral student</p>")
+
+    result, calls, _ = gateway(request_for(directory, profile), lambda _: pytest.fail("Unexpected Gateway call"))
+    assert not calls and result.sources[-1].identity_status == "uncertain"
+    assert not any(ref.source_id == profile.source_id for exposure in result.exposures for ref in exposure.sources)
+    if scenario == "confirmed_origin_without_destination_proof":
+        assert result.sources[0].identity_status == "confirmed"
+
+
 @pytest.mark.parametrize(("competing", "expected"), [
     ("none", "confirmed"),
     ("directory", "uncertain"),

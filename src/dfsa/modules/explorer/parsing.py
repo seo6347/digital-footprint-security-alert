@@ -256,16 +256,17 @@ class _OriginalEvidenceTags:
     links: dict[int, tuple[int, int]]
     images: dict[int, tuple[int, int]]
     link_alts: dict[int, tuple[tuple[str | None, ...], ...]]
+    structure_matches: bool
 
 
 def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
-    """Locate only the original anchor and image tags used by Module B."""
+    """Check original anchors, image tags, and block/text structure for Module B."""
     parser = _DocumentParser(document.html_text, evidence_tags=True)
     try:
         parser.feed(document.html_text)
         parser.close()
     except (_Problem, ValueError, AssertionError):
-        return _OriginalEvidenceTags({}, {}, {})
+        return _OriginalEvidenceTags({}, {}, {}, False)
     links, images, alts = {}, {}, {}
     for index, (link, parsed) in enumerate(zip(document.links, parser.parsed_links())):
         if (link == parsed and 0 <= link.block_id < len(document.blocks)
@@ -277,7 +278,8 @@ def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
     for block, span in parser.image_tags.items():
         if block < len(document.blocks) and document.blocks[block] == parser.blocks[block]:
             images[block] = span
-    return _OriginalEvidenceTags(links, images, alts)
+    structure_matches = document.blocks == tuple(parser.blocks) and document.texts == tuple(parser.texts)
+    return _OriginalEvidenceTags(links, images, alts, structure_matches)
 
 
 def parse_html(fetched: FetchedHTML) -> ParsedDocument | ParseFailure:

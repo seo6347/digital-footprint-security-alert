@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -18,7 +18,7 @@ from dfsa.modules.explorer.transport import SiteScope
 
 from . import extraction_v2 as extraction
 from . import identity_v2 as identity
-from ._provenance import request_evidence
+from ._provenance import has_original_structure, request_evidence
 from ._structure import _normalize, _person
 from .llm_adapter import (
     CALL_SECONDS, DEFAULT_TOKENS, MAX_REQUEST_BYTES, SESSION_SECONDS, MindlogicSession,
@@ -349,6 +349,28 @@ def _directory_review_context(tree, region, organizations, other_names):
     return ()
 
 
+def _linked_directory_owner(subject, anchor, trees, discovered, evidence, organizations, context, site_context):
+    source = anchor.refs[0].document_id
+    regions = [region for region in discovered[source] if region in evidence]
+    if len(regions) != 1:
+        return None
+    region, = regions
+    if (not region.directory_card or tuple(ref.text_id for ref in anchor.refs) != region.anchor_indices
+            or not has_original_structure(trees[source].document)):
+        return None
+    original = evidence[region]
+    local = (*original.local, *original.affiliations)
+    _, conflict = identity.local_status(subject, region, local, organizations)
+    labs = {link.right for link in local if link.kind == "person_lab"}
+    if original.refuted or conflict or len(labs) > 1:
+        return None
+    affiliations = (*context, *identity.matching_footer_links(site_context, labs))
+    if any(link.kind == "lab_org" and link.matches_lab(labs) and not link.matches_organization(organizations)
+           for link in affiliations):
+        return None
+    return region.name
+
+
 def _linked_affiliation(subject, region, trees, discovered, incoming, competing_links, evidence, names, organizations):
     """Join a named outgoing link to a destination's own positive affiliation."""
     matches = [
@@ -546,6 +568,10 @@ def _prepare(request, trees, diagnostics, organizations):
                     trace.reasons["linked_context_multiple_anchors"] += 1
                 elif (review := _linked_identity_candidate(
                     subject, trees, sid, anchors[0], other_names, organizations, regions, trace,
+                    directory_owner=_linked_directory_owner(
+                        subject, anchors[0], trees, discovered, evidence, organizations, context,
+                        site_context[origins[anchors[0].refs[0].document_id]],
+                    ) if not trace.discovery.name_present and not cross_collision else None,
                 )) is not None:
                     pending.append(review)
                     trace.linked_review_sources = 1
@@ -902,12 +928,19 @@ def _final_identity_proof(subject, region, local, context, cited, organizations,
     return verified
 
 
-def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace):
+def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organizations, regions, trace,
+                               *, directory_owner=None):
     tree = trees[sid]
     aliases = (anchor.alias,) if anchor.alias else ()
     names = identity.aliases(subject, aliases)
     records = tuple(identity.unscoped_review(tree, names, organizations, regions, trace.reasons))
-    if len(records) != 1 or identity.competing_profile_owner(tree, regions, names):
+    competing_owner = identity.competing_profile_owner(tree, regions, names)
+    nameless = None
+    if directory_owner and not records and not competing_owner and not trace.reasons["linked_context_competing_boundary"]:
+        nameless = identity.nameless_profile_review(tree, directory_owner, organizations)
+        if nameless is not None:
+            records = (nameless,)
+    if len(records) != 1 or competing_owner:
         if (records or trace.reasons["linked_context_competing_boundary"]
                 or any(identity.region_origin(tree, region) != "heading_only" for region in regions)):
             trace.reasons["linked_context_ambiguous"] += 1
@@ -949,7 +982,11 @@ def _linked_identity_candidate(subject, trees, sid, anchor, other_names, organiz
         "text_ids": [ref.text_id for ref in anchor.refs],
         "to_document_id": sid,
     }
-    local = (record.organization,) if record.organization else ()
+    organization = record.organization
+    if nameless is not None:
+        organization = replace(organization, refs=organization.refs | {ref.location for ref in anchor.refs})
+        trace.reasons["linked_nameless_profile_review"] += 1
+    local = (organization,) if organization else ()
     return IdentityCandidate(job, local=local, context=aliases, linked_scope=scope)
 
 
