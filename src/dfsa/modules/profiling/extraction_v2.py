@@ -414,36 +414,88 @@ def _heading_support(candidate, value, context, cited):
             and value in _literal_items(body))
 
 
-def validate_candidate(candidate, documents, sent, contexts):
+def _joining_values(context):
+    joining = context.joining
+    return {
+        (ExposureType.AFFILIATION, "laboratory"): joining.laboratory,
+        (ExposureType.ACTIVITY, None): joining.activity,
+        (ExposureType.TEMPORAL, None): joining.date,
+    }
+
+
+def validate_candidate(candidate, documents, sent, contexts, *, diagnostic=None):
     refs = candidate.evidence
-    if any(not check_reference(documents, ref).quote_matches for ref in refs):
+    references_match = all(check_reference(documents, ref).quote_matches for ref in refs)
+    if diagnostic is not None:
+        diagnostic.update(reference_count=len(refs), references_match=references_match)
+    if not references_match:
         return None, "invalid_reference"
     cited = {ref.location for ref in refs}
-    if not cited <= sent:
+    references_were_sent = cited <= sent
+    if diagnostic is not None:
+        diagnostic["references_were_sent"] = references_were_sent
+    if not references_were_sent:
         return None, "outside_confirmed_scope"
     value = _value(candidate.value, candidate.subtype, tuple(ref.quote for ref in refs))
-    if candidate.relation is not None or not value or _normalize(value) in _GENERIC:
+    category = (candidate.type, candidate.subtype)
+    unusable_value = not value or _normalize(value) in _GENERIC
+    if diagnostic is not None:
+        diagnostic.update(relation_present=candidate.relation is not None, usable_value=not unusable_value,
+                          value_in_cited_text=bool(value) and any(value in ref.quote for ref in refs))
+    if candidate.relation is not None or unusable_value:
+        if diagnostic is not None:
+            diagnostic["failure_stage"] = "relation_or_value"
         return None, "unsupported_statement"
-    # Shared text supplies a date, laboratory or event only with the entire
-    # individually owned item cited. The introduction is never itself a scope.
+    if diagnostic is not None:
+        diagnostic["joining_checks"] = [
+            {"taxonomy_supported": category in allowed, "has_expected_value": allowed.get(category) is not None,
+             "value_matches": value == allowed.get(category),
+             "item_refs_complete": all(ref.location in cited for ref in context.item),
+             "intro_ref_cited": location in cited,
+             "extra_refs": len(cited - {ref.location for ref in context.refs}),
+             "negated": any(_NEGATED.search(ref.quote) for ref in context.refs)}
+            for location, context in contexts.items()
+            if location in sent and isinstance(context, JoiningContext)
+            for allowed in (_joining_values(context),)
+        ]
+        diagnostic["prose_checks"] = {}
+
+    def note_prose(code):
+        if diagnostic is not None:
+            checks = diagnostic["prose_checks"]
+            checks[code] = checks.get(code, 0) + 1
+
+    # Shared text supplies a fact only with the complete, individually owned item.
     for location in cited:
         context = contexts.get(location)
-        if not isinstance(context, JoiningContext):
+        if not isinstance(context, JoiningContext) or not context.item:
             continue
-        joining = context.joining
-        allowed = {
-            (ExposureType.AFFILIATION, "laboratory"): joining.laboratory,
-            (ExposureType.ACTIVITY, None): joining.activity,
-            (ExposureType.TEMPORAL, None): joining.date,
-        }
-        if (value == allowed.get((candidate.type, candidate.subtype))
-                and {ref.location for ref in context.refs} == cited
+        if value != _joining_values(context).get(category):
+            continue
+        required = {ref.location for ref in context.refs}
+        evidence = cited
+        # Repair only a partial citation of the dedicated, already-sent joining bundle.
+        if (category in {(ExposureType.AFFILIATION, "laboratory"), (ExposureType.TEMPORAL, None)}
+                and required == sent and cited < required
+                and any(ref.location in cited for ref in context.item)):
+            evidence = required
+        if (required == evidence and context.body.location == location
+                and all(ref.document_id == context.body.document_id for ref in context.item)
+                and all(check_reference(documents, ref).quote_matches for ref in context.refs)
                 and not any(_NEGATED.search(ref.quote) for ref in context.refs)):
+            if diagnostic is not None:
+                diagnostic["completed_reference_count"] = len(evidence - cited)
             return Fact(candidate.type.value, candidate.subtype, None, value, context.refs), None
     supporting = {}
     for ref in refs:
         context = contexts.get(ref.location)
-        if not isinstance(context, ProseContext) or value not in ref.quote or _NEGATED.search(ref.quote):
+        if not isinstance(context, ProseContext):
+            continue
+        if value not in ref.quote:
+            note_prose("value_not_in_body")
+            continue
+        if _NEGATED.search(ref.quote):
+            note_prose("negated_body")
             continue
         if any(
             isinstance(other, ProseContext) and other.root == context.root and other.body.document_id == ref.document_id
@@ -451,6 +503,7 @@ def validate_candidate(candidate, documents, sent, contexts):
             and re.search(rf"(?<!\w){re.escape(value)}(?!\w)", other.body.quote, re.I)
             for other in contexts.values()
         ):
+            note_prose("contradictory_body")
             continue
         explicit = _supports(candidate, value, ref.quote, context.owner)
         if explicit or (context.implicit and _implicit_support(candidate, value, context)):
@@ -458,7 +511,17 @@ def validate_candidate(candidate, documents, sent, contexts):
         elif context.implicit and _heading_support(candidate, value, context, cited):
             supporting[context.heading.location] = context.heading
             supporting[ref.location] = ref
+        else:
+            note_prose("explicit_unsupported")
+            if context.implicit:
+                note_prose("implicit_unsupported")
+                if context.heading is None or context.heading.location not in cited:
+                    note_prose("heading_not_cited")
+                else:
+                    note_prose("heading_unsupported")
     if not supporting:
+        if diagnostic is not None:
+            diagnostic["failure_stage"] = "semantic_support"
         return None, "unsupported_statement"
     return Fact(candidate.type.value, candidate.subtype, candidate.relation, value,
                 tuple(supporting.values())), None

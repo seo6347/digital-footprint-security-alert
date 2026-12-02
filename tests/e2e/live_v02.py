@@ -217,7 +217,7 @@ def _test_seed_response(request, url):
 
 def _run(subject, until, transport, *, robots_approved=False, details=False,
          identity_diagnostics_only=False, organization_aliases=(), inspect_documents=None,
-         test_seed_url=None, structure_documents=(), rule_only=False):
+         test_seed_url=None, structure_documents=(), rule_only=False, extraction_diagnostics=False):
     selected = STAGES[:STAGES.index(until) + 1]
     if test_seed_url is not None:
         selected = selected[1:]
@@ -241,6 +241,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
     profiling_diagnostics = {}
 
     def record_profiling(diagnostics):
+        if diagnostics.extraction_validation is not None:
+            profiling_diagnostics["extraction_validation"] = diagnostics.extraction_validation
         document_numbers = {sid: number for number, sid in enumerate(diagnostics.document_identity, 1)}
         profiling_diagnostics.update(
             identity=dict(diagnostics.identity), omitted=dict(diagnostics.omitted),
@@ -333,6 +335,7 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
                     elif not rule_only:
                         approval = approved_profiling(
                             transport=GatewayTransport(transport), runner=loop.run, observer=record_profiling,
+                            extraction_diagnostics=extraction_diagnostics,
                         )
                 with ExitStack() as contexts:
                     contexts.enter_context(approval)
@@ -457,7 +460,8 @@ def _run(subject, until, transport, *, robots_approved=False, details=False,
         "robots_requests": transport.robots_requests,
     }
     if test_seed_url is not None:
-        report.update(mode="profiling_test_seed", seed_count=1, st6_integration=False)
+        report.update(mode="analysis_test_seed" if until == "analysis" else "profiling_test_seed",
+                      seed_count=1, st6_integration=False)
     if rule_only:
         report["profiling_mode"] = "rule_only"
     if analysis_handoff is not None:
@@ -478,10 +482,12 @@ def main(argv=None):
     parser.add_argument("--consent-confirmed", action="store_true", help="Confirm target consent")
     parser.add_argument("--scope-approved", action="store_true", help="Confirm approval of site and providers")
     parser.add_argument("--site-url", help="Approved HTTPS page or subtree, required for Explorer and later")
-    parser.add_argument("--test-seed-url", help="Operator-approved start URL for a Profiling test without Search")
+    parser.add_argument("--test-seed-url", help="Operator-approved start URL for Profiling or Analysis without Search")
     parser.add_argument("--robots-approved", action="store_true", help="Confirm same-host robots.txt approval")
     parser.add_argument("--gateway-approved", action="store_true", help="Confirm reviewed Gateway transfer and retention")
     parser.add_argument("--rule-only", action="store_true", help="Run Profiling without Gateway access")
+    parser.add_argument("--extraction-diagnostics", action="store_true",
+                        help="Report Hybrid candidate validation codes without values or source quotes")
     parser.add_argument("--identity-diagnostics-only", action="store_true",
                         help="Run local Identity preflight with safe counts and no Gateway calls")
     parser.add_argument("--identity-inspect-documents", type=int, nargs="+", metavar="NUMBER",
@@ -501,12 +507,16 @@ def main(argv=None):
         print("--rule-only requires --until profiling or analysis, with Gateway and Identity preflight disabled.")
         return 2
     if args.test_seed_url is not None and (
-        args.until != "profiling" or args.details or args.identity_inspect_documents
+        args.until not in {"profiling", "analysis"} or args.details or args.identity_inspect_documents
     ):
-        print("--test-seed-url requires --until profiling and summary output without document inspection.")
+        print("--test-seed-url requires --until profiling or analysis and summary output without document inspection.")
         return 2
     if args.identity_diagnostics_only and (args.until != "profiling" or args.details or args.gateway_approved):
         print("Identity diagnostics require --until profiling with summary output and Gateway disabled.")
+        return 2
+    if args.extraction_diagnostics and (args.until not in {"profiling", "analysis"}
+                                        or args.rule_only or args.identity_diagnostics_only or args.details):
+        print("Extraction diagnostics require Hybrid Profiling or Analysis with summary output.")
         return 2
     numbers = args.identity_inspect_documents
     if numbers and (
@@ -573,6 +583,7 @@ def main(argv=None):
         test_seed_url=test_seed_url,
         structure_documents=structure_numbers,
         rule_only=args.rule_only,
+        extraction_diagnostics=args.extraction_diagnostics,
     )
     if structure_numbers and (output := report["stages"]["profiling"].get("output")):
         output["diagnostics"]["structure_inspection"] = inspected

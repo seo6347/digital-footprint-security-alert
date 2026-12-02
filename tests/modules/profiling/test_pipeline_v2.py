@@ -1259,6 +1259,57 @@ def test_profile_and_news_joining_proof_reaches_only_verified_exposure(gateway, 
     assert diagnostics.omitted["unsupported_statement"] == 2
 
 
+@pytest.mark.parametrize(("scenario", "reason"), [
+    ("forged_citation", "invalid_reference"),
+    ("unsent_citation", "outside_confirmed_scope"),
+    ("wrong_value", "unsupported_statement"),
+    ("other_item_in_sent", "unsupported_statement"),
+    ("missing_from_sent_bundle", "unsupported_statement"),
+    ("forged_completion", "unsupported_statement"),
+    ("incomplete_context", "unsupported_statement"),
+    ("intro_only", "unsupported_statement"),
+])
+def test_joining_completion_rejects_unverified_or_unrelated_evidence(scenario, reason):
+    doc = document("""<article><p>The following new members joined Signal Lab on 2026-04-10:</p><ul>
+      <li><span>Example Person</span> joined as an Undergraduate Intern.</li>
+      <li>Other Person joined as a Graduate Student.</li></ul></article>""")
+    identity = pipeline.identity
+    tree = identity.index_document(doc, scope=SITE_SCOPE)
+    region, = [region for region in identity.discover(tree, SUBJECT, identity.aliases(SUBJECT, ())) if region.joining]
+    context = pipeline.extraction.joining_context(doc, region)
+    assert len(context.item) == 2
+    sent = {ref.location for ref in context.refs}
+    refs = [context.body, context.item[0]]
+    value = "Signal Lab"
+    if scenario == "forged_citation":
+        refs[0] = context.body.model_copy(update={"quote": "Forged original"})
+    elif scenario in {"unsent_citation", "other_item_in_sent"}:
+        other_index = next(i for i, text in enumerate(doc.texts) if "Other Person" in text.raw_text)
+        other, = identity.references(doc, (other_index,))
+        refs.append(other)
+        if scenario == "other_item_in_sent":
+            sent.add(other.location)
+    elif scenario == "wrong_value":
+        value = "Other Lab"
+    elif scenario == "missing_from_sent_bundle":
+        sent.remove(context.item[-1].location)
+    elif scenario == "forged_completion":
+        context = replace(context, item=(context.item[0], context.item[-1].model_copy(update={"quote": "Forged"})))
+    elif scenario == "incomplete_context":
+        context = replace(context, item=())
+    elif scenario == "intro_only":
+        refs = [context.body]
+
+    candidate = pipeline.ExtractionAnswer.model_validate({"exposures": [{
+        "type": "affiliation", "subtype": "laboratory", "relation": None,
+        "value": value, "evidence": refs,
+    }]}).exposures[0]
+    fact, omitted_reason = pipeline.extraction.validate_candidate(
+        candidate, {doc.source_id: doc}, sent, {context.body.location: context},
+    )
+    assert fact is None and omitted_reason == reason
+
+
 def test_joining_confirmation_requires_independent_organization_quote(gateway):
     def answer(data):
         assert "focus" in data

@@ -70,9 +70,9 @@ _EXTRA_CLAUSE = re.compile(r"\.\s+\S")
 
 
 @contextmanager
-def approved_profiling(*, transport=None, runner=None, observer=None):
+def approved_profiling(*, transport=None, runner=None, observer=None, extraction_diagnostics=False):
     """Bind reviewed Gateway access at the caller's request boundary."""
-    token = _APPROVAL.set((transport, runner, observer))
+    token = _APPROVAL.set((transport, runner, observer, extraction_diagnostics))
     try:
         yield
     finally:
@@ -157,6 +157,7 @@ class Diagnostics:
     validated_count: int = 0
     llm_ms: float = 0.0
     tokens: int = 0
+    extraction_validation: list[dict] | None = None
 
 
 @dataclass
@@ -1185,7 +1186,13 @@ async def _hybrid(request, trees, outcomes, pending, diagnostics, errors, client
         diagnostics.candidate_count += len(answer.exposures)
         diagnostics.contributions["llm_extraction_candidates"] += len(answer.exposures)
         for candidate in answer.exposures:
-            verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts)
+            if diagnostics.extraction_validation is None:
+                verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts)
+            else:
+                detail = {"type": candidate.type.value, "subtype": candidate.subtype}
+                verified, reason = extraction.validate_candidate(candidate, documents, sent, contexts, diagnostic=detail)
+                detail["result"] = reason or "accepted"
+                diagnostics.extraction_validation.append(detail)
             if verified is None:
                 diagnostics.omitted[reason] += 1
             else:
@@ -1211,7 +1218,9 @@ def _profile(request):
     errors = []
     default, models = _models()
     approval = _APPROVAL.get()
-    transport, runner, observer = approval or (None, None, None)
+    transport, runner, observer, extraction_diagnostics = approval or (None, None, None, False)
+    if extraction_diagnostics:
+        diagnostics.extraction_validation = []
     blocked = "gateway_not_approved" if approval is None else "invalid_configuration"
     preview = _IDENTITY_PREVIEW.get()
     if preview is not None:

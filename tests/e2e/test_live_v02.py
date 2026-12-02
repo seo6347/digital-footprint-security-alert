@@ -350,7 +350,7 @@ def seeded_live(configure, monkeypatch):
     }
     seen, gateway_calls = [], []
     fixture = SimpleNamespace(pages=pages, seen=seen, gateway_calls=gateway_calls, imports=imports, inputs=inputs,
-                              tamper=False)
+                              handlers=handlers, tamper=False, audit_rejections=False, repair_candidates=False)
 
     class Network:
         def request(self, url, *, deadline, headers, on_request):
@@ -382,8 +382,25 @@ def seeded_live(configure, monkeypatch):
                          "identity_evidence": refs, "organization_evidence": alts}
             else:
                 assert "organization_context" not in data and "All rights reserved" not in serialized
-                value = {"exposures": [{"type": "activity", "subtype": None, "relation": None,
-                                        "value": "joined SDL on 2026-04-10", "evidence": refs}]}
+                activity = {"type": "activity", "subtype": None, "relation": None,
+                            "value": "joined SDL on 2026-04-10", "evidence": refs}
+                value = {"exposures": [activity]}
+                if fixture.audit_rejections:
+                    intro = [ref for ref in refs if ref["text_id"] in data["joining_context"]["shared_text_ids"]]
+                    value["exposures"].extend([
+                        dict(activity, value="fabricated diagnostic value"),
+                        dict(activity, evidence=intro),
+                        dict(activity, type="relationship", subtype="advisor", relation="advisor"),
+                        dict(activity, evidence=[dict(refs[0], quote="fabricated diagnostic quote")]),
+                    ])
+                if fixture.repair_candidates:
+                    partial = refs[:-1]
+                    value["exposures"].extend([
+                        dict(activity, type="affiliation", subtype="laboratory", value="SDL", evidence=partial),
+                        dict(activity, type="temporal", value="2026-04-10", evidence=partial),
+                        dict(activity, type="identity", subtype="name", value="Sample Researcher", evidence=partial),
+                        dict(activity, type="identity", subtype="role", value="Undergraduate Intern", evidence=refs),
+                    ])
             content = json.dumps({"choices": [{"finish_reason": "stop", "message": {
                 "content": json.dumps(value),
             }}]}).encode()
@@ -438,6 +455,75 @@ def test_seeded_profiling_runs_real_explorer_parser_and_hybrid(seeded_live, caps
         "lab.example.org", "test-entry", "Sample Researcher", "Signal Data Laboratory", "synthetic-key",
         "private@example.invalid", "Forged private quote", "src_test_seed", "text_id", "block_id", "messages",
     ))
+
+
+def test_seed_extraction_diagnostics_report_checks_without_candidate_values(seeded_live, capsys):
+    seeded_live.audit_rejections = True
+    assert live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", "profiling", "--gateway-approved",
+                         "--extraction-diagnostics"]) == 0
+    serialized = capsys.readouterr().out
+    output = json.loads(serialized)["stages"]["profiling"]["output"]
+    accepted, wrong_value, missing_item, relation, forged = output["diagnostics"]["extraction_validation"]
+    assert accepted["result"] == "accepted"
+    assert wrong_value["failure_stage"] == missing_item["failure_stage"] == "semantic_support"
+    assert wrong_value["joining_checks"][0]["value_matches"] is False
+    assert missing_item["joining_checks"][0]["value_matches"] is True
+    assert missing_item["joining_checks"][0]["item_refs_complete"] is False
+    assert missing_item["joining_checks"][0]["intro_ref_cited"] is True
+    assert relation["type"] == "relationship" and relation["subtype"] == "advisor"
+    assert relation["relation_present"] is True and relation["failure_stage"] == "relation_or_value"
+    assert forged["result"] == "invalid_reference" and forged["references_match"] is False
+    assert len(seeded_live.gateway_calls) == 2 and output["exposures"] == {"identity": 1, "activity": 1}
+    assert all(value not in serialized for value in (
+        "fabricated diagnostic", "joined SDL on", "Sample Researcher", "src_test_seed", "private@example.invalid",
+    ))
+
+
+@pytest.mark.parametrize("rule_only", [False, True])
+def test_seed_analysis_calls_production_b_and_c_without_search(seeded_live, capsys, rule_only):
+    from dfsa.modules.risk.analysis import run_analysis
+
+    seeded_live.handlers["run_analysis"] = run_analysis
+    if rule_only:
+        status, media, _ = seeded_live.pages[SEED]
+        seeded_live.pages[SEED] = (status, media, """<article class="profile">
+            <h2>Sample Researcher</h2><p>University: Example University</p></article>""")
+        flags = ["--rule-only"]
+    else:
+        url = SITE + "news/"
+        status, media, html = seeded_live.pages[url]
+        seeded_live.pages[url] = (status, media, html.replace("Sample Researcher joined",
+                                                              "<span>Sample Researcher</span> joined"))
+        seeded_live.repair_candidates = True
+        flags = ["--gateway-approved", "--extraction-diagnostics"]
+
+    assert live_v02.main([*APPROVALS, *SEED_FLAGS, "--until", "analysis", *flags]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["mode"] == "analysis_test_seed" and report["st6_integration"] is False
+    assert report["pipeline_status"] is None and report["search_requests"] == 0
+    assert report["stages"]["search"]["status"] == "skipped"
+    assert seeded_live.imports == ["exploration", "profiling", "analysis"]
+    assert report["stages"]["analysis"]["status"] == "success"
+    assert report["stages"]["analysis"]["output"]["has_profile"]
+    exposures = seeded_live.inputs[-1].exposures
+    assert report["analysis_handoff"] == {"exposures_match": True, "exposure_count": len(exposures)}
+    if rule_only:
+        assert not seeded_live.gateway_calls and len(exposures) == 2
+        return
+    assert len(seeded_live.gateway_calls) == 2
+    assert {(item.type, item.subtype, item.value) for item in exposures} == {
+        ("identity", "role", "Undergraduate Intern"), ("affiliation", "laboratory", "SDL"),
+        ("temporal", None, "2026-04-10"), ("activity", None, "joined SDL on 2026-04-10"),
+    }
+    for item in exposures:
+        if item.type in {"affiliation", "temporal"}:
+            assert len(item.sources) == 3
+            assert any(source.evidence == "Sample Researcher" for source in item.sources)
+            assert any("Following" in source.evidence.title() for source in item.sources)
+    diagnostics = report["stages"]["profiling"]["output"]["diagnostics"]
+    repaired = [row for row in diagnostics["extraction_validation"] if row.get("completed_reference_count")]
+    assert {row["type"] for row in repaired} == {"affiliation", "temporal"}
+    assert all(row["reference_count"] == 2 and row["completed_reference_count"] == 1 for row in repaired)
 
 
 def test_seeded_safe_structure_inspection_preserves_requests_and_preflight_result(seeded_live, capsys):
@@ -635,7 +721,7 @@ def test_seeded_profiling_rejects_missing_approvals_before_transport(configure, 
 
 
 @pytest.mark.parametrize(("until", "extras"), [
-    ("search", []), ("exploration", []), ("analysis", []),
+    ("search", []), ("exploration", []), ("analysis", ["--identity-diagnostics-only"]),
     ("profiling", ["--details"]), ("profiling", ["--identity-inspect-documents", "1"]),
     ("profiling", ["--identity-diagnostics-only"]),
 ])
