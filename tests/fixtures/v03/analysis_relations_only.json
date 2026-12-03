@@ -1,0 +1,101 @@
+{
+  "schema_version": "v0.3",
+  "request_id": "req_example",
+  "subject": {
+    "subject_id": "ent_subject",
+    "name": "Alice Kim",
+    "organization": "Example University"
+  },
+  "approval": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "laboratory_id": "ent_lab",
+    "origin": "search_candidate",
+    "main_url": "https://lab.example.org/group/",
+    "scope_url": "https://lab.example.org/group/",
+    "approved_at": "2026-12-03T01:00:00Z",
+    "candidate_id": "lab_01"
+  },
+  "sources": [
+    {
+      "source_id": "src_lab",
+      "final_url": "https://lab.example.org/group/members"
+    }
+  ],
+  "snapshots": [
+    {
+      "snapshot_id": "snap_lab",
+      "source_id": "src_lab",
+      "method": "http_html",
+      "captured_at": "2026-12-03T01:00:00Z"
+    }
+  ],
+  "context": {
+    "entities": [
+      {
+        "entity_id": "ent_subject",
+        "kind": "subject",
+        "label": "Alice Kim"
+      },
+      {
+        "entity_id": "ent_lab",
+        "kind": "laboratory",
+        "label": "Example Lab"
+      },
+      {
+        "entity_id": "ent_university",
+        "kind": "university",
+        "label": "Example University"
+      }
+    ],
+    "membership": {
+      "subject_id": "ent_subject",
+      "laboratory_id": "ent_lab",
+      "status": "verified",
+      "method": "user_confirmed",
+      "evidence_ids": [
+        "ev_member"
+      ]
+    },
+    "evidence": [
+      {
+        "evidence_id": "ev_member",
+        "snapshot_id": "snap_lab",
+        "block_id": 0,
+        "text_id": 0,
+        "start": 3,
+        "end": 40,
+        "quote": "Alice Kim is a member of Example Lab."
+      },
+      {
+        "evidence_id": "ev_part",
+        "snapshot_id": "snap_lab",
+        "block_id": 1,
+        "text_id": 1,
+        "start": 47,
+        "end": 89,
+        "quote": "Example Lab is part of Example University."
+      }
+    ],
+    "relations": [
+      {
+        "relation_id": "rel_member",
+        "kind": "MEMBER_OF",
+        "from_id": "ent_subject",
+        "to_id": "ent_lab",
+        "evidence_ids": [
+          "ev_member"
+        ]
+      },
+      {
+        "relation_id": "rel_part",
+        "kind": "PART_OF",
+        "from_id": "ent_lab",
+        "to_id": "ent_university",
+        "evidence_ids": [
+          "ev_part"
+        ]
+      }
+    ]
+  }
+}

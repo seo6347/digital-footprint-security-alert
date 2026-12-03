@@ -1,0 +1,111 @@
+{
+  "schema_version": "v0.3",
+  "request_id": "req_example",
+  "revision": 2,
+  "phase": "awaiting_member_confirmation",
+  "subject": {
+    "subject_id": "ent_subject",
+    "name": "Alice Kim",
+    "organization": "Example University"
+  },
+  "discoverability": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "status": "success",
+    "outcome": "found",
+    "queries": [
+      {
+        "query_id": "q_01",
+        "variant": "official_name",
+        "text": "Alice Kim Example University",
+        "provider": "serpapi",
+        "status": "success"
+      }
+    ],
+    "results": [
+      {
+        "search_result_id": "result_01",
+        "url": "https://lab.example.org/group/members",
+        "discovered_by": [
+          {
+            "query_id": "q_01",
+            "provider_rank": 1
+          }
+        ]
+      }
+    ],
+    "candidates": [
+      {
+        "candidate_id": "lab_01",
+        "main_url": "https://lab.example.org/group/",
+        "search_result_ids": [
+          "result_01"
+        ]
+      }
+    ]
+  },
+  "approval": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "laboratory_id": "ent_lab",
+    "origin": "search_candidate",
+    "main_url": "https://lab.example.org/group/",
+    "scope_url": "https://lab.example.org/group/",
+    "approved_at": "2026-12-03T01:00:00Z",
+    "candidate_id": "lab_01"
+  },
+  "exploration": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "status": "success",
+    "stop_reason": "frontier_exhausted",
+    "budget": {
+      "request_limit": 40,
+      "requests_used": 2
+    },
+    "sources": [
+      {
+        "source_id": "src_lab",
+        "final_url": "https://lab.example.org/group/members"
+      }
+    ],
+    "snapshots": [
+      {
+        "snapshot_id": "snap_lab",
+        "source_id": "src_lab",
+        "method": "http_html",
+        "captured_at": "2026-12-03T01:00:00Z"
+      }
+    ]
+  },
+  "confirmation": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "revision": 2,
+    "subject_id": "ent_subject",
+    "laboratory_id": "ent_lab",
+    "candidates": [
+      {
+        "candidate_id": "member_01",
+        "label": "Alice Kim",
+        "evidence_ids": [
+          "ev_member"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "evidence_id": "ev_member",
+        "snapshot_id": "snap_lab",
+        "block_id": 0,
+        "text_id": 0,
+        "start": 3,
+        "end": 40,
+        "quote": "Alice Kim is a member of Example Lab."
+      }
+    ]
+  },
+  "membership": {
+    "status": "needs_confirmation"
+  }
+}

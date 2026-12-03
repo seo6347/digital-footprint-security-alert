@@ -6,18 +6,18 @@ DFSA는 사용자의 공개된 디지털 발자국을 모으고 구조화하여,
 
 ## 현재 개발 상태
 
-v0.2 공통 Contract, 네 단계 Orchestrator, 합성 Mock이 준비되어 각 담당자가 독립적으로 개발할 수 있다. v0.1 실제 모듈과 Offline E2E는 기존 동작의 회귀 검증에 사용한다. 실제 검색부터 공개 정보 확인까지의 Live E2E 성공은 아직 확인되지 않았다.
+v0.3은 승인된 연구실을 중심으로 개인 정보와 기관 문맥을 각각 검증한다. ST0에서 v0.3 공통 계약과 합성 fixture를 도입했다. 실제 실행 경로와 UI/API는 후속 단계에서 연결한다. [v0.3 팀 개발 명세](docs/team-development-spec-v0.3.md)
 
-v0.2 개발은 [중앙 개발 명세](docs/team-development-spec-v0.2.md)를 기준으로 한다. Contract Freeze는 [PR #14](https://github.com/seo6347/digital-footprint-security-alert/pull/14)의 팀 승인과 `main` 병합 시 적용한다.
+v0.2 Explorer·Module B·Orchestrator 통합 및 평가 기준선은 `baseline/dfsa-v0.2-freeze` (`965e438521f7245306c2be8aeca8ea988977dd8c`)다. 승인된 검색부터 Module C까지의 통합 검증 결과는 [PR #26](https://github.com/seo6347/digital-footprint-security-alert/pull/26)에 기록했다. v0.1 실제 모듈과 오프라인 E2E도 회귀 검증에 사용한다.
 
 | 영역 | v0.2 구현 상태 및 후속 범위 |
 | --- | --- |
 | Search | 이름·학교 기반 v0.2 SerpApi 검색 및 예비 관련성 판단 구현 |
 | Page Explorer | 승인 범위 내 다중 페이지 탐색, robots 확인, 원문·탐색 이력 보존 구현 |
-| Profiling | 문서 입력과 Exposure/Evidence Contract, 학교 LLM Adapter와 합성 파일럿 구현. Rule + LLM 연결은 후속 |
-| Analysis | Profile·Graph·교육 사례·대응 방안 Contract 구현. 생성 로직은 후속 |
+| Profiling | Rule + 학교 LLM Hybrid, 영역 귀속·Evidence 검증 |
+| Analysis | Profile·1-hop Graph·교육 사례·대응 방안 생성 |
 | Orchestrator | 검색·탐색·Profiling·Analysis 호출 제어, 실행 시간, DFSAResult 구현 |
-| Web UI | 합성 DFSAResult 제공. UI 및 API 연결은 후속 |
+| Web UI | 기존 화면, 로컬 API 및 합성 결과가 있다. 기본 `create_app()`의 모듈 연결 오류는 ST5 UI/API 전환 항목이다. |
 
 본인 또는 동의한 대상의 승인된 로컬 시연을 목표로 하며, 실제 피싱 메시지 생성·발송 및 무관한 제3자 개인정보 수집은 제외한다. v0.2에서는 필요에 따라 외부 라이브러리를 활용하고 별도 정량적 Evaluation은 요구하지 않는다.
 
@@ -32,10 +32,11 @@ DFSA/
 ├── pytest.ini
 ├── docs/
 │   ├── team-development-spec-v0.1.md  # 기존 구현/이력
-│   └── team-development-spec-v0.2.md  # 신규 개발 명세
+│   ├── team-development-spec-v0.2.md  # v0.2 구현 기준
+│   └── team-development-spec-v0.3.md  # 활성 개발 명세
 ├── src/dfsa/
 │   ├── _documents.py                # Explorer와 Module B의 공유 내부 문서 자료형
-│   ├── contracts/                   # v0.2 공통 Pydantic Contract
+│   ├── contracts/                   # v0.2 공통 계약과 v03/ 하위 계약
 │   ├── _v01/                        # 임시 v0.1 계약 및 Orchestrator
 │   ├── service/
 │   │   └── orchestrator.py          # Pipeline 실행·결과 조합
@@ -48,6 +49,7 @@ DFSA/
 │   ├── contract/
 │   ├── integration/
 │   ├── fixtures/v02/                # 단계별 합성 Mock과 UI JSON
+│   ├── fixtures/v03/                # v0.3 모듈 경계, 확인 대기 및 결과 JSON
 │   ├── legacy/                      # v0.1 계약·Orchestrator 회귀 검증
 │   ├── e2e/                         # v0.1 실제 모듈 회귀 및 v0.1·v0.2 Live runner
 │   └── modules/                     # Module별 테스트
@@ -102,9 +104,9 @@ pytest 밖에서 직접 Python 코드를 실행하려면 Repository root에서 `
 $env:PYTHONPATH = (Resolve-Path .\src).Path
 ```
 
-`dfsa.service.run_pipeline(Subject) -> DFSAResult`가 공개 실행 진입점입니다. 요청·응답 모델은 `dfsa.contracts`에서 가져옵니다. 담당자가 후속 PR에서 아래 함수를 구현하면 애플리케이션 시작 시 `dfsa.service.orchestrator`의 같은 이름에 연결합니다.
+`dfsa.service.run_pipeline(Subject) -> DFSAResult`는 v0.2 실행 진입점입니다. 요청·응답 모델은 `dfsa.contracts`에서 가져옵니다. 애플리케이션과 Live Runner는 아래 구현을 `dfsa.service.orchestrator`의 대응 callable에 연결합니다.
 
-| 담당 | Public Interface | 구현 예정 파일 / Python 모듈 |
+| 담당 | Public Interface | 구현 파일 / Python 모듈 |
 | --- | --- | --- |
 | A · 정유채 | `run_search(SearchRequest) -> SearchResponse` | `src/dfsa/modules/search/runner_v2.py` · `dfsa.modules.search.runner_v2` |
 | Explorer · 서동균 | `run_exploration(ExplorationRequest) -> ExplorationResult` | `src/dfsa/modules/explorer/runner.py` · `dfsa.modules.explorer.runner` |
@@ -267,7 +269,8 @@ v3의 `gpt-5.4-nano`에서는 세 값의 끝 마침표 때문에 원문 참조�
 | 문서 | 역할 |
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | Repository Map, Ownership, 작업 절차와 수정 정책 |
-| [v0.2 팀 개발 명세서](docs/team-development-spec-v0.2.md) | 현재 v0.2 Architecture·Contract·개발 정책 |
+| [v0.3 팀 개발 명세서](docs/team-development-spec-v0.3.md) | 활성 Architecture·Contract·개발 순서 |
+| [v0.2 팀 개발 명세서](docs/team-development-spec-v0.2.md) | v0.2 Architecture·Contract 및 개발 이력 |
 | [v0.1 팀 개발 명세서](docs/team-development-spec-v0.1.md) | 기존 구현 및 구조 분리 단계의 계약, 개발 이력 |
 | [Evaluation 이력](evaluation/README.md) | v0.1 평가 준비 기록과 v0.2 검증 범위 |
 | [v0.1 E2E 안내](tests/e2e/README.md) | 현재 레거시 회귀 실행 경로와 초기 E2E 개발 기록 |
