@@ -1113,3 +1113,51 @@ def test_pending_uses_remaining_valid_preferences_after_late_exclusion(setup, in
     assert network.urls == expected + [contact] and followup not in network.urls
     assert not resumed.purpose_pending and not resumed.other_purposes_pending
     assert resumed.report.budget.requests_used == 6
+
+
+def test_link_inspection_expires_with_its_own_route_even_if_destination_remains(setup):
+    about, bio, research, shared = (MAIN + path for path in ("about", "bio", "research", "shared"))
+    session, network, _, approved = setup({
+        MAIN: '<a href="about">About</a><a href="research">Research</a><a href="shared">Projects</a>',
+        about: redirect(bio),
+        bio: '<a href="shared">About</a>',
+        research: '<div class="member-card"><h2>Jamie Lee</h2><a href="bio" title="Profile">About</a></div>',
+        shared: "<h1>Projects</h1>",
+    })
+    membership = request(approved, Purpose.MEMBERSHIP)
+    session.run(membership)
+    by_url = {item.snapshot.final_url: item.snapshot.snapshot_id for item in session.documents.sources.values()}
+    route = LinkRef(by_url[bio], 0)
+    destination = by_url[shared]
+    before = network.urls[:]
+    assert session.inspect_link(membership, route).snapshot_id == destination
+    assert network.urls == before
+
+    organization = request(approved, Purpose.ORGANIZATION_CONTEXT)
+    session.advance(organization, max_candidates=1)
+    assert destination in session.documents.snapshots
+    assert session.inspect_link(membership, route) is None
+
+
+def test_target_only_advance_does_not_drain_public_frontier_on_reuse(setup):
+    about, roster, profile = (MAIN + path for path in ("about", "people", "bio"))
+    session, network, _, approved = setup({
+        MAIN: '<a href="people">People</a><a href="about">About</a><a href="bio">Projects</a>',
+        roster: '<h1>People</h1><section><h2>Alex Kim</h2><a href="bio">Profile</a></section>',
+        profile: '<h1>Alex Kim</h1>',
+    })
+    organization = request(approved, Purpose.ORGANIZATION_CONTEXT)
+    session.advance(organization, max_candidates=1)
+    main_id = session.main_snapshot_id()
+    session.advance(organization, preferred_links=(LinkRef(main_id, 2),), only_preferred=True)
+    membership = request(approved, Purpose.MEMBERSHIP)
+    session.advance(membership, preferred_links=(LinkRef(main_id, 0),), only_preferred=True)
+    roster_record = next(item for item in session.documents.sources.values() if item.snapshot.final_url == roster)
+    ref = LinkRef(roster_record.snapshot.snapshot_id, 0)
+    observation = session.inspect_link(membership, ref, evidence=cite_text(roster_record, "Alex Kim"))
+    sent = network.urls[:]
+    progress = session.advance(membership, max_candidates=1, preferred_links=(ref,),
+                               context_links=(observation.suggestion,), only_preferred=True)
+    assert not progress.purpose_pending and network.urls == sent
+    assert session.inspect_link(membership, ref).snapshot_id is not None
+    assert about not in network.urls

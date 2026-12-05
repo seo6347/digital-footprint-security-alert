@@ -141,6 +141,10 @@ class DocumentStore:
     def link(self, ref: LinkRef) -> ParsedLink:
         return deepcopy(self._link_record(ref)[1])
 
+    def acquired_snapshot_ids(self) -> frozenset[str]:
+        """IDs only, including currently hidden records, for request history."""
+        return frozenset(self._snapshots)
+
     def metadata(self) -> tuple[list[SourceRef], list[SnapshotRef]]:
         return (
             [SourceRef(source_id=key, final_url=record.snapshot.final_url)
