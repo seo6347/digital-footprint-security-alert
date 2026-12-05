@@ -8,9 +8,9 @@
 
 ## 1. Source of Truth
 
-v0.2 개발 목표, Architecture, Public Contract 및 팀 결정의 기준은 `docs/team-development-spec-v0.2.md`다. Contract Freeze 시점은 해당 명세 §12를 따른다.
+v0.3 개발 목표, Architecture, Public Contract 및 팀 결정의 기준은 `docs/team-development-spec-v0.3.md`다. v0.3 공유 계약 변경은 ST0 기준선 확정 후 담당자 리뷰를 거친다.
 
-`docs/team-development-spec-v0.1.md`는 기존 실행과 개발 이력의 기준으로 보존한다. 신규 개발은 v0.2 공개 계약과 호출 경계를 사용한다.
+`docs/team-development-spec-v0.1.md`와 `docs/team-development-spec-v0.2.md`는 버전별 실행과 개발 이력의 기준으로 보존한다. v0.2 구현·평가 기준선은 `baseline/dfsa-v0.2-freeze` 및 PR #26이다. 신규 v0.3 구현은 `dfsa.contracts.v03`를 사용한다.
 
 README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다. 코드와 해당 단계의 명세가 충돌하면 먼저 보고한다. 상세 기술 결정은 중앙 명세에 유지한다.
 
@@ -53,14 +53,16 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | Path                                 | 역할 / 수정 시점                                            | 정책       |
 | ------------------------------------ | ----------------------------------------------------- | -------- |
 | `AGENTS.md`                          | Repository 구조, Ownership, 수정 정책, Agent 작업 방식이 바뀔 때 갱신 | 🟡       |
-| `docs/team-development-spec-v0.2.md` | v0.2 Architecture, Contract, 책임, Pipeline 등 팀 공통 결정 | 🔴 |
+| `docs/team-development-spec-v0.3.md` | 활성 Architecture, Public Contract, Pipeline 및 개발 순서 | 🔴 |
+| `docs/team-development-spec-v0.2.md` | v0.2 Architecture, Contract, 책임, Pipeline의 역사적 기준 | 🔴 |
 | `docs/team-development-spec-v0.1.md` | 기존 구현 및 구조 분리 단계의 계약, 개발 이력 | 🔴 |
 | `README.md`                          | 프로젝트 소개 및 주요 문서 안내                                    | 🟡       |
 | `CONTRIBUTING.md`                    | 팀원 계정·이름 등 협업 정보 관리                                   | 🟡       |
 | `src/dfsa/`                          | DFSA Python 패키지 루트                                    | 하위 정책 적용 |
 | `src/dfsa/__init__.py`               | 패키지 초기화                                               | 🟡       |
-| `src/dfsa/contracts/`                | A/Explorer/B/C, Orchestrator, UI가 공유하는 Pydantic Contract       | 🔴       |
-| `src/dfsa/contracts/__init__.py`     | Public Contract import/export 진입점                     | 🔴       |
+| `src/dfsa/contracts/`                | A/Explorer/B/C, Orchestrator, UI가 공유하는 버전별 Pydantic Contract       | 🔴       |
+| `src/dfsa/contracts/__init__.py`     | v0.2 Public Contract import/export 진입점                     | 🔴       |
+| `src/dfsa/contracts/v03/` | 신규 v0.3 Public Contract와 구조적 참조 검증 | 🔴 |
 | `src/dfsa/contracts/common.py`       | 공통 모델, Subject, ErrorDetail, Enum                     | 🔴       |
 | `src/dfsa/contracts/search.py`       | Module A 요청·응답 Contract                               | 🔴       |
 | `src/dfsa/contracts/profiling.py`    | Module B 요청·응답, Source·Exposure Contract              | 🔴       |
@@ -78,12 +80,13 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/modules/explorer/runner.py` | v0.2 `run_exploration` 진입점과 요청 단위 탐색 | 🟡 |
 | `src/dfsa/modules/explorer/provenance.py` | 요청 내부 Snapshot과 원문 참조 검증 — 서동균 | 🟡 |
 | `tests/modules/explorer/` | Fetch, URL Policy, Parsing 회귀 테스트 — 서동균 | 🟡 |
-| `frontend/` | 예정: Web UI — 정유채, 기술·구현 상세 Owner 재량 | 🟡 |
+| `frontend/` | 기존 Web UI — 정유채 담당 | 🟡 |
 | `src/dfsa/modules/risk/`             | Module C 구현 위치 — 강영림 담당                         | 🟡       |
 | `src/dfsa/modules/risk/analysis.py` | Module C v0.2 분석 진입점 (`run_analysis`) — 강영림 담당 | 🟡       |
 | `src/dfsa/service/`                  | 서동균 담당 상위 Pipeline service                         | 🟡       |
 | `src/dfsa/service/__init__.py`       | Public `run_pipeline` import 진입점                      | 🟡       |
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |
+| `src/dfsa/service/api.py` | 기존 로컬 HTTP API — 정유채 담당. v0.3 UI/API 전환은 ST5 | 🟡 |
 | `src/dfsa/_v01/` | 임시 v0.1 실행 및 회귀 검증용 계약과 Orchestrator | 🟡 |
 | `tests/contract/`                    | Public Contract validation 회귀 테스트                     | 🟡       |
 | `tests/integration/`                 | Contract-valid Mock 기반 Orchestrator Pipeline 검증       | 🟡       |
@@ -91,6 +94,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `tests/modules/profiling/`           | Module B 동작·오류 처리 테스트 위치 — 서동균 담당          | 🟡       |
 | `tests/modules/risk/`                | Module C 동작·오류 처리 테스트 위치 — 강영림 담당          | 🟡       |
 | `tests/fixtures/v02/` | v0.2 단계별 합성 객체와 UI 개발용 결과 JSON | 🟡 |
+| `tests/fixtures/v03/` | v0.3 모듈 경계, 확인 대기 및 UI 결과용 합성 JSON | 🟡 |
 | `tests/legacy/` | v0.1 계약 및 Orchestrator 회귀 테스트와 fixture | 🟡 |
 | `tests/e2e/` | v0.1 실제 모듈 Offline E2E 및 v0.1·v0.2 수동 Live runner | 🟡 |
 | `tests/e2e/live_v02.py` | 승인된 v0.2 단계별 Live 실행 진입점 | 🟡 |
@@ -112,16 +116,16 @@ Contract가 변경되면 관련 `tests/contract/`와 `tests/fixtures/`도 함께
 
 ## 4. 현재 구현 상태 및 전환 범위
 
-| 영역 | 현재 상태 / v0.2 계획 |
+| 영역 | 기준선과 전환 범위 |
 | --- | --- |
-| A/B/C | 기존 v0.1 구현으로 회귀를 검증한다. v0.2 callable 구현은 담당자별 후속 PR 범위다. |
-| Orchestrator | v0.2 A → Explorer → B → C 호출 제어 구현. Mock 검증 가능. |
+| A/B/C | v0.2 callable 구현을 보존하며 v0.1 회귀도 유지한다. v0.3 호출 경계의 전환은 담당자별 후속 PR로 진행한다. |
+| Orchestrator | v0.2 A → Explorer → B → C 경로를 유지하고 ST5에서 v0.3 세션과 실제 호출을 연결한다. |
 | Offline E2E | v0.1 실제 모듈 회귀 검증 유지. |
 | Explorer | 승인 범위 내 다중 페이지 탐색 구현. Production과 단계별 Live Runner가 접근 정책과 HTTPS Transport를 공유한다. |
-| Frontend / UI | 담당자가 신규 구현 및 기술 상세 수정 |
-| Evaluation | 별도 정량적 평가 제외; 기능·회귀·Live E2E 검증 유지 |
+| Frontend / UI | 기존 UI/API 코드가 있다. API 기본 기동 연결 오류와 v0.3 결과 연동은 ST5 담당 PR에서 다룬다. |
+| Evaluation | v0.2 Freeze 기록을 보존하고 ST6에서 v0.3 합성 비교와 승인된 통합을 검증한다. |
 
-v0.2 담당자별 구현 예정 파일, import 경로, callable 연결 예시는 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결)를 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
+v0.2 실행은 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결), v0.3 전환 순서는 [v0.3 명세 §7](docs/team-development-spec-v0.3.md#7-pr-순서와-완료-기준)을 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
 
 ---
 
@@ -137,26 +141,22 @@ v0.2 담당자별 구현 예정 파일, import 경로, callable 연결 예시는
 | Orchestrator | 서동균 | A → Explorer → B → C 호출 제어 및 시간/상태/결과 조합 |
 | 공통 Contract | 서동균 + 팀 Review | Public Contract 관리 및 변경 검토 |
 
-v0.2에서는 Orchestrator가 A/Explorer/B/C를 각각 호출한다. C는 확인된 Exposure만 사용하며 Orchestrator는 분석 내용을 재생성하지 않는다. `dfsa._v01`은 기존 실행과 회귀 검증 전용이다. 신규 v0.2 코드의 의존성을 공개 v0.2 계약과 공유 내부 자료형으로 유지하고, 모든 모듈의 전환과 회귀 검증 이후 레거시 제거를 검토한다. UI 담당자는 추천 기술 스택과 구현 상세를 수정할 수 있으나 공통 계약 변경은 팀 합의를 거친다.
+v0.3에서 Orchestrator는 승인과 확인 상태를 관리하고, C는 B의 검증 Claim·Relation을 소비한다. `dfsa._v01`과 v0.2 호출 경로는 버전별 회귀 검증에 사용한다. UI 구현 상세는 담당자가 정하며 공통 계약 변경은 팀 합의를 거친다.
 
 ---
 
 ## 6. Spec Lookup Guide
 
-`AGENTS.md`에서 Owner 및 작업 단계를 확인한 뒤 v0.2 상세 명세의 관련 절을 읽는다. v0.1 구조 분리 및 회귀 검증에는 기존 명세를 함께 확인한다.
+`AGENTS.md`에서 Owner 및 작업 단계를 확인한 뒤 v0.3 상세 명세의 관련 절을 읽는다. v0.1·v0.2 회귀 검증에는 해당 버전 명세를 확인한다.
 
-| 작업 | v0.2 명세 |
+| 작업 | v0.3 명세 |
 | --- | --- |
-| 전체 범위, 결과, 책임 | §1–3 |
-| 공통 Contract/ID | §4 |
-| Module A | §5 |
-| Page Explorer | §6 |
-| Module B / 학교 LLM API | §7 |
-| Module C | §8 |
-| Orchestrator / DFSAResult | §9 |
-| UI | §10 |
-| 라이브러리 및 개인정보 | §11 |
-| 개발 순서 및 검증 | §12–14 |
+| 전체 범위와 책임 | §1–2 |
+| 입력, Module A, UI 승인 | §3 |
+| Page Explorer와 요청 저장소 | §4 |
+| Membership, Module B, 학교 Gateway | §5 |
+| Module C, Orchestrator, 공통 ID와 결과 | §6 |
+| 개발 순서, 평가와 검증 | §7–8 |
 
 미확인 학교 API 사양, 초기 탐색/LLM 제한은 검증 후 팀과 조정한다.
 
@@ -236,7 +236,7 @@ Windows 로컬 환경에서는 필요하면 다음을 사용할 수 있다.
 
 작은 helper, 단순 test, 내부 refactoring은 일반적으로 반영하지 않는다.
 
-### `team-development-spec-v0.2.md`를 갱신하는 경우
+### 활성 팀 개발 명세를 갱신하는 경우
 
 * Public Contract 변경
 * Schema / Enum 변경
@@ -269,7 +269,7 @@ Contract 관련 변경은 명세의 Contract 변경 절차를 따른다.
 
 ## 11. 향후 문서 분리
 
-v0.2는 `team-development-spec-v0.2.md`를 중앙 상세 명세로 유지하며 v0.1은 이력으로 보존한다.
+v0.3은 `team-development-spec-v0.3.md`를 중앙 상세 명세로 유지하며 v0.1·v0.2는 이력으로 보존한다.
 
 다음 상황이 생기면 Module별 문서 분리를 검토한다.
 

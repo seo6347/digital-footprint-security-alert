@@ -1,0 +1,65 @@
+{
+  "schema_version": "v0.3",
+  "request_id": "req_example",
+  "status": "limited",
+  "context": {
+    "entities": [
+      {
+        "entity_id": "ent_subject",
+        "kind": "subject",
+        "label": "Alice Kim"
+      },
+      {
+        "entity_id": "ent_lab",
+        "kind": "laboratory",
+        "label": "Example Lab"
+      }
+    ],
+    "membership": {
+      "subject_id": "ent_subject",
+      "laboratory_id": "ent_lab",
+      "status": "needs_confirmation",
+      "method": null,
+      "evidence_ids": [
+        "ev_member"
+      ]
+    },
+    "evidence": [
+      {
+        "evidence_id": "ev_member",
+        "snapshot_id": "snap_lab",
+        "block_id": 0,
+        "text_id": 0,
+        "start": 3,
+        "end": 40,
+        "quote": "Alice Kim is a member of Example Lab."
+      }
+    ]
+  },
+  "candidate_offer": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "subject_id": "ent_subject",
+    "laboratory_id": "ent_lab",
+    "candidates": [
+      {
+        "candidate_id": "member_01",
+        "label": "Alice Kim",
+        "evidence_ids": [
+          "ev_member"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "evidence_id": "ev_member",
+        "snapshot_id": "snap_lab",
+        "block_id": 0,
+        "text_id": 0,
+        "start": 3,
+        "end": 40,
+        "quote": "Alice Kim is a member of Example Lab."
+      }
+    ]
+  }
+}

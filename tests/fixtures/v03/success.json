@@ -1,0 +1,310 @@
+{
+  "schema_version": "v0.3",
+  "request_id": "req_example",
+  "status": "success",
+  "subject": {
+    "subject_id": "ent_subject",
+    "name": "Alice Kim",
+    "organization": "Example University"
+  },
+  "discoverability": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "status": "success",
+    "outcome": "found",
+    "queries": [
+      {
+        "query_id": "q_01",
+        "variant": "official_name",
+        "text": "Alice Kim Example University",
+        "provider": "serpapi",
+        "status": "success"
+      }
+    ],
+    "results": [
+      {
+        "search_result_id": "result_01",
+        "url": "https://lab.example.org/group/members",
+        "discovered_by": [
+          {
+            "query_id": "q_01",
+            "provider_rank": 1
+          }
+        ]
+      }
+    ],
+    "candidates": [
+      {
+        "candidate_id": "lab_01",
+        "main_url": "https://lab.example.org/group/",
+        "search_result_ids": [
+          "result_01"
+        ]
+      }
+    ]
+  },
+  "approved_target_match": "matched",
+  "approval": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "laboratory_id": "ent_lab",
+    "origin": "search_candidate",
+    "main_url": "https://lab.example.org/group/",
+    "scope_url": "https://lab.example.org/group/",
+    "approved_at": "2026-12-03T01:00:00Z",
+    "candidate_id": "lab_01"
+  },
+  "exploration": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "status": "success",
+    "stop_reason": "frontier_exhausted",
+    "budget": {
+      "request_limit": 40,
+      "requests_used": 2
+    },
+    "sources": [
+      {
+        "source_id": "src_lab",
+        "final_url": "https://lab.example.org/group/members"
+      }
+    ],
+    "snapshots": [
+      {
+        "snapshot_id": "snap_lab",
+        "source_id": "src_lab",
+        "method": "http_html",
+        "captured_at": "2026-12-03T01:00:00Z"
+      }
+    ]
+  },
+  "context": {
+    "entities": [
+      {
+        "entity_id": "ent_subject",
+        "kind": "subject",
+        "label": "Alice Kim"
+      },
+      {
+        "entity_id": "ent_lab",
+        "kind": "laboratory",
+        "label": "Example Lab"
+      },
+      {
+        "entity_id": "ent_university",
+        "kind": "university",
+        "label": "Example University"
+      }
+    ],
+    "membership": {
+      "subject_id": "ent_subject",
+      "laboratory_id": "ent_lab",
+      "status": "verified",
+      "method": "user_confirmed",
+      "evidence_ids": [
+        "ev_member"
+      ]
+    },
+    "evidence": [
+      {
+        "evidence_id": "ev_member",
+        "snapshot_id": "snap_lab",
+        "block_id": 0,
+        "text_id": 0,
+        "start": 3,
+        "end": 40,
+        "quote": "Alice Kim is a member of Example Lab."
+      },
+      {
+        "evidence_id": "ev_part",
+        "snapshot_id": "snap_lab",
+        "block_id": 1,
+        "text_id": 1,
+        "start": 47,
+        "end": 89,
+        "quote": "Example Lab is part of Example University."
+      },
+      {
+        "evidence_id": "ev_field",
+        "snapshot_id": "snap_lab",
+        "block_id": 2,
+        "text_id": 2,
+        "start": 96,
+        "end": 139,
+        "quote": "Example Lab researches secure data storage."
+      },
+      {
+        "evidence_id": "ev_extension",
+        "snapshot_id": "snap_lab",
+        "block_id": 3,
+        "text_id": 3,
+        "start": 146,
+        "end": 194,
+        "quote": "Example Lab operates a public dataset catalogue."
+      },
+      {
+        "evidence_id": "ev_activity",
+        "snapshot_id": "snap_lab",
+        "block_id": 4,
+        "text_id": 4,
+        "start": 201,
+        "end": 248,
+        "quote": "Alice Kim presented at the Example Lab seminar."
+      }
+    ],
+    "relations": [
+      {
+        "relation_id": "rel_member",
+        "kind": "MEMBER_OF",
+        "from_id": "ent_subject",
+        "to_id": "ent_lab",
+        "evidence_ids": [
+          "ev_member"
+        ]
+      },
+      {
+        "relation_id": "rel_part",
+        "kind": "PART_OF",
+        "from_id": "ent_lab",
+        "to_id": "ent_university",
+        "evidence_ids": [
+          "ev_part"
+        ]
+      }
+    ],
+    "ownerships": [
+      {
+        "ownership_id": "own_activity",
+        "subject_id": "ent_subject",
+        "snapshot_id": "snap_lab",
+        "region_block_id": 4,
+        "evidence_ids": [
+          "ev_activity"
+        ],
+        "region_evidence_ids": [
+          "ev_activity"
+        ]
+      }
+    ],
+    "claims": [
+      {
+        "claim_id": "claim_activity",
+        "owner_id": "ent_subject",
+        "evidence_ids": [
+          "ev_activity"
+        ],
+        "ownership_ids": [
+          "own_activity"
+        ],
+        "content": {
+          "kind": "taxonomy",
+          "type": "activity",
+          "value": "Example Lab seminar presenter"
+        }
+      },
+      {
+        "claim_id": "claim_field",
+        "owner_id": "ent_lab",
+        "evidence_ids": [
+          "ev_field"
+        ],
+        "content": {
+          "kind": "taxonomy",
+          "type": "interest",
+          "subtype": "research_field",
+          "value": "Secure data storage"
+        }
+      },
+      {
+        "claim_id": "claim_catalogue",
+        "owner_id": "ent_lab",
+        "evidence_ids": [
+          "ev_extension"
+        ],
+        "content": {
+          "kind": "extension",
+          "label": "Public resources",
+          "value": "Public dataset catalogue"
+        }
+      }
+    ]
+  },
+  "analysis": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "status": "success",
+    "personal_profile": {
+      "membership_method": "user_confirmed",
+      "claim_ids": [
+        "claim_activity"
+      ],
+      "relation_ids": [
+        "rel_member"
+      ]
+    },
+    "organization_context": {
+      "claim_ids": [
+        "claim_field",
+        "claim_catalogue"
+      ],
+      "relation_ids": [
+        "rel_part"
+      ]
+    },
+    "relationship_graph": {
+      "nodes": [
+        {
+          "entity_id": "ent_subject"
+        },
+        {
+          "entity_id": "ent_lab"
+        },
+        {
+          "entity_id": "ent_university"
+        }
+      ],
+      "edges": [
+        {
+          "relation_id": "rel_member",
+          "kind": "MEMBER_OF",
+          "from_id": "ent_subject",
+          "to_id": "ent_lab"
+        },
+        {
+          "relation_id": "rel_part",
+          "kind": "PART_OF",
+          "from_id": "ent_lab",
+          "to_id": "ent_university"
+        }
+      ]
+    },
+    "security_risk_awareness": [
+      {
+        "awareness_id": "aw_01",
+        "audience": "personalized",
+        "title": "Academic event messages",
+        "explanation": "Public event roles may appear in unexpected messages.",
+        "claim_ids": [
+          "claim_activity"
+        ],
+        "safety_checks": [
+          "Verify the message through the organizer."
+        ]
+      }
+    ],
+    "security_recommendations": [
+      {
+        "recommendation_id": "rec_01",
+        "audience": "general",
+        "title": "Verify unexpected requests",
+        "description": "Use a published contact channel."
+      }
+    ]
+  },
+  "stages": {
+    "exploration": "success",
+    "profiling": "success",
+    "analysis": "success"
+  },
+  "profiling_errors": []
+}
