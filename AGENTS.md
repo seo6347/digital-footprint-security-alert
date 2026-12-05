@@ -78,6 +78,8 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/modules/profiling/llm_tasks.py` | ST4·ST5용 내부 Prompt, 후보 Schema, 값 정규화 및 원문 참조 검증 | 🟡 |
 | `src/dfsa/modules/explorer/` | Fetch, Parsing, 승인 범위·HTTPS Transport, 다중 페이지 탐색 — 서동균 | 🟡 |
 | `src/dfsa/modules/explorer/runner.py` | v0.2 `run_exploration` 진입점과 요청 단위 탐색 | 🟡 |
+| `src/dfsa/modules/explorer/runner_v03.py` | v0.3 `ExplorationSession` 진입점, 목적별 탐색·재개 및 B의 관찰 링크와 문맥 근거 검증 | 🟡 |
+| `src/dfsa/modules/explorer/_state_v03.py` | v0.3 요청 내 공유 예산, 방문 장부, 원본과 분리된 HTTP Snapshot 조회 | 🟡 |
 | `src/dfsa/modules/explorer/provenance.py` | 요청 내부 Snapshot과 원문 참조 검증 — 서동균 | 🟡 |
 | `tests/modules/explorer/` | Fetch, URL Policy, Parsing 회귀 테스트 — 서동균 | 🟡 |
 | `frontend/` | 기존 Web UI — 정유채 담당 | 🟡 |
