@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from datetime import date
 from functools import cached_property
 from html import unescape
 import re
@@ -93,12 +94,13 @@ class Address:
 class SnapshotEvidence:
     """A checked detached read. Recreate from DocumentStore after exploration."""
 
-    def __init__(self, snapshot: DocumentSnapshot, *, verified=None, captured_year: int | None = None):
+    def __init__(self, snapshot: DocumentSnapshot, *, verified=None, captured_on: date | None = None):
         if snapshot.method != "http_html" or not _has_intact_snapshot(snapshot, "v0.3"):
             raise ValueError("Expected an intact static v0.3 snapshot")
         self.snapshot = snapshot
         self.document = snapshot.document
-        self.captured_year = captured_year
+        self.captured_on = captured_on
+        self.captured_year = captured_on.year if captured_on is not None else None
         self._verified = verified
         self._original = original_evidence_tags(self.document)
         if not self._original.structure_matches:
@@ -145,7 +147,19 @@ class SnapshotEvidence:
         if span.snapshot_id != self.snapshot.snapshot_id or not span.quote.strip():
             return False
         if span.text_id is not None and span.attribute is None:
-            ref = span.as_reference(self.snapshot.source_id)
+            if type(span.text_id) is not int or not 0 <= span.text_id < len(self.document.texts):
+                return False
+            whole = self.text(span.text_id)
+            if span != whole:
+                # A sentence inside an original text unit is citable only when
+                # its decoded and source offsets coincide throughout that unit.
+                source = self.document.html_text
+                if (span.block_id != whole.block_id
+                        or not whole.start <= span.start < span.end <= whole.end
+                        or source[whole.start:whole.end] != whole.quote
+                        or source[span.start:span.end] != span.quote):
+                    return False
+            ref = whole.as_reference(self.snapshot.source_id)
             if self._verified is not None:
                 return self._verified.check_text(ref)
             return _check_text(self.snapshot, ref)

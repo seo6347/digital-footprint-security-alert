@@ -1,0 +1,883 @@
+{
+  "schema_version": "v0.3",
+  "request_id": "req_example",
+  "subject": {
+    "subject_id": "person",
+    "name": "Alex Kim",
+    "organization": "Example University"
+  },
+  "approval": {
+    "schema_version": "v0.3",
+    "request_id": "req_example",
+    "laboratory_id": "ent_lab",
+    "origin": "search_candidate",
+    "main_url": "https://lab.example.org/group/",
+    "scope_url": "https://lab.example.org/group/",
+    "approved_at": "2026-12-03T01:00:00Z",
+    "candidate_id": "lab_01"
+  },
+  "sources": [
+    {
+      "source_id": "src_3592b9cb3b034768a82e12eae3f0ca1e",
+      "final_url": "https://lab.example.org/group/"
+    },
+    {
+      "source_id": "src_c8851bffa40348c5b89f9684096e0f90",
+      "final_url": "https://lab.example.org/group/people"
+    },
+    {
+      "source_id": "src_530c185a131e43a69cb817ecec1065c5",
+      "final_url": "https://lab.example.org/group/people/alex"
+    },
+    {
+      "source_id": "src_e1713711ae4e46f3be857169d8e6b4b2",
+      "final_url": "https://lab.example.org/group/about"
+    },
+    {
+      "source_id": "src_6d68502d4f2742cbadbec02d96dc5329",
+      "final_url": "https://lab.example.org/group/research"
+    }
+  ],
+  "snapshots": [
+    {
+      "snapshot_id": "93935aa405d646ff8fd9710b410435dd.5db8e2e4f165d3d4abb9387415abb53d91be7375fd2845ac33bbe5ecdc7b1d61",
+      "source_id": "src_3592b9cb3b034768a82e12eae3f0ca1e",
+      "method": "http_html",
+      "captured_at": "2026-12-03T01:00:01Z",
+      "parent_snapshot_id": null
+    },
+    {
+      "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+      "source_id": "src_c8851bffa40348c5b89f9684096e0f90",
+      "method": "http_html",
+      "captured_at": "2026-12-03T01:00:02Z",
+      "parent_snapshot_id": null
+    },
+    {
+      "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+      "source_id": "src_530c185a131e43a69cb817ecec1065c5",
+      "method": "http_html",
+      "captured_at": "2026-12-03T01:00:03Z",
+      "parent_snapshot_id": null
+    },
+    {
+      "snapshot_id": "15b8aa9c4f9f42c3892b19328f4e0b69.815da6b9767b800be3d63ebcef41fcd8aedfe0fb6479fd42572929b04dfcf695",
+      "source_id": "src_e1713711ae4e46f3be857169d8e6b4b2",
+      "method": "http_html",
+      "captured_at": "2026-12-03T01:00:04Z",
+      "parent_snapshot_id": null
+    },
+    {
+      "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+      "source_id": "src_6d68502d4f2742cbadbec02d96dc5329",
+      "method": "http_html",
+      "captured_at": "2026-12-03T01:00:05Z",
+      "parent_snapshot_id": null
+    }
+  ],
+  "context": {
+    "entities": [
+      {
+        "entity_id": "person",
+        "kind": "subject",
+        "label": "Alex Kim"
+      },
+      {
+        "entity_id": "ent_lab",
+        "kind": "laboratory",
+        "label": "Example Lab"
+      },
+      {
+        "entity_id": "ent_2304b05a2cee4b6885866ccce297bdae",
+        "kind": "research_topic",
+        "label": "programming languages"
+      },
+      {
+        "entity_id": "ent_66fcc556d5e04907a2906cb71e8809a6",
+        "kind": "activity",
+        "label": "systems workshop"
+      },
+      {
+        "entity_id": "ent_ee1a3ab562a7470798752b6dff87f6f1",
+        "kind": "university",
+        "label": "Example University"
+      },
+      {
+        "entity_id": "ent_4f41926909b543b4a25460c258df9b23",
+        "kind": "person",
+        "label": "Dr. Rowan Vale"
+      },
+      {
+        "entity_id": "ent_4fbe0a687c3f43848bc3ce14f1cc1822",
+        "kind": "research_topic",
+        "label": "secure data storage"
+      }
+    ],
+    "membership": {
+      "status": "verified",
+      "method": "web_exact_email",
+      "subject_id": "person",
+      "laboratory_id": "ent_lab",
+      "reason": "exact_public_email",
+      "evidence_ids": [
+        "ev_479ead04be824de98f1e9338b7ea07d5",
+        "ev_cfbcfc0bafae44b593389721f57cabd7",
+        "ev_3c7c4ce8c3be4a9cac05edaa752b0752",
+        "ev_10496cbc5c7f445584f29484748155bc"
+      ]
+    },
+    "ownerships": [
+      {
+        "ownership_id": "ownership_df9aecbc876546cb84658e68283ad6fa",
+        "subject_id": "person",
+        "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+        "region_block_id": 2,
+        "evidence_ids": [
+          "ev_479ead04be824de98f1e9338b7ea07d5",
+          "ev_cfbcfc0bafae44b593389721f57cabd7",
+          "ev_3c7c4ce8c3be4a9cac05edaa752b0752"
+        ],
+        "region_evidence_ids": [
+          "ev_479ead04be824de98f1e9338b7ea07d5",
+          "ev_3c7c4ce8c3be4a9cac05edaa752b0752",
+          "ev_10496cbc5c7f445584f29484748155bc"
+        ]
+      },
+      {
+        "ownership_id": "ownership_4c835c68a1224511805778b5a521abdc",
+        "subject_id": "person",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "region_block_id": 2,
+        "evidence_ids": [
+          "ev_696bfd4d231a43e4b2a956f35c8400cd",
+          "ev_3322962cba5649f6addfffeaf2da7239"
+        ],
+        "region_evidence_ids": [
+          "ev_3322962cba5649f6addfffeaf2da7239"
+        ]
+      },
+      {
+        "ownership_id": "ownership_a6b749920f774512b82c2144c36a457f",
+        "subject_id": "person",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "region_block_id": 3,
+        "evidence_ids": [
+          "ev_696bfd4d231a43e4b2a956f35c8400cd",
+          "ev_3322962cba5649f6addfffeaf2da7239"
+        ],
+        "region_evidence_ids": [
+          "ev_b882cc04e0204383ab7ab28394990e9d",
+          "ev_1768c0bcc7304a1eb53657a9c222f736",
+          "ev_17b38daeffd44a388f40e20080ca6d7f",
+          "ev_317fea4e84a5439bbc47c5e972a0ae54",
+          "ev_46ac581fe55e494cad6e011a3ab6bfb5",
+          "ev_7acfed7d640d4d4581802e92b25e5004",
+          "ev_7e9d62882e5e4bf68c4037c4c1641fe5",
+          "ev_91ff94842d654509a964ab93998070e7"
+        ]
+      },
+      {
+        "ownership_id": "ownership_7246c967f9524ae692eb4480b56d1cf0",
+        "subject_id": "person",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "region_block_id": 16,
+        "evidence_ids": [
+          "ev_696bfd4d231a43e4b2a956f35c8400cd",
+          "ev_3322962cba5649f6addfffeaf2da7239"
+        ],
+        "region_evidence_ids": [
+          "ev_240c2722140a456a8e0f35188cf4afb0",
+          "ev_9a9a3f7f945349508e7437bf3db46f36"
+        ]
+      },
+      {
+        "ownership_id": "ownership_7f64c85fde314099b8656eb27aeaa695",
+        "subject_id": "person",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "region_block_id": 19,
+        "evidence_ids": [
+          "ev_696bfd4d231a43e4b2a956f35c8400cd",
+          "ev_3322962cba5649f6addfffeaf2da7239"
+        ],
+        "region_evidence_ids": [
+          "ev_d44ea58a3af546f19a77da6efc1c4826",
+          "ev_e30627f4ddb44ff4bdb5bad458c6048c"
+        ]
+      }
+    ],
+    "claims": [
+      {
+        "claim_id": "claim_f5faeacefd3d48ab9230eda97e837e47",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "identity",
+          "subtype": "name",
+          "value": "Alex Kim"
+        },
+        "evidence_ids": [
+          "ev_479ead04be824de98f1e9338b7ea07d5",
+          "ev_3322962cba5649f6addfffeaf2da7239"
+        ],
+        "ownership_ids": [
+          "ownership_df9aecbc876546cb84658e68283ad6fa",
+          "ownership_4c835c68a1224511805778b5a521abdc"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_666d06b996fa42a6923d08f6a851a96d",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "identity",
+          "subtype": "role",
+          "value": "PhD student"
+        },
+        "evidence_ids": [
+          "ev_3c7c4ce8c3be4a9cac05edaa752b0752"
+        ],
+        "ownership_ids": [
+          "ownership_df9aecbc876546cb84658e68283ad6fa"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_c90485e7f9464092a88b75b0584fd49e",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "contact",
+          "subtype": "email",
+          "value": "Alex+lab@example.org"
+        },
+        "evidence_ids": [
+          "ev_10496cbc5c7f445584f29484748155bc"
+        ],
+        "ownership_ids": [
+          "ownership_df9aecbc876546cb84658e68283ad6fa"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_8946e4752e3540e383a16aef4128887f",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "affiliation",
+          "subtype": "laboratory",
+          "value": "Example Lab"
+        },
+        "evidence_ids": [
+          "ev_1768c0bcc7304a1eb53657a9c222f736",
+          "ev_b882cc04e0204383ab7ab28394990e9d"
+        ],
+        "ownership_ids": [
+          "ownership_a6b749920f774512b82c2144c36a457f"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_385f0a13ca914eb9a35335a3ad70a238",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "affiliation",
+          "subtype": "university",
+          "value": "Example University"
+        },
+        "evidence_ids": [
+          "ev_17b38daeffd44a388f40e20080ca6d7f",
+          "ev_b882cc04e0204383ab7ab28394990e9d"
+        ],
+        "ownership_ids": [
+          "ownership_a6b749920f774512b82c2144c36a457f"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_192875607a0e4ce3a5a6d3278941fb57",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "activity",
+          "subtype": null,
+          "value": "Joined Example Lab"
+        },
+        "evidence_ids": [
+          "ev_317fea4e84a5439bbc47c5e972a0ae54",
+          "ev_b882cc04e0204383ab7ab28394990e9d"
+        ],
+        "ownership_ids": [
+          "ownership_a6b749920f774512b82c2144c36a457f"
+        ],
+        "temporal": {
+          "kind": "event",
+          "start": "2023",
+          "end": null
+        }
+      },
+      {
+        "claim_id": "claim_d2075682b5804ba990c97f388ce1e7d4",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "identity",
+          "subtype": "role",
+          "value": "Research assistant"
+        },
+        "evidence_ids": [
+          "ev_46ac581fe55e494cad6e011a3ab6bfb5",
+          "ev_b882cc04e0204383ab7ab28394990e9d"
+        ],
+        "ownership_ids": [
+          "ownership_a6b749920f774512b82c2144c36a457f"
+        ],
+        "temporal": {
+          "kind": "period",
+          "start": "2021",
+          "end": "2022"
+        }
+      },
+      {
+        "claim_id": "claim_b6c150563f25470b98b71fcaf17c46f0",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "interest",
+          "subtype": null,
+          "value": "programming languages"
+        },
+        "evidence_ids": [
+          "ev_9a9a3f7f945349508e7437bf3db46f36",
+          "ev_240c2722140a456a8e0f35188cf4afb0"
+        ],
+        "ownership_ids": [
+          "ownership_7246c967f9524ae692eb4480b56d1cf0"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_d776a398292446ebab6b31a2f1f3e1a8",
+        "owner_id": "person",
+        "content": {
+          "kind": "taxonomy",
+          "type": "activity",
+          "subtype": null,
+          "value": "systems workshop"
+        },
+        "evidence_ids": [
+          "ev_e30627f4ddb44ff4bdb5bad458c6048c",
+          "ev_d44ea58a3af546f19a77da6efc1c4826"
+        ],
+        "ownership_ids": [
+          "ownership_7f64c85fde314099b8656eb27aeaa695"
+        ],
+        "temporal": {
+          "kind": "event",
+          "start": "2024",
+          "end": null
+        }
+      },
+      {
+        "claim_id": "claim_434c9574a9844a84ba20e2ea5c7ccea2",
+        "owner_id": "ent_lab",
+        "content": {
+          "kind": "taxonomy",
+          "type": "identity",
+          "subtype": "name",
+          "value": "Example Lab"
+        },
+        "evidence_ids": [
+          "ev_502e5224f0a54947aeff751d4d99872e",
+          "ev_ca284bf3d7324866a2e3766b98891cfb",
+          "ev_9e0b71242cc14e48852478f799a3ad18"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_9af37aff2c5846c1a533cf20b34e5e40",
+        "owner_id": "ent_lab",
+        "content": {
+          "kind": "taxonomy",
+          "type": "affiliation",
+          "subtype": "university",
+          "value": "Example University"
+        },
+        "evidence_ids": [
+          "ev_ce1d05428a174b2a8f2d5dd4fa0792b2",
+          "ev_aa0d5a67ed17432996500fb407467238",
+          "ev_ca284bf3d7324866a2e3766b98891cfb"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_866a9aa776be4252a5593bd32b5584f4",
+        "owner_id": "ent_lab",
+        "content": {
+          "kind": "taxonomy",
+          "type": "relationship",
+          "subtype": "lab_lead",
+          "value": "Dr. Rowan Vale"
+        },
+        "evidence_ids": [
+          "ev_a0e19eae9ddc47e6bb41daef7a3fca98",
+          "ev_aa0d5a67ed17432996500fb407467238",
+          "ev_ca284bf3d7324866a2e3766b98891cfb"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_2f5a8bb464b0410b8b8af58ca7dc0391",
+        "owner_id": "ent_lab",
+        "content": {
+          "kind": "taxonomy",
+          "type": "interest",
+          "subtype": "research_field",
+          "value": "secure data storage"
+        },
+        "evidence_ids": [
+          "ev_d63b2c7ce8784c94b4ba2ff9304fc0e8",
+          "ev_e9e7b0c680f84ee88a7cd787e34707fe",
+          "ev_9e0b71242cc14e48852478f799a3ad18"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_a12c9464b4304395af513f9b297adadc",
+        "owner_id": "ent_lab",
+        "content": {
+          "kind": "taxonomy",
+          "type": "activity",
+          "subtype": null,
+          "value": "storage reliability project"
+        },
+        "evidence_ids": [
+          "ev_52bcb72678e84ecfb9c2d1e13cb92e0f",
+          "ev_43d3bb02dec3449cb02d101d1ea89485",
+          "ev_9e0b71242cc14e48852478f799a3ad18"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_5cbc9012b2b7481bbba83f3e3a4b4761",
+        "owner_id": "person",
+        "content": {
+          "kind": "extension",
+          "label": "Maintained resource",
+          "value": "runtime trace corpus"
+        },
+        "evidence_ids": [
+          "ev_7acfed7d640d4d4581802e92b25e5004",
+          "ev_b882cc04e0204383ab7ab28394990e9d",
+          "ev_7e9d62882e5e4bf68c4037c4c1641fe5",
+          "ev_91ff94842d654509a964ab93998070e7"
+        ],
+        "ownership_ids": [
+          "ownership_a6b749920f774512b82c2144c36a457f"
+        ],
+        "temporal": null
+      },
+      {
+        "claim_id": "claim_4a842331575346ddb2ca9e5538e99960",
+        "owner_id": "ent_lab",
+        "content": {
+          "kind": "extension",
+          "label": "Public artifact",
+          "value": "replication toolkit"
+        },
+        "evidence_ids": [
+          "ev_901f1c4961de4b91b6971f8cee1b55dc",
+          "ev_43d3bb02dec3449cb02d101d1ea89485",
+          "ev_9e0b71242cc14e48852478f799a3ad18"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      }
+    ],
+    "evidence": [
+      {
+        "evidence_id": "ev_479ead04be824de98f1e9338b7ea07d5",
+        "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+        "block_id": 3,
+        "start": 28,
+        "end": 36,
+        "quote": "Alex Kim",
+        "text_id": 1,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_cfbcfc0bafae44b593389721f57cabd7",
+        "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+        "block_id": 1,
+        "start": 4,
+        "end": 10,
+        "quote": "People",
+        "text_id": 0,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_3c7c4ce8c3be4a9cac05edaa752b0752",
+        "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+        "block_id": 4,
+        "start": 44,
+        "end": 55,
+        "quote": "PhD student",
+        "text_id": 2,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_10496cbc5c7f445584f29484748155bc",
+        "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+        "block_id": 2,
+        "start": 101,
+        "end": 128,
+        "quote": "mailto:Alex+lab@example.org",
+        "text_id": null,
+        "attribute": "href"
+      },
+      {
+        "evidence_id": "ev_696bfd4d231a43e4b2a956f35c8400cd",
+        "snapshot_id": "db3d71787cf84e1eb714082067f3e4de.563bd07ca4df77f45f16e75aa5cc5f91a8aa776f8c59eec225cd2a36d6f7aacb",
+        "block_id": 2,
+        "start": 68,
+        "end": 79,
+        "quote": "people/alex",
+        "text_id": null,
+        "attribute": "href"
+      },
+      {
+        "evidence_id": "ev_3322962cba5649f6addfffeaf2da7239",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 2,
+        "start": 10,
+        "end": 18,
+        "quote": "Alex Kim",
+        "text_id": 0,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_b882cc04e0204383ab7ab28394990e9d",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 4,
+        "start": 43,
+        "end": 52,
+        "quote": "Biography",
+        "text_id": 2,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_240c2722140a456a8e0f35188cf4afb0",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 17,
+        "start": 896,
+        "end": 914,
+        "quote": "Research Interests",
+        "text_id": 28,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_d44ea58a3af546f19a77da6efc1c4826",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 20,
+        "start": 977,
+        "end": 987,
+        "quote": "Activities",
+        "text_id": 31,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_1768c0bcc7304a1eb53657a9c222f736",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 8,
+        "start": 408,
+        "end": 431,
+        "quote": "Laboratory: Example Lab",
+        "text_id": 10,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_17b38daeffd44a388f40e20080ca6d7f",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 9,
+        "start": 438,
+        "end": 468,
+        "quote": "University: Example University",
+        "text_id": 11,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_317fea4e84a5439bbc47c5e972a0ae54",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 10,
+        "start": 484,
+        "end": 513,
+        "quote": "I joined Example Lab in 2023.",
+        "text_id": 13,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_46ac581fe55e494cad6e011a3ab6bfb5",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 11,
+        "start": 529,
+        "end": 574,
+        "quote": "I was a Research assistant from 2021 to 2022.",
+        "text_id": 15,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_9a9a3f7f945349508e7437bf3db46f36",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 18,
+        "start": 922,
+        "end": 943,
+        "quote": "programming languages",
+        "text_id": 29,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_e30627f4ddb44ff4bdb5bad458c6048c",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 21,
+        "start": 995,
+        "end": 1038,
+        "quote": "I participated in systems workshop in 2024.",
+        "text_id": 32,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_502e5224f0a54947aeff751d4d99872e",
+        "snapshot_id": "93935aa405d646ff8fd9710b410435dd.5db8e2e4f165d3d4abb9387415abb53d91be7375fd2845ac33bbe5ecdc7b1d61",
+        "block_id": 2,
+        "start": 36,
+        "end": 47,
+        "quote": "Example Lab",
+        "text_id": 0,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_ca284bf3d7324866a2e3766b98891cfb",
+        "snapshot_id": "15b8aa9c4f9f42c3892b19328f4e0b69.815da6b9767b800be3d63ebcef41fcd8aedfe0fb6479fd42572929b04dfcf695",
+        "block_id": 2,
+        "start": 10,
+        "end": 21,
+        "quote": "Example Lab",
+        "text_id": 0,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_9e0b71242cc14e48852478f799a3ad18",
+        "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+        "block_id": 2,
+        "start": 10,
+        "end": 21,
+        "quote": "Example Lab",
+        "text_id": 0,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_ce1d05428a174b2a8f2d5dd4fa0792b2",
+        "snapshot_id": "15b8aa9c4f9f42c3892b19328f4e0b69.815da6b9767b800be3d63ebcef41fcd8aedfe0fb6479fd42572929b04dfcf695",
+        "block_id": 5,
+        "start": 60,
+        "end": 102,
+        "quote": "Example Lab is part of Example University.",
+        "text_id": 2,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_aa0d5a67ed17432996500fb407467238",
+        "snapshot_id": "15b8aa9c4f9f42c3892b19328f4e0b69.815da6b9767b800be3d63ebcef41fcd8aedfe0fb6479fd42572929b04dfcf695",
+        "block_id": 4,
+        "start": 39,
+        "end": 52,
+        "quote": "About the lab",
+        "text_id": 1,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_a0e19eae9ddc47e6bb41daef7a3fca98",
+        "snapshot_id": "15b8aa9c4f9f42c3892b19328f4e0b69.815da6b9767b800be3d63ebcef41fcd8aedfe0fb6479fd42572929b04dfcf695",
+        "block_id": 6,
+        "start": 109,
+        "end": 137,
+        "quote": "Lab Director: Dr. Rowan Vale",
+        "text_id": 3,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_d63b2c7ce8784c94b4ba2ff9304fc0e8",
+        "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+        "block_id": 5,
+        "start": 61,
+        "end": 80,
+        "quote": "secure data storage",
+        "text_id": 2,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_e9e7b0c680f84ee88a7cd787e34707fe",
+        "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+        "block_id": 4,
+        "start": 39,
+        "end": 53,
+        "quote": "Research Areas",
+        "text_id": 1,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_52bcb72678e84ecfb9c2d1e13cb92e0f",
+        "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+        "block_id": 13,
+        "start": 298,
+        "end": 334,
+        "quote": "Project: storage reliability project",
+        "text_id": 8,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_43d3bb02dec3449cb02d101d1ea89485",
+        "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+        "block_id": 12,
+        "start": 278,
+        "end": 290,
+        "quote": "Lab Projects",
+        "text_id": 7,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_7acfed7d640d4d4581802e92b25e5004",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 5,
+        "start": 69,
+        "end": 110,
+        "quote": "Maintained resource: runtime trace corpus",
+        "text_id": 4,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_7e9d62882e5e4bf68c4037c4c1641fe5",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 6,
+        "start": 160,
+        "end": 268,
+        "quote": "In addition to my doctoral research, I maintain a runtime trace corpus for reproducible systems experiments.",
+        "text_id": 6,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_91ff94842d654509a964ab93998070e7",
+        "snapshot_id": "6b7ae8a7d2dc44ada100fc5a136dbed1.63b0c3e9aa06e44271769d7330cc636346bc03a35eae55fd7359cc1db556d584",
+        "block_id": 7,
+        "start": 284,
+        "end": 392,
+        "quote": "In addition to my doctoral research, I maintain a runtime trace corpus for reproducible systems experiments.",
+        "text_id": 8,
+        "attribute": null
+      },
+      {
+        "evidence_id": "ev_901f1c4961de4b91b6971f8cee1b55dc",
+        "snapshot_id": "2081c938f20f44b88845b832c8a4bf49.d6e4653d101eba530ed47335bf9850c7973af3f8753f045e66d0d46d6fe27fc5",
+        "block_id": 14,
+        "start": 341,
+        "end": 377,
+        "quote": "Public artifact: replication toolkit",
+        "text_id": 9,
+        "attribute": null
+      }
+    ],
+    "relations": [
+      {
+        "relation_id": "rel_0bb4e19b459c43799e964c0ad3621afe",
+        "kind": "MEMBER_OF",
+        "from_id": "person",
+        "to_id": "ent_lab",
+        "evidence_ids": [
+          "ev_479ead04be824de98f1e9338b7ea07d5",
+          "ev_cfbcfc0bafae44b593389721f57cabd7",
+          "ev_3c7c4ce8c3be4a9cac05edaa752b0752",
+          "ev_10496cbc5c7f445584f29484748155bc"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "relation_id": "rel_c814951935ae4c41a56c87eebd077584",
+        "kind": "INTERESTED_IN",
+        "from_id": "person",
+        "to_id": "ent_2304b05a2cee4b6885866ccce297bdae",
+        "evidence_ids": [
+          "ev_9a9a3f7f945349508e7437bf3db46f36",
+          "ev_240c2722140a456a8e0f35188cf4afb0"
+        ],
+        "ownership_ids": [
+          "ownership_7246c967f9524ae692eb4480b56d1cf0"
+        ],
+        "temporal": null
+      },
+      {
+        "relation_id": "rel_b7dcdc6db15a443ca5f0486843787ae8",
+        "kind": "PARTICIPATED_IN",
+        "from_id": "person",
+        "to_id": "ent_66fcc556d5e04907a2906cb71e8809a6",
+        "evidence_ids": [
+          "ev_e30627f4ddb44ff4bdb5bad458c6048c",
+          "ev_d44ea58a3af546f19a77da6efc1c4826"
+        ],
+        "ownership_ids": [
+          "ownership_7f64c85fde314099b8656eb27aeaa695"
+        ],
+        "temporal": {
+          "kind": "event",
+          "start": "2024",
+          "end": null
+        }
+      },
+      {
+        "relation_id": "rel_b0a405e5d3b54e8abdf1ebe9cb822001",
+        "kind": "PART_OF",
+        "from_id": "ent_lab",
+        "to_id": "ent_ee1a3ab562a7470798752b6dff87f6f1",
+        "evidence_ids": [
+          "ev_ce1d05428a174b2a8f2d5dd4fa0792b2",
+          "ev_aa0d5a67ed17432996500fb407467238",
+          "ev_ca284bf3d7324866a2e3766b98891cfb"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "relation_id": "rel_0e3d317e59af4604a6430630fb15e3bd",
+        "kind": "LED_BY",
+        "from_id": "ent_lab",
+        "to_id": "ent_4f41926909b543b4a25460c258df9b23",
+        "evidence_ids": [
+          "ev_a0e19eae9ddc47e6bb41daef7a3fca98",
+          "ev_aa0d5a67ed17432996500fb407467238",
+          "ev_ca284bf3d7324866a2e3766b98891cfb"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      },
+      {
+        "relation_id": "rel_7c3828a059e34b519523f84553c4142e",
+        "kind": "RESEARCHES",
+        "from_id": "ent_lab",
+        "to_id": "ent_4fbe0a687c3f43848bc3ce14f1cc1822",
+        "evidence_ids": [
+          "ev_d63b2c7ce8784c94b4ba2ff9304fc0e8",
+          "ev_e9e7b0c680f84ee88a7cd787e34707fe",
+          "ev_9e0b71242cc14e48852478f799a3ad18"
+        ],
+        "ownership_ids": [],
+        "temporal": null
+      }
+    ]
+  }
+}

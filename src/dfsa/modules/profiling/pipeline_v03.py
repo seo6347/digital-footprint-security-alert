@@ -1,10 +1,12 @@
 """Offline-capable v0.3 Module B and request-local confirmation state."""
 
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from dfsa.contracts.v03 import (
-    ConfirmationRequest, ConfirmationResponse, ContextBundle, Entity, EntityKind, Evidence,
+    ConfirmationRequest, ConfirmationResponse, ContextBundle, ContextClaim, Entity, EntityKind, Evidence,
+    ExtensionContent, TaxonomyContent, TemporalMeaning,
     ExplorationPurpose, ExplorationRequest, LaboratoryApproval, MemberCandidate, MemberConfirmationOffer,
     Membership, MembershipMethod, MembershipStatus, ProfileOwnership, ProfilingRequest, ProfilingResponse, RelationKind,
     SubjectInput, SubjectRef, VerifiedRelation, validate_confirmation,
@@ -14,7 +16,12 @@ from dfsa.contracts.v03.discovery import scope_contains
 from dfsa.contracts.v03.profiling import profiling_status
 from dfsa.modules.explorer.runner_v03 import ExplorationProgress, ExplorationSession, ObservedDestination
 
+from ._context_gateway_v03 import ContextGateway, GatewayResult
+from ._context_v03 import (
+    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, prepare_context, rule_proposals, validate_proposals,
+)
 from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
+from ._structure import _normalize
 from .membership_v03 import Candidate, MembershipReview, review_membership
 from .ownership_v03 import OwnedRegion, resolve_ownership, validate_region_evidence
 
@@ -66,7 +73,7 @@ class ProfilingState:
     """One trusted request's sequential B boundary. Service owns its lifecycle."""
 
     def __init__(self, subject_input: SubjectInput, subject: SubjectRef, approval: LaboratoryApproval, *,
-                 exploration: ExplorationSession):
+                 exploration: ExplorationSession, gateway: ContextGateway | None = None):
         self._subject = SubjectRef.model_validate(subject)
         self._approval = LaboratoryApproval.model_validate(approval)
         if (subject_input.name, subject_input.organization) != (self._subject.name, self._subject.organization):
@@ -84,8 +91,24 @@ class ProfilingState:
         self._responses: list[tuple[_Publication, ConfirmationResponse]] = []
         self._last_revision = -1
         self._progress: ExplorationProgress | None = None
+        self._membership_progress: ExplorationProgress | None = None
         self._ownership_ids: dict[tuple[str, int], str] = {}
         self._membership_relation_id = f"rel_{uuid4().hex}"
+        self._context_ids: dict[tuple, str] = {}
+        self._gateway = gateway
+        self._gateway_result: GatewayResult | None = None
+        self._context_diagnostics = ContextDiagnostics()
+
+    @property
+    def context_diagnostics(self) -> ContextDiagnostics:
+        """Safe local counters for offline evaluation and request diagnostics."""
+        return deepcopy(self._context_diagnostics)
+
+    def _context_id(self, prefix, key):
+        index = prefix, key
+        if index not in self._context_ids:
+            self._context_ids[index] = f"{prefix}_{uuid4().hex}"
+        return self._context_ids[index]
 
     def exploration_request(self, purpose):
         return ExplorationRequest(schema_version=_SCHEMA, request_id=self._approval.request_id,
@@ -174,7 +197,7 @@ class ProfilingState:
                 continue
             try:
                 pages[meta.snapshot_id] = SnapshotEvidence(
-                    snapshot, verified=record.verified, captured_year=utc_instant(record.captured_at).year,
+                    snapshot, verified=record.verified, captured_on=utc_instant(record.captured_at).date(),
                 )
             except ValueError:
                 continue
@@ -348,8 +371,8 @@ class ProfilingState:
                       keys)
 
 
-def run_profiling_v03(request: ProfilingRequest, *, state: ProfilingState) -> ProfilingResponse:
-    """Resolve from the current acquired documents without advancing Explorer."""
+def _resolve_membership(request: ProfilingRequest, state: ProfilingState) -> ProfilingResponse:
+    """Process the trusted ST3 transition before any context enrichment."""
     request = ProfilingRequest.model_validate(request)
     state._check_request(request)
     pages = state._pages()
@@ -396,6 +419,108 @@ def run_profiling_v03(request: ProfilingRequest, *, state: ProfilingState) -> Pr
     return response.model_copy(deep=True)
 
 
+def _context_input(state):
+    pages = state._pages()
+    review = state._review(pages, state._rejected)
+    decision = state._decision(review, pages, None, None)
+    owned = {state._ownership_ids[key]: region for region in state._owned(pages, decision)
+             if (key := (region.snapshot_id, region.root)) in state._ownership_ids}
+    return pages, owned, prepare_context(state, pages, owned, decision.selected)
+
+
+def _enrich(state, request, base, *, use_gateway=False):
+    if base.candidate_offer is not None:
+        return base
+    pages, owned, prepared = _context_input(state)
+    if use_gateway and state._gateway is not None and state._gateway_result is None:
+        state._gateway_result = state._gateway.collect(prepared, email=state._email.get_secret_value())
+        # Rebuild both the ST3 decision and the allowed citations after the call.
+        request = state.request()
+        base = _resolve_membership(request, state)
+        if base.candidate_offer is not None:
+            return base
+        pages, owned, prepared = _context_input(state)
+    gateway = state._gateway_result if use_gateway and state._gateway_result is not None else GatewayResult()
+    diagnostics = deepcopy(gateway.diagnostics)
+    rules = rule_proposals(prepared)
+    diagnostics.rule_candidates = len(rules)
+    verified = validate_proposals(prepared, pages, owned, rules, gateway.proposals, diagnostics)
+    state._context_diagnostics = diagnostics
+
+    original = base.context
+    subject, lab = original.entities
+    if prepared.lab_name:
+        lab = Entity(entity_id=lab.entity_id, kind=lab.kind, label=prepared.lab_name)
+    entities = {entity.entity_id: entity for entity in (subject, lab)}
+    relations = list(original.relations)
+    evidence = {item.evidence_id: item for item in original.evidence}
+    direct = {item.ownership_id: list(item.region_evidence_ids) for item in original.ownerships}
+    claims = {}
+    for scope, fact, units in verified:
+        owner = subject if scope == "personal" else lab
+        ownership_ids, evidence_ids = {}, {}
+        for unit in units:
+            records = {span: state._evidence.record(span) for span in unit.evidence}
+            evidence.update((item.evidence_id, item) for item in records.values())
+            evidence_ids.update(dict.fromkeys(item.evidence_id for item in records.values()))
+            if unit.ownership_id:
+                ownership_ids[unit.ownership_id] = None
+                direct[unit.ownership_id].extend(records[span].evidence_id for span in unit.refs)
+        temporal = (TemporalMeaning(kind=fact.temporal[0], start=fact.temporal[1], end=fact.temporal[2])
+                    if fact.temporal else None)
+        if fact.kind == "extension":
+            content = ExtensionContent(kind="extension", label=fact.label, value=fact.value)
+            category = (fact.kind, _normalize(fact.label))
+        else:
+            kind, subtype = TAXONOMY[fact.kind]
+            content = TaxonomyContent(kind="taxonomy", type=kind, subtype=subtype, value=fact.value)
+            category = (kind, subtype)
+        value = fact.value if fact.kind == "email" else _normalize(fact.value)
+        claim_key = (owner.entity_id, category, value, fact.temporal)
+        claim_id = state._context_id("claim", claim_key)
+        previous = claims.get(claim_id)
+        claims[claim_id] = ContextClaim(
+            claim_id=claim_id, owner_id=owner.entity_id, content=previous.content if previous else content,
+            temporal=temporal,
+            evidence_ids=list(dict.fromkeys((*(previous.evidence_ids if previous else ()), *evidence_ids))),
+            ownership_ids=list(dict.fromkeys((*(previous.ownership_ids if previous else ()), *ownership_ids))),
+        )
+        if fact.relation is not None:
+            endpoint = ENDPOINT_KINDS[fact.relation]
+            entity_id = state._context_id("ent", (endpoint, value))
+            entities.setdefault(entity_id, Entity(entity_id=entity_id, kind=endpoint, label=fact.value))
+            edge_key = (fact.relation, owner.entity_id, entity_id, fact.temporal)
+            relations.append(VerifiedRelation(relation_id=state._context_id("rel", edge_key),
+                                              kind=fact.relation, from_id=owner.entity_id, to_id=entity_id,
+                                              evidence_ids=list(evidence_ids), ownership_ids=list(ownership_ids),
+                                              temporal=temporal))
+    ownerships = [ProfileOwnership.model_validate(
+        {**item.model_dump(), "region_evidence_ids": list(dict.fromkeys(direct[item.ownership_id]))}
+    ) for item in original.ownerships]
+    context = ContextBundle(entities=list(entities.values()), membership=original.membership,
+                            ownerships=ownerships, claims=list(claims.values()), evidence=list(evidence.values()),
+                            relations=relations)
+    errors = list(gateway.errors)
+    response = ProfilingResponse(schema_version=_SCHEMA, request_id=request.request_id, context=context,
+                                 status=profiling_status(context, errors), errors=errors)
+    response.validate_against(request)
+    _, current_snapshots = state.exploration.documents.metadata()
+    context.validate_against(request.subject, request.approval, current_snapshots)
+    if not state._current_records(pages, context.evidence):
+        raise ValueError("Profiling output lost its original evidence")
+    return response
+
+
+def run_profiling_v03(request: ProfilingRequest, *, state: ProfilingState) -> ProfilingResponse:
+    """Analyze current acquired documents locally, or process a confirmation transition."""
+    request = ProfilingRequest.model_validate(request)
+    publication = state._published
+    base = _resolve_membership(request, state)
+    if publication is not None or request.confirmation_response is not None:
+        return base
+    return _enrich(state, request, base)
+
+
 @dataclass(frozen=True)
 class ProfilingAdvance:
     """Internal progress. A missing response means the same session can continue."""
@@ -411,10 +536,10 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
     """Advance one bounded batch or produce B's final response/confirmation offer."""
     membership = ExplorationPurpose.MEMBERSHIP
     personal = ExplorationPurpose.PERSONAL_CONTEXT
+    organization = ExplorationPurpose.ORGANIZATION_CONTEXT
     if reply is not None or state._published is not None:
-        response = run_profiling_v03(state.request(reply), state=state)
-        if (reply is None or reply.action != "confirm"
-                or response.context.membership.status != MembershipStatus.VERIFIED):
+        response = _resolve_membership(state.request(reply), state)
+        if reply is None or reply.action == "defer":
             return ProfilingAdvance(membership, response, state._progress)
 
     def inspect():
@@ -433,8 +558,10 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
     purpose, decision, links, pages = inspect()
     pending = [link for link in links if link.observation.pending]
     progress = state._progress
+    membership_progress = state._membership_progress
+    advanced = False
     scan_roster = (purpose == membership and not decision.review.candidates and state._accepted is None
-                   and (progress is None or progress.purpose == membership and progress.purpose_pending))
+                   and (membership_progress is None or membership_progress.purpose_pending))
     if (pending or scan_roster) and (progress is None or state.exploration.can_advance):
         if (delay := state.exploration.pacing_delay) is not None:
             return result(purpose, retry=delay, links=links)
@@ -454,10 +581,28 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
                 state.exploration_request(purpose), max_candidates=1, preferred_links=preferred,
                 context_links=suggestions, only_preferred=not scan_roster,
             )
+            advanced = True
+            if purpose == membership:
+                state._membership_progress = state._progress
             purpose, decision, links, pages = inspect()
             if (state._progress.retry_after_seconds is not None
                     or any(link.observation.pending for link in links)
                     or (purpose == membership and not decision.review.candidates
                         and state._progress.purpose_pending)):
                 return result(purpose, retry=state._progress.retry_after_seconds, links=links)
-    return result(purpose, response=run_profiling_v03(state.request(), state=state), links=links)
+    if decision.review.status != MembershipStatus.NEEDS_CONFIRMATION and state.exploration.can_advance:
+        preferred = prepare_context(state, pages, {}, None, links_only=True)
+        if preferred:
+            if (delay := state.exploration.pacing_delay) is not None:
+                return result(organization, retry=delay, links=links)
+            if not advanced:
+                state._progress = state.exploration.advance(
+                    state.exploration_request(organization), max_candidates=1,
+                    preferred_links=preferred, only_preferred=True,
+                )
+            return result(organization, retry=state._progress.retry_after_seconds, links=links)
+    request = state.request()
+    base = _resolve_membership(request, state)
+    response = _enrich(state, request, base, use_gateway=True)
+    final_purpose = organization if state._progress and state._progress.purpose == organization else purpose
+    return result(final_purpose, response=response, links=links)

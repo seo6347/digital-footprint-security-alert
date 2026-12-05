@@ -74,7 +74,9 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/_documents.py` | Explorer와 B가 공유하는 내부 문서 자료형 | 🟡 |
 | `src/dfsa/modules/profiling/` | Module B 구현 — 서동균 | 🟡 |
 | `src/dfsa/modules/profiling/pipeline_v2.py` | v0.2 B 진입점, Gateway 승인 경계, 처리 상태 조합 | 🟡 |
-| `src/dfsa/modules/profiling/pipeline_v03.py` | v0.3 B 진입점, 구성원 확인 재개, 목적별 탐색 및 검증 개인 영역 인계 | 🟡 |
+| `src/dfsa/modules/profiling/pipeline_v03.py` | v0.3 B 진입점, 구성원 확인 재개, 공용 예산 목적별 탐색 및 ContextBundle 최종화 | 🟡 |
+| `src/dfsa/modules/profiling/_context_v03.py` | 검증된 개인·기관 문맥 준비, Rule 후보 생성 및 ST4 공통 검증 | 🟡 |
+| `src/dfsa/modules/profiling/_context_gateway_v03.py` | 명시적으로 활성화된 ST4 Gateway의 전송 선별, 배치 및 구조화 후보 생성 | 🟡 |
 | `src/dfsa/modules/profiling/llm_adapter.py` | 학교 Gateway 호출 및 내부 구조화 응답 검증 | 🟡 |
 | `src/dfsa/modules/profiling/llm_tasks.py` | ST4·ST5용 내부 Prompt, 후보 Schema, 값 정규화 및 원문 참조 검증 | 🟡 |
 | `src/dfsa/modules/explorer/` | Fetch, Parsing, 승인 범위·HTTPS Transport, 다중 페이지 탐색 — 서동균 | 🟡 |

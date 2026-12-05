@@ -327,11 +327,14 @@ def test_publication_cannot_bypass_a_pending_useful_profile():
 
 
 def test_mock_send_allow_list_is_separate_from_production_adapter():
-    state, _, clock = fixture({MAIN: ROSTER.format(
+    from dfsa.modules.profiling.pipeline_v03 import _resolve_membership
+
+    state, _, _ = fixture({MAIN: ROSTER.format(
         f"<p>{EMAIL}</p>") + '<section><h2>Jamie Lee</h2><p>jamie@example.org</p></section>'})
-    result = drive(state, clock)
+    acquire(state)
+    result = _resolve_membership(state.request(), state)
     assert result.context.membership.method.value == "web_exact_email"
-    # This selection is test-only. The production B path sends zero Gateway requests.
+    # This selection is test-only and tests the ST3 transition before ST4 enrichment.
     from dfsa.modules.profiling._evidence_v03 import contains_contact
     direct_ids = {item for region in result.context.ownerships for item in region.region_evidence_ids}
     snippets = [item.quote for item in result.context.evidence
