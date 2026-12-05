@@ -4,12 +4,15 @@ from dataclasses import dataclass
 from hashlib import sha256
 from html import unescape
 import json
+from typing import ClassVar, Literal
 from uuid import uuid4
 
 from dfsa._documents import AcquisitionMethod, DocumentSnapshot, ParsedDocument, SnapshotReference
 
+ProvenanceVersion = Literal["v0.2", "v0.3"]
 
-def _snapshot_id(document, method, parent_id, nonce):
+
+def _snapshot_id(document, method, parent_id, nonce, provenance_version):
     digest = sha256()
 
     def add(value):
@@ -17,6 +20,10 @@ def _snapshot_id(document, method, parent_id, nonce):
         digest.update(b"\n")
 
     add((document.source_id, document.original_url, document.final_url, document.encoding, method, parent_id))
+    if provenance_version == "v0.3":
+        add((document.title, tuple(item.attributes for item in document.metadata)))
+    elif provenance_version != "v0.2":
+        raise ValueError("Unknown snapshot provenance version")
     # Hash the original in chunks without retaining a second copy.
     for start in range(0, len(document.html_text), 65536):
         digest.update(document.html_text[start:start + 65536].encode("utf-8"))
@@ -31,18 +38,21 @@ def _snapshot_id(document, method, parent_id, nonce):
 
 
 def _make_snapshot(
-    document: ParsedDocument, method: AcquisitionMethod, parent_id: str | None = None,
+    document: ParsedDocument, method: AcquisitionMethod, parent_id: str | None = None, *,
+    provenance_version: ProvenanceVersion,
 ) -> DocumentSnapshot:
-    snapshot_id = _snapshot_id(document, method, parent_id, uuid4().hex)
+    snapshot_id = _snapshot_id(document, method, parent_id, uuid4().hex, provenance_version)
     return DocumentSnapshot(snapshot_id, method, document, parent_id)
 
 
-def make_http_snapshot(document: ParsedDocument) -> DocumentSnapshot:
+def make_http_snapshot(
+    document: ParsedDocument, *, provenance_version: ProvenanceVersion = "v0.2",
+) -> DocumentSnapshot:
     """Bind a parsed HTTP response to an independent, request-local ID."""
-    return _make_snapshot(document, "http_html")
+    return _make_snapshot(document, "http_html", provenance_version=provenance_version)
 
 
-def _has_intact_snapshot(snapshot: DocumentSnapshot) -> bool:
+def _has_intact_snapshot(snapshot: DocumentSnapshot, provenance_version: ProvenanceVersion) -> bool:
     if snapshot.method not in ("http_html", "rendered_dom"):
         return False
     if (snapshot.method == "http_html") != (snapshot.parent_http_snapshot_id is None):
@@ -50,20 +60,22 @@ def _has_intact_snapshot(snapshot: DocumentSnapshot) -> bool:
     nonce, separator, digest = snapshot.snapshot_id.partition(".")
     return (bool(separator) and len(nonce) == 32 and len(digest) == 64
             and snapshot.snapshot_id == _snapshot_id(
-                snapshot.document, snapshot.method, snapshot.parent_http_snapshot_id, nonce,
+                snapshot.document, snapshot.method, snapshot.parent_http_snapshot_id, nonce, provenance_version,
             ))
 
 
-def make_dom_snapshot(parent: DocumentSnapshot, document: ParsedDocument) -> DocumentSnapshot:
+def make_dom_snapshot(
+    parent: DocumentSnapshot, document: ParsedDocument, *, provenance_version: ProvenanceVersion = "v0.2",
+) -> DocumentSnapshot:
     """Bind a separately supplied DOM representation; this never runs a browser."""
-    if parent.method != "http_html" or not _has_intact_snapshot(parent):
+    if parent.method != "http_html" or not _has_intact_snapshot(parent, provenance_version):
         raise ValueError("DOM provenance requires an intact HTTP snapshot")
     http = parent.document
     if (document.source_id, document.original_url, document.final_url) != (
         http.source_id, http.original_url, http.final_url,
     ):
         raise ValueError("DOM representation must belong to the same acquired page")
-    return _make_snapshot(document, "rendered_dom", parent.snapshot_id)
+    return _make_snapshot(document, "rendered_dom", parent.snapshot_id, provenance_version=provenance_version)
 
 
 @dataclass(frozen=True)
@@ -71,18 +83,21 @@ class VerifiedHTTPSnapshot:
     """An intact HTTP snapshot registered once against immutable parsed data."""
 
     snapshot: DocumentSnapshot
+    _provenance_version: ClassVar[ProvenanceVersion] = "v0.2"
 
     def __post_init__(self):
-        if self.snapshot.method != "http_html" or not _has_intact_snapshot(self.snapshot):
+        if self.snapshot.method != "http_html" or not _has_intact_snapshot(self.snapshot, self._provenance_version):
             raise ValueError("Expected an intact HTTP snapshot")
 
     def check_text(self, reference: SnapshotReference) -> bool:
         return _check_text(self.snapshot, reference)
 
 
-def check_snapshot_reference(snapshot: DocumentSnapshot, reference: SnapshotReference) -> bool:
+def check_snapshot_reference(
+    snapshot: DocumentSnapshot, reference: SnapshotReference, *, provenance_version: ProvenanceVersion = "v0.2",
+) -> bool:
     """Check a standalone reference, including the integrity of its snapshot."""
-    return _check_text(snapshot, reference) and _has_intact_snapshot(snapshot)
+    return _check_text(snapshot, reference) and _has_intact_snapshot(snapshot, provenance_version)
 
 
 def _check_text(snapshot, reference):

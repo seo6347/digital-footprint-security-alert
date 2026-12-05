@@ -1,5 +1,6 @@
 """Synthetic v0.2 exploration through the real parser and result contracts."""
 
+import http.client
 import io
 import socket
 import threading
@@ -400,7 +401,7 @@ def test_https_drops_response_when_deadline_elapses_during_io(monkeypatch, phase
         def close(self):
             closes.append(True)
 
-    monkeypatch.setattr(runner.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
     network = PinnedHTTPS(clock=lambda: now[0], resolve=lambda host, port, **kw: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
     ])

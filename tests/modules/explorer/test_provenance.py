@@ -1,13 +1,17 @@
 """Static snapshot identity and exact, original text positions."""
 
 from dataclasses import replace
+from uuid import UUID
 
 import pytest
 
 from dfsa._documents import ParsedDocument, SnapshotReference
+from dfsa.modules.explorer import provenance
 from dfsa.modules.explorer._types import FetchedHTML
 from dfsa.modules.explorer.parsing import parse_html
-from dfsa.modules.explorer.provenance import VerifiedHTTPSnapshot, check_snapshot_reference, make_http_snapshot
+from dfsa.modules.explorer.provenance import (
+    VerifiedHTTPSnapshot, check_snapshot_reference, make_dom_snapshot, make_http_snapshot,
+)
 
 
 URL = "https://lab.example.invalid/profile"
@@ -90,3 +94,40 @@ def test_rejects_a_modified_snapshot_even_when_its_id_is_reused(change):
         tampered = replace(snapshot, document=replace(document, **changes[change]))
         ref = replace(ref, source_id=tampered.source_id)
     assert not check_snapshot_reference(tampered, ref)
+
+
+def test_provenance_keeps_freeze_hash_separate_from_v03(monkeypatch):
+    nonce = "0123456789abcdef0123456789abcdef"
+    monkeypatch.setattr(provenance, "uuid4", lambda: UUID(nonce))
+    document = parse('<head><title>Frozen</title><meta name="description" content="Synthetic"></head><p>Original</p>')
+
+    legacy = make_http_snapshot(document)
+    # Generated with the pinned v0.2 Freeze implementation and nonce.
+    assert legacy.snapshot_id == f"{nonce}.402ae731cb28186f9c904f8309c1c71790aae0aaab8b3b522f4bc4bfed277695"
+    legacy_reference = cite(legacy, "Original")
+    assert VerifiedHTTPSnapshot(legacy).check_text(legacy_reference)
+    assert check_snapshot_reference(legacy, legacy_reference)
+    assert not check_snapshot_reference(legacy, legacy_reference, provenance_version="v0.3")
+
+    current = make_http_snapshot(document, provenance_version="v0.3")
+    current_reference = cite(current, "Original")
+    assert current.snapshot_id != legacy.snapshot_id
+    assert check_snapshot_reference(current, current_reference, provenance_version="v0.3")
+    assert not check_snapshot_reference(current, current_reference)
+
+
+def test_v03_dom_requires_v03_parent_and_covers_title_and_metadata():
+    document = parse('<head><title>HTTP</title></head><p>Original</p>')
+    rendered = parse('<head><title>DOM</title><meta name="description" content="Synthetic"></head><p>Rendered</p>')
+    legacy = make_http_snapshot(document)
+    parent = make_http_snapshot(document, provenance_version="v0.3")
+    with pytest.raises(ValueError, match="intact HTTP snapshot"):
+        make_dom_snapshot(legacy, rendered, provenance_version="v0.3")
+    with pytest.raises(ValueError, match="intact HTTP snapshot"):
+        make_dom_snapshot(parent, rendered)
+    dom = make_dom_snapshot(parent, rendered, provenance_version="v0.3")
+    reference = cite(dom, "Rendered")
+    assert dom.parent_http_snapshot_id == parent.snapshot_id
+    assert check_snapshot_reference(dom, reference, provenance_version="v0.3")
+    for tampered in (replace(rendered, title="Changed"), replace(rendered, metadata=())):
+        assert not check_snapshot_reference(replace(dom, document=tampered), reference, provenance_version="v0.3")

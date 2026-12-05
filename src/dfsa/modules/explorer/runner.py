@@ -1,7 +1,6 @@
 """Request-local v0.2 page exploration."""
 
 import heapq
-import http.client
 import os
 import re
 import unicodedata
@@ -10,14 +9,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from time import monotonic, sleep
-from urllib.error import URLError
 from urllib.parse import urljoin
 from urllib.request import Request
 
-from protego import Protego
-
 from dfsa.contracts import ErrorDetail, ExplorationRequest, ExplorationResult, NavigationEntry, NavigationStatus
 
+from ._robots import RobotsPolicy
 from ._types import FetchError, FetchFailure, FetchProblem, ParseFailure
 from .fetch import fetch_html
 from .parsing import parse_html
@@ -25,7 +22,6 @@ from .provenance import make_http_snapshot
 from .transport import USER_AGENT, DeadlineExceeded, PinnedHTTPS, SiteScope, remaining
 from .url_policy import check_url_text
 
-_ROBOTS_LIMIT = 512 * 1024
 _SECTIONS = frozenset({
     "about", "about us", "people", "members", "lab members", "our team", "team", "research",
     "publications", "projects", "lab", "laboratory", "contact", "contact us", "news",
@@ -46,7 +42,6 @@ _NEWS_TOPIC = re.compile(
 _EDITORIAL_LINK = re.compile(r"\b(?:news|updates?|announcements?|read more|full (?:post|story))\b|소식|공지|기사|더 보기", re.I)
 _NEWS_PRIORITY = 2
 _NEWS_PAGE_CAP = 2
-_ROBOTS_AGENT = USER_AGENT.split("/", 1)[0]
 _UNSUPPORTED = {FetchError.UNSUPPORTED_CONTENT_TYPE, FetchError.UNSUPPORTED_ENCODING}
 _approval = ContextVar("explorer_approval", default=None)
 
@@ -179,7 +174,6 @@ def _person_cards(document, name):
 class _Session:
     def __init__(self, scope, robots_approved, network, clock, limits, wait):
         self.scope = scope
-        self.robots_approved = robots_approved
         self.network = network
         self.clock = clock
         self.wait = wait
@@ -192,8 +186,7 @@ class _Session:
         self.page_requested = False
         self.limit_reached = False
         self.successful = set()
-        self.rules = None
-        self.rules_failure = None
+        self.robots = RobotsPolicy(USER_AGENT, approved=robots_approved)
         self.last_request = None
 
     def page(self):
@@ -225,70 +218,13 @@ class _Session:
         )
 
     def _check_robots(self, url):
-        if not self.robots_approved:
-            raise FetchProblem(FetchError.BLOCKED_URL, "robots_not_approved")
-        if self.rules_failure is not None:
-            kind, message = self.rules_failure
-            raise FetchProblem(kind, message)
-        if self.rules is None:
-            try:
-                self.rules = self._read_robots()
-            except FetchProblem as exc:
-                self.rules_failure = (exc.kind, str(exc))
-                raise
-            except (OSError, http.client.HTTPException) as exc:
-                cause = exc.reason if isinstance(exc, URLError) else exc
-                self.rules_failure = (
-                    (FetchError.TIMEOUT, "robots_timeout") if isinstance(cause, TimeoutError)
-                    else (FetchError.NETWORK_ERROR, "robots_unavailable")
-                )
-                raise FetchProblem(*self.rules_failure) from None
-        if not self.rules.can_fetch(url, _ROBOTS_AGENT):
-            raise FetchProblem(FetchError.BLOCKED_URL, "robots_disallowed")
-        rate = self.rules.request_rate(_ROBOTS_AGENT)
-        if self.rules.visit_time(_ROBOTS_AGENT) or (rate and (rate.start_time or rate.end_time)):
-            raise FetchProblem(FetchError.BLOCKED_URL, "robots_time_window")
-        interval = self.rules.crawl_delay(_ROBOTS_AGENT) or 0
-        if rate and rate.requests is not None and rate.seconds is not None:
-            if rate.requests <= 0:
-                raise FetchProblem(FetchError.BLOCKED_URL, "robots_request_rate")
-            interval = max(interval, rate.seconds / rate.requests)
+        interval = self.robots.interval(url, lambda: self.request(self.scope.robots_url, robots=True))
         if self.last_request is not None:
             delay = interval - (self.clock() - self.last_request)
             if delay > 0:
                 if delay >= remaining(self.page_deadline, self.clock):
                     raise _LimitReached("robots_delay")
                 self.wait(delay)
-
-    def _read_robots(self):
-        # Approval covers exactly this control resource, outside the page subtree.
-        # Redirects cannot expand that approval to another resource or origin.
-        with self.request(self.scope.robots_url, robots=True) as response:
-            if response.code in (404, 410):
-                return Protego.parse("")
-            if response.code in (401, 403) or 300 <= response.code < 400:
-                raise FetchProblem(FetchError.BLOCKED_URL, "robots_access_denied")
-            if not 200 <= response.code < 300:
-                raise FetchProblem(FetchError.NETWORK_ERROR, "robots_unavailable")
-            if (len(response.headers.get_all("Content-Type", [])) != 1
-                    or response.headers.get_content_type() != "text/plain"
-                    or response.headers.get("Content-Encoding", "identity").lower() != "identity"):
-                raise FetchProblem(FetchError.INVALID_RESPONSE, "robots_invalid_response")
-            body = bytearray()
-            while chunk := response.read(min(65536, _ROBOTS_LIMIT + 1 - len(body))):
-                body.extend(chunk)
-                if len(body) > _ROBOTS_LIMIT:
-                    raise FetchProblem(FetchError.BODY_TOO_LARGE, "robots_body_too_large")
-            lengths = response.headers.get_all("Content-Length", [])
-            if lengths and (len(lengths) != 1 or lengths[0].strip() != str(len(body))):
-                raise FetchProblem(FetchError.INVALID_RESPONSE, "robots_invalid_length")
-            try:
-                text = body.decode("utf-8-sig")
-            except UnicodeError:
-                raise FetchProblem(FetchError.INVALID_RESPONSE, "robots_invalid_encoding") from None
-            if "\x00" in text:
-                raise FetchProblem(FetchError.INVALID_RESPONSE, "robots_invalid_encoding")
-            return Protego.parse(text)
 
     def open(self, request, *, timeout):
         remaining(self.page_deadline, self.clock)
