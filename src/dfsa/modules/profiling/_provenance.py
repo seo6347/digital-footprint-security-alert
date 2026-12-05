@@ -9,6 +9,7 @@ from dfsa.modules.explorer.provenance import VerifiedHTTPSnapshot, make_http_sna
 
 
 _EVIDENCE = ContextVar("profiling_evidence", default=None)
+_ORIGINAL_TAGS = ContextVar("profiling_original_tags", default=None)
 
 
 class _RequestEvidence:
@@ -57,7 +58,20 @@ def check_bound_text(document, reference):
     return valid, valid and reference.quote == unit.raw_text
 
 
+@contextmanager
+def using_original_tags(document, tags):
+    """Reuse tags already checked against the same v0.3 representation."""
+    token = _ORIGINAL_TAGS.set((document, tags))
+    try:
+        yield
+    finally:
+        _ORIGINAL_TAGS.reset(token)
+
+
 def _tags(document):
+    cached = _ORIGINAL_TAGS.get()
+    if cached is not None and cached[0] is document:
+        return cached[1]
     evidence = _EVIDENCE.get()
     return original_evidence_tags(document) if evidence is None else evidence.tags_for(document)
 

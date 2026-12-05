@@ -65,6 +65,16 @@ class ContextLinkSuggestion:
 
 
 @dataclass(frozen=True)
+class ObservedDestination:
+    """Read-only result for B's particular link, in the current frontier."""
+
+    snapshot_id: str | None = None
+    pending: bool = False
+    suggestion: ContextLinkSuggestion | None = None
+    context_unavailable: bool = False
+
+
+@dataclass(frozen=True)
 class _FetchTarget:
     source_id: str
     url: str = field(repr=False)
@@ -182,7 +192,8 @@ class ExplorationSession:
         self._budget = Budget(limits, clock, wait)
         self._network = PinnedHTTPS(clock=clock) if network is None else network
         self._robots = RobotsPolicy(_AGENT)
-        self._has_subject = subject is not None
+        self._subject = SubjectRef.model_validate(subject) if subject is not None else None
+        self._has_subject = self._subject is not None
         self._name = re.compile(
             r"(?<!\w)" + re.escape(_normalize(subject.name)) + r"(?!\w)" if subject is not None else r"(?!)"
         )
@@ -221,6 +232,70 @@ class ExplorationSession:
             active_seconds=budget.active_seconds, purposes=tuple(self._usage),
         )
 
+    def require_profiling_binding(self, request: ExplorationRequest, subject: SubjectRef) -> None:
+        self._check_request(request)
+        if self._subject != subject:
+            raise ValueError("Exploration session does not match the profiling subject")
+
+    def main_snapshot_id(self) -> str | None:
+        if self._approved_main is None:
+            return None
+        source_id = self._frontier.visible_alias(self._approved_main)
+        record = self.documents.sources.get(source_id)
+        return record.snapshot.snapshot_id if record is not None else None
+
+    @property
+    def pacing_delay(self) -> float | None:
+        if self._resume_at is None or not self.can_advance:
+            return None
+        delay = self._resume_at - self._budget.clock()
+        return delay if delay > 0 else None
+
+    @property
+    def can_advance(self) -> bool:
+        if self._approved_main is None or self._rate_limited or not self._budget.can_start_page():
+            return False
+        try:
+            self._check_approval_time()
+        except FetchProblem:
+            return False
+        return True
+
+    def inspect_link(
+        self, request: ExplorationRequest, ref: LinkRef, *, evidence: SnapshotReference | None = None,
+    ) -> ObservedDestination | None:
+        """Read the current path and destination for this exact observation."""
+        purpose = self._check_request(request)
+        try:
+            record, link = self._store._link_record(ref)
+        except ValueError:
+            return None
+        document = record.snapshot.document
+        url = self._observed_url(document, link)
+        if url is None:
+            return None
+        classification = self._frontier.observation(ref, document.source_id, url, purpose)
+        if classification is None:
+            return None
+        destination_id = self._frontier.visible_alias(url)
+        can_visit = self.can_advance and url not in self._visited and url not in self._outcomes
+        if classification == "eligible":
+            destination = self.documents.sources.get(destination_id)
+            return ObservedDestination(destination.snapshot.snapshot_id if destination else None,
+                                       pending=can_visit and destination is None)
+        if not self._has_subject or purpose == ExplorationPurpose.ORGANIZATION_CONTEXT:
+            return None
+        if evidence is None:
+            return ObservedDestination(context_unavailable=True)
+        suggestion = ContextLinkSuggestion(ref, evidence)
+        try:
+            self._context_ref(suggestion)
+        except ValueError:
+            return ObservedDestination(context_unavailable=True)
+        if self.can_advance and (can_visit or destination_id is not None):
+            return ObservedDestination(pending=True, suggestion=suggestion)
+        return ObservedDestination()
+
     def run(
         self, request: ExplorationRequest, *, preferred_links: tuple[LinkRef, ...] = (),
         context_links: tuple[ContextLinkSuggestion, ...] = (),
@@ -231,11 +306,11 @@ class ExplorationSession:
 
     def advance(
         self, request: ExplorationRequest, *, max_candidates: int = 2, preferred_links: tuple[LinkRef, ...] = (),
-        context_links: tuple[ContextLinkSuggestion, ...] = (),
+        context_links: tuple[ContextLinkSuggestion, ...] = (), only_preferred: bool = False,
     ) -> ExplorationProgress:
         if type(max_candidates) is not int or max_candidates < 1:
             raise ValueError("Expected a positive exploration batch size")
-        return self._advance(request, max_candidates, preferred_links, context_links)
+        return self._advance(request, max_candidates, preferred_links, context_links, only_preferred=only_preferred)
 
     def _check_request(self, request):
         request = ExplorationRequest.model_validate(request)
@@ -339,7 +414,7 @@ class ExplorationSession:
             raise ValueError("Link requires observed target evidence in its local region")
         return suggestion.link
 
-    def _advance(self, request, max_candidates, preferred_links, context_links):
+    def _advance(self, request, max_candidates, preferred_links, context_links, *, only_preferred=False):
         purpose = self._check_request(request)
         preferred = self._preferred(preferred_links)
         if context_links and (not self._has_subject or purpose == ExplorationPurpose.ORGANIZATION_CONTEXT):
@@ -367,6 +442,8 @@ class ExplorationSession:
                     needs_depth = False
                     preferred_urls = self._visible_preferences(preferred)
                     for node in self._frontier.candidates(purpose, preferred_urls):
+                        if only_preferred and node.url not in preferred_urls:
+                            continue
                         if node.depth > self._budget.limits.max_depth:
                             needs_depth = True
                             continue
@@ -415,7 +492,9 @@ class ExplorationSession:
                     avoided += int(duplicate)
                     restrictions.add(outcome)
         can_progress = approved and not self._rate_limited and self._budget.can_start_page()
-        pending = can_progress and not policy and self._pending(purpose, self._visible_preferences(preferred))
+        pending = can_progress and not policy and self._pending(
+            purpose, self._visible_preferences(preferred), only_preferred=only_preferred,
+        )
         retry_after = None
         if pending and self._resume_at is not None:
             delay = self._resume_at - self._budget.clock()
@@ -442,9 +521,10 @@ class ExplorationSession:
         )
         return ExplorationProgress(purpose, pending, others, None if paused else self._report(reason), retry_after)
 
-    def _pending(self, purpose, preferred=()):
+    def _pending(self, purpose, preferred=(), *, only_preferred=False):
         return any(
-            node.depth <= self._budget.limits.max_depth and self._frontier.visible_alias(node.url) is None
+            (not only_preferred or node.url in preferred)
+            and node.depth <= self._budget.limits.max_depth and self._frontier.visible_alias(node.url) is None
             and node.url not in self._outcomes and node.url not in self._visited
             for node in self._frontier.candidates(purpose, preferred)
         )

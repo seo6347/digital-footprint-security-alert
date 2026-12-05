@@ -1,0 +1,463 @@
+"""Offline-capable v0.3 Module B and request-local confirmation state."""
+
+from dataclasses import dataclass, replace
+from uuid import uuid4
+
+from dfsa.contracts.v03 import (
+    ConfirmationRequest, ConfirmationResponse, ContextBundle, Entity, EntityKind, Evidence,
+    ExplorationPurpose, ExplorationRequest, LaboratoryApproval, MemberCandidate, MemberConfirmationOffer,
+    Membership, MembershipMethod, MembershipStatus, ProfileOwnership, ProfilingRequest, ProfilingResponse, RelationKind,
+    SubjectInput, SubjectRef, VerifiedRelation, validate_confirmation,
+)
+from dfsa.contracts.v03.common import utc_instant
+from dfsa.contracts.v03.discovery import scope_contains
+from dfsa.contracts.v03.profiling import profiling_status
+from dfsa.modules.explorer.runner_v03 import ExplorationProgress, ExplorationSession, ObservedDestination
+
+from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
+from .membership_v03 import Candidate, MembershipReview, review_membership
+from .ownership_v03 import OwnedRegion, resolve_ownership, validate_region_evidence
+
+_SCHEMA = "v0.3"
+
+
+@dataclass(frozen=True)
+class _Draft:
+    response: ProfilingResponse
+    keys: dict[str, tuple]
+
+
+@dataclass(frozen=True)
+class _Publication:
+    draft: _Draft
+    posted: ConfirmationRequest
+    acquisition: ProfilingRequest
+
+
+@dataclass(frozen=True)
+class _Accepted:
+    publication: _Publication
+    key: tuple
+    membership: Membership
+    records: tuple[Evidence, ...]
+
+
+@dataclass(frozen=True)
+class _Rejection:
+    snapshots: frozenset[str]
+    signatures: frozenset[tuple]
+
+
+@dataclass(frozen=True)
+class _Decision:
+    review: MembershipReview
+    selected: Candidate | None
+    method: MembershipMethod | None
+    evidence: tuple[Span, ...]
+    accepted: _Accepted | None
+
+
+def _same_snapshot(left, right):
+    return (left.model_dump(exclude={"captured_at"}) == right.model_dump(exclude={"captured_at"})
+            and utc_instant(left.captured_at) == utc_instant(right.captured_at))
+
+
+class ProfilingState:
+    """One trusted request's sequential B boundary. Service owns its lifecycle."""
+
+    def __init__(self, subject_input: SubjectInput, subject: SubjectRef, approval: LaboratoryApproval, *,
+                 exploration: ExplorationSession):
+        self._subject = SubjectRef.model_validate(subject)
+        self._approval = LaboratoryApproval.model_validate(approval)
+        if (subject_input.name, subject_input.organization) != (self._subject.name, self._subject.organization):
+            raise ValueError("Profiling input must match the bound subject")
+        self._email = SubjectInput.model_validate(subject_input).email
+        self.exploration = exploration
+        self.exploration.require_profiling_binding(self.exploration_request(ExplorationPurpose.MEMBERSHIP),
+                                                   self._subject)
+        self._evidence = EvidenceLedger()
+        self._candidate_ids = {}
+        self._draft: _Draft | None = None
+        self._published: _Publication | None = None
+        self._accepted: _Accepted | None = None
+        self._rejected: dict[tuple, _Rejection] = {}
+        self._responses: list[tuple[_Publication, ConfirmationResponse]] = []
+        self._last_revision = -1
+        self._progress: ExplorationProgress | None = None
+        self._ownership_ids: dict[tuple[str, int], str] = {}
+        self._membership_relation_id = f"rel_{uuid4().hex}"
+
+    def exploration_request(self, purpose):
+        return ExplorationRequest(schema_version=_SCHEMA, request_id=self._approval.request_id,
+                                  approval=self._approval, purpose=purpose)
+
+    def _historical_acquisition(self):
+        if self._published is not None:
+            return self._published.acquisition
+        if self._accepted is not None:
+            return self._accepted.publication.acquisition
+        return None
+
+    def request(self, reply: ConfirmationResponse | None = None) -> ProfilingRequest:
+        """Build the current input with historical metadata only for contract reference checks."""
+        sources, snapshots = self.exploration.documents.metadata()
+        historical = self._historical_acquisition()
+        if historical is not None and (reply is not None or self._accepted is not None):
+            sources = list({item.source_id: item for item in (*historical.sources, *sources)}.values())
+            snapshots = list({item.snapshot_id: item for item in (*historical.snapshots, *snapshots)}.values())
+        data = dict(schema_version=_SCHEMA, request_id=self._approval.request_id, subject=self._subject,
+                    approval=self._approval, sources=sources, snapshots=snapshots)
+        if reply is not None:
+            if self._published is None:
+                raise ValueError("No posted confirmation for this request")
+            draft = self._published.draft.response
+            data.update(membership=draft.context.membership, membership_evidence=draft.context.evidence,
+                        candidate_offer=draft.candidate_offer, confirmation_offer=self._published.posted,
+                        confirmation_response=reply)
+        elif self._accepted is not None:
+            data.update(membership=self._accepted.membership, membership_evidence=list(self._accepted.records))
+        return ProfilingRequest(**data)
+
+    def record_publication(self, response: ProfilingResponse, published: ConfirmationRequest) -> None:
+        """Remember the actual Service publication before a user reply can be consumed."""
+        published = ConfirmationRequest.model_validate(published)
+        if self._draft is None or self._draft.response != response or response.candidate_offer is None:
+            raise ValueError("Publication must use the latest B candidate offer")
+        if self._published is not None or published.revision <= self._last_revision:
+            raise ValueError("The publication revision must advance after the prior decision")
+        published.validate_against(response.candidate_offer)
+        request = self.request()
+        response.validate_against(request)
+        pages = self._pages()
+        review = self._review(pages, self._rejected)
+        if (review.status != MembershipStatus.NEEDS_CONFIRMATION
+                or any(link.observation.pending for link in review.links)
+                or set(self._draft.keys.values()) != {self._identity(pages, item) for item in review.offer_candidates}):
+            raise ValueError("Publication requires the current candidates and completion of relevant exploration")
+        if not self._current_records(pages, published.evidence):
+            raise ValueError("Publication no longer has current evidence")
+        self._published = _Publication(self._draft, published, request)
+        self._last_revision = published.revision
+
+    def _check_request(self, request):
+        trusted = self.request(request.confirmation_response)
+        if (request.request_id != trusted.request_id or request.subject != trusted.subject
+                or request.approval.model_dump(exclude={"approved_at"})
+                != trusted.approval.model_dump(exclude={"approved_at"})
+                or utc_instant(request.approval.approved_at) != utc_instant(trusted.approval.approved_at)):
+            raise ValueError("Profiling request does not match the bound subject and approval")
+        if (request.membership != trusted.membership or request.membership_evidence != trusted.membership_evidence
+                or request.candidate_offer != trusted.candidate_offer
+                or request.confirmation_offer != trusted.confirmation_offer):
+            raise ValueError("Profiling resume does not match the posted publication or accepted decision")
+        actual = {item.snapshot_id: item for item in request.snapshots}
+        if ({item.source_id: item for item in request.sources} != {item.source_id: item for item in trusted.sources}
+                or set(actual) != {item.snapshot_id for item in trusted.snapshots}
+                or any(not _same_snapshot(actual[item.snapshot_id], item) for item in trusted.snapshots)):
+            raise ValueError("Profiling request must carry the current acquisition and its trusted history")
+
+    def _pages(self):
+        sources, snapshots = self.exploration.documents.metadata()
+        by_source = {source.source_id: source for source in sources}
+        pages = {}
+        for meta in snapshots:
+            record = self.exploration.documents.snapshots.get(meta.snapshot_id)
+            if record is None:
+                continue
+            expected = by_source[meta.source_id]
+            snapshot = record.snapshot
+            if (snapshot.snapshot_id != meta.snapshot_id or snapshot.method != meta.method
+                    or snapshot.source_id != expected.source_id or snapshot.final_url != expected.final_url
+                    or not scope_contains(self._approval.scope_url, snapshot.final_url)
+                    or utc_instant(record.captured_at) != utc_instant(meta.captured_at)
+                    or utc_instant(record.captured_at) < utc_instant(self._approval.approved_at)):
+                continue
+            try:
+                pages[meta.snapshot_id] = SnapshotEvidence(
+                    snapshot, verified=record.verified, captured_year=utc_instant(record.captured_at).year,
+                )
+            except ValueError:
+                continue
+        return pages
+
+    def _inspect(self, pages, ref, anchor, purpose):
+        page = pages[ref.snapshot_id]
+        reference = anchor.as_reference(page.snapshot.source_id) if anchor is not None else None
+        return self.exploration.inspect_link(self.exploration_request(purpose), ref, evidence=reference)
+
+    def _identity(self, pages, candidate):
+        anchor = candidate.region.name_refs[0]
+        page = pages[anchor.snapshot_id]
+        return page.document.final_url, anchor.start, candidate.region.name
+
+    def _exact_signatures(self, pages, candidate):
+        return frozenset(
+            (pages[address.refs[0].snapshot_id].document.final_url, tuple(ref.quote for ref in address.refs))
+            for address in candidate.exact
+        )
+
+    def _review(self, pages, rejected):
+        def rejected_candidate(candidate, exact):
+            history = rejected.get(self._identity(pages, candidate))
+            if history is None:
+                return False
+            if not exact:
+                return True
+            new = tuple(item for item in candidate.exact
+                        if all(ref.snapshot_id not in history.snapshots for ref in item.refs))
+            return not (self._exact_signatures(pages, replace(candidate, exact=new)) - history.signatures)
+
+        def inspect(ref, anchor):
+            options = [item for purpose in (ExplorationPurpose.MEMBERSHIP, ExplorationPurpose.PERSONAL_CONTEXT)
+                       if (item := self._inspect(pages, ref, anchor, purpose)) is not None]
+            if not options:
+                return None
+            destination = next((item.snapshot_id for item in options if item.snapshot_id is not None), None)
+            return ObservedDestination(snapshot_id=destination,
+                                       pending=destination is None and any(item.pending for item in options),
+                                       context_unavailable=destination is None and
+                                       any(item.context_unavailable for item in options))
+
+        main = self.exploration.main_snapshot_id()
+        return review_membership(
+            self._subject, self._email, pages.values(), rejected=rejected_candidate, main_snapshot_id=main,
+            inspect=inspect,
+        )
+
+    def _candidate(self, review, pages, key):
+        return next((item for item in review.candidates if self._identity(pages, item) == key), None)
+
+    def _current_records(self, pages, records):
+        return all(self._evidence.span(record.evidence_id) == Span.from_evidence(record)
+                   and (page := pages.get(record.snapshot_id)) is not None
+                   and page.validate(Span.from_evidence(record)) for record in records)
+
+    def _decision(self, review, pages, reply, publication):
+        accepted = self._accepted
+        selected = review.selected
+        if accepted is not None or (reply is not None and reply.action == "confirm"):
+            if accepted is None:
+                posted = publication.posted
+                chosen = next(item for item in posted.candidates if item.candidate_id == reply.candidate_id)
+                records = tuple(item for item in posted.evidence if item.evidence_id in chosen.evidence_ids)
+                key = publication.draft.keys[chosen.candidate_id]
+            else:
+                records, key = accepted.records, accepted.key
+            candidate = self._candidate(review, pages, key)
+            if (candidate is not None and not candidate.contradiction and not review.foreign_exact
+                    and review.reason != "competing_email_owner"
+                    and (selected is None or selected.key == candidate.key)
+                    and self._current_records(pages, records)):
+                confirmed = tuple(Span.from_evidence(item) for item in records)
+                if accepted is None:
+                    membership = self._membership(MembershipStatus.VERIFIED, MembershipMethod.USER_CONFIRMED,
+                                                  "user_confirmed", records)
+                    accepted = _Accepted(publication, key, membership, records)
+                kept = tuple(dict.fromkeys((*confirmed, *(candidate.evidence if candidate.exact else ()))))
+                return _Decision(replace(review, status=MembershipStatus.VERIFIED, reason="user_confirmed"),
+                                 candidate, MembershipMethod.USER_CONFIRMED, kept, accepted)
+            if review.status != MembershipStatus.CONFLICT:
+                review = replace(review, status=MembershipStatus.UNVERIFIED, reason="confirmation_no_longer_supported",
+                                 evidence=(), offer_candidates=())
+            return _Decision(review, None, None, review.evidence, accepted)
+        if selected is not None:
+            return _Decision(review, selected, MembershipMethod.WEB_EXACT_EMAIL, review.evidence, None)
+        return _Decision(review, None, None, review.evidence, None)
+
+    def _membership(self, status, method, reason, evidence):
+        return Membership(subject_id=self._subject.subject_id, laboratory_id=self._approval.laboratory_id,
+                          status=status, method=method, reason=reason,
+                          evidence_ids=[item.evidence_id for item in evidence])
+
+    def _offer(self, review, pages):
+        candidates, records, keys = [], {}, {}
+        for candidate in review.offer_candidates:
+            key = self._identity(pages, candidate)
+            if key not in self._candidate_ids:
+                self._candidate_ids[key] = f"member_{uuid4().hex}"
+            candidate_id = self._candidate_ids[key]
+            keys[candidate_id] = key
+            refs = [self._evidence.record(span) for span in candidate.region.member_refs]
+            records.update((item.evidence_id, item) for item in refs)
+            label = self._subject.name + (f" ({candidate.region.role})" if candidate.region.role else "")
+            candidates.append(MemberCandidate(candidate_id=candidate_id, label=label,
+                                              evidence_ids=[item.evidence_id for item in refs]))
+        return MemberConfirmationOffer(
+            schema_version=_SCHEMA, request_id=self._approval.request_id, subject_id=self._subject.subject_id,
+            laboratory_id=self._approval.laboratory_id, candidates=candidates, evidence=list(records.values()),
+        ), keys
+
+    def _owned(self, pages, decision):
+        return tuple(region for region in resolve_ownership(decision.selected, pages)
+                     if all(pages.get(span.snapshot_id) is not None and pages[span.snapshot_id].validate(span)
+                            for span in region.ownership_refs)
+                     and all(validate_region_evidence(pages[region.snapshot_id], region, span)
+                             for span in region.direct_refs))
+
+    def owned_regions(self) -> dict[str, OwnedRegion]:
+        """ST4 input, derived again from the current store without advancing exploration."""
+        if self._published is not None:
+            return {}
+        pages = self._pages()
+        review = self._review(pages, self._rejected)
+        decision = self._decision(review, pages, None, None)
+        return {self._ownership_ids[key]: region for region in self._owned(pages, decision)
+                if (key := (region.snapshot_id, region.root)) in self._ownership_ids}
+
+    def check_region_evidence(self, ownership_id: str, span: Span) -> bool:
+        """Revalidate a proposed ST4 citation against an existing ownership ID."""
+        region = self.owned_regions().get(ownership_id)
+        page = self._pages().get(span.snapshot_id)
+        return region is not None and page is not None and validate_region_evidence(page, region, span)
+
+    def _response(self, decision, pages):
+        review = decision.review
+        records = [self._evidence.record(span) for span in decision.evidence]
+        membership = self._membership(review.status, decision.method, review.reason, records)
+        entities = [
+            Entity(entity_id=self._subject.subject_id, kind=EntityKind.SUBJECT, label=self._subject.name),
+            Entity(entity_id=self._approval.laboratory_id, kind=EntityKind.LABORATORY,
+                   label=review.laboratory_name or "승인된 연구실"),
+        ]
+        relations = []
+        if decision.selected is not None:
+            relations.append(VerifiedRelation(
+                relation_id=self._membership_relation_id, kind=RelationKind.MEMBER_OF,
+                from_id=membership.subject_id, to_id=membership.laboratory_id, evidence_ids=membership.evidence_ids,
+            ))
+        ownerships = []
+        published = {item.evidence_id: item for item in records}
+        for region in self._owned(pages, decision):
+            key = (region.snapshot_id, region.root)
+            if key not in self._ownership_ids:
+                self._ownership_ids[key] = f"ownership_{uuid4().hex}"
+            proof = [self._evidence.record(span) for span in region.ownership_refs]
+            direct = [self._evidence.record(span) for span in region.direct_refs]
+            published.update((item.evidence_id, item) for item in (*proof, *direct))
+            ownerships.append(ProfileOwnership(
+                ownership_id=self._ownership_ids[key], subject_id=membership.subject_id,
+                snapshot_id=region.snapshot_id, region_block_id=region.root,
+                evidence_ids=[item.evidence_id for item in proof],
+                region_evidence_ids=[item.evidence_id for item in direct],
+            ))
+        context = ContextBundle(entities=entities, membership=membership, evidence=list(published.values()),
+                                relations=relations, ownerships=ownerships)
+        offer, keys = self._offer(review, pages) if review.status == MembershipStatus.NEEDS_CONFIRMATION else (None, {})
+        return _Draft(ProfilingResponse(schema_version=_SCHEMA, request_id=self._approval.request_id,
+                                        status=profiling_status(context, []), context=context, candidate_offer=offer),
+                      keys)
+
+
+def run_profiling_v03(request: ProfilingRequest, *, state: ProfilingState) -> ProfilingResponse:
+    """Resolve from the current acquired documents without advancing Explorer."""
+    request = ProfilingRequest.model_validate(request)
+    state._check_request(request)
+    pages = state._pages()
+    rejected = state._rejected.copy()
+    reply, publication = request.confirmation_response, state._published
+    if publication is not None and (reply is None or reply.action == "defer"):
+        review = state._review(pages, rejected)
+        pending = publication.draft.response
+        eligible_keys = {state._identity(pages, item) for item in review.offer_candidates}
+        if (set(publication.draft.keys.values()) <= eligible_keys
+                and state._current_records(pages, publication.posted.evidence)):
+            pending.validate_against(request)
+            if reply is not None:
+                state._responses.append((publication, reply))
+            return pending.model_copy(deep=True)
+        limited = replace(review, status=MembershipStatus.UNVERIFIED, reason="offer_no_longer_supported",
+                          evidence=(), offer_candidates=())
+        decision = _Decision(limited, None, None, (), None)
+    else:
+        if reply is not None and reply.action == "reject":
+            key = publication.draft.keys[reply.candidate_id]
+            before = state._review(pages, rejected)
+            candidate = state._candidate(before, pages, key)
+            signatures = state._exact_signatures(pages, candidate) if candidate is not None else frozenset()
+            rejected[key] = _Rejection(state.exploration.documents.acquired_snapshot_ids(), signatures)
+        decision = state._decision(state._review(pages, rejected), pages, reply, publication)
+
+    draft = state._response(decision, pages)
+    response = draft.response
+    response.validate_against(request)
+    _, current_snapshots = state.exploration.documents.metadata()
+    response.context.validate_against(request.subject, request.approval, current_snapshots)
+    current_pages = state._pages()
+    offered = response.candidate_offer.evidence if response.candidate_offer else []
+    if not state._current_records(current_pages, (*response.context.evidence, *offered)):
+        raise ValueError("Profiling output lost its original evidence")
+    state._accepted = decision.accepted
+    state._rejected = rejected
+    state._draft = draft
+    if reply is not None:
+        state._responses.append((publication, reply))
+    if reply is not None or publication is not None:
+        state._published = None
+    return response.model_copy(deep=True)
+
+
+@dataclass(frozen=True)
+class ProfilingAdvance:
+    """Internal progress. A missing response means the same session can continue."""
+
+    purpose: ExplorationPurpose
+    response: ProfilingResponse | None = None
+    exploration: ExplorationProgress | None = None
+    retry_after_seconds: float | None = None
+    profile_link_context_unavailable: bool = False
+
+
+def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse | None = None) -> ProfilingAdvance:
+    """Advance one bounded batch or produce B's final response/confirmation offer."""
+    membership = ExplorationPurpose.MEMBERSHIP
+    personal = ExplorationPurpose.PERSONAL_CONTEXT
+    if reply is not None or state._published is not None:
+        response = run_profiling_v03(state.request(reply), state=state)
+        if (reply is None or reply.action != "confirm"
+                or response.context.membership.status != MembershipStatus.VERIFIED):
+            return ProfilingAdvance(membership, response, state._progress)
+
+    def inspect():
+        pages = state._pages()
+        review = state._review(pages, state._rejected)
+        decision = state._decision(review, pages, None, None)
+        purpose = personal if decision.selected is not None else membership
+        links = [link for link in review.links
+                 if decision.selected is None or link.origin.key == decision.selected.key]
+        return purpose, decision, links, pages
+
+    def result(purpose, *, response=None, retry=None, links=()):
+        return ProfilingAdvance(purpose, response, state._progress, retry,
+                                any(link.observation.context_unavailable for link in links))
+
+    purpose, decision, links, pages = inspect()
+    pending = [link for link in links if link.observation.pending]
+    progress = state._progress
+    scan_roster = (purpose == membership and not decision.review.candidates and state._accepted is None
+                   and (progress is None or progress.purpose == membership and progress.purpose_pending))
+    if (pending or scan_roster) and (progress is None or state.exploration.can_advance):
+        if (delay := state.exploration.pacing_delay) is not None:
+            return result(purpose, retry=delay, links=links)
+        # Once a candidate is grounded, use only targeted batches. A new
+        # purpose needs its own context suggestion for an uncertain link.
+        options = [
+            state._inspect(pages, link.ref, link.origin.name_refs[0]
+                           if len(link.origin.name_refs) == 1 else None, purpose)
+            for link in pending
+        ]
+        preferred = tuple(link.ref for link, option in zip(pending, options, strict=True)
+                          if option is not None and option.pending)
+        suggestions = tuple(dict.fromkeys(option.suggestion for option in options
+                                          if option is not None and option.suggestion is not None))
+        if preferred or scan_roster:
+            state._progress = state.exploration.advance(
+                state.exploration_request(purpose), max_candidates=1, preferred_links=preferred,
+                context_links=suggestions, only_preferred=not scan_roster,
+            )
+            purpose, decision, links, pages = inspect()
+            if (state._progress.retry_after_seconds is not None
+                    or any(link.observation.pending for link in links)
+                    or (purpose == membership and not decision.review.candidates
+                        and state._progress.purpose_pending)):
+                return result(purpose, retry=state._progress.retry_after_seconds, links=links)
+    return result(purpose, response=run_profiling_v03(state.request(), state=state), links=links)

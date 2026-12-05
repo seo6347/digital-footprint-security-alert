@@ -229,6 +229,21 @@ class Frontier:
         classification = self._classifications.get(reference)
         return classification is not None and classification.uncertain
 
+    def observation(self, reference, source_id, url, purpose):
+        """Classify a specific current observation, independently of other paths."""
+        depth = self._source_depths.get(source_id)
+        classification = self._classifications.get(reference)
+        if (depth is None or depth >= self._max_depth or classification is None
+                or classification.unrelated or self.blocked(url)):
+            return None
+        node = Candidate(url, depth + 1, set(classification.roles), classification.uncertain,
+                         set(self._contexts.get(reference, ())))
+        if node.priority(purpose, False) is not None:
+            return "eligible"
+        if classification.uncertain:
+            return "uncertain"
+        return None
+
     def add_context(self, purpose, references):
         if references:
             for reference in references:
@@ -296,6 +311,7 @@ class Frontier:
 
     def _refresh(self):
         source_depths, self._supported_redirects = self._reachable_sources()
+        self._source_depths = source_depths
         self.hidden_sources.clear()
         self.hidden_sources.update(self._links.keys() - source_depths.keys())
         self.nodes = {}
