@@ -88,6 +88,12 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `frontend/` | 기존 Web UI — 정유채 담당 | 🟡 |
 | `src/dfsa/modules/risk/`             | Module C 구현 위치 — 강영림 담당                         | 🟡       |
 | `src/dfsa/modules/risk/analysis.py` | Module C v0.2 분석 진입점 (`run_analysis`) — 강영림 담당 | 🟡       |
+| `src/dfsa/modules/risk/analysis_v03.py` | Module C v0.3 분석 진입점 (`run_analysis`) — 강영림 담당 | 🟡 |
+| `src/dfsa/modules/risk/profile_v03.py` | 검증된 개인 프로필 및 기관 문맥 생성 | 🟡 |
+| `src/dfsa/modules/risk/graph_v03.py` | VerifiedRelation 기반 관계 그래프 생성 | 🟡 |
+| `src/dfsa/modules/risk/rules_v03.py` | 개인 Claim·Relation 기반 Rule Matching | 🟡 |
+| `src/dfsa/modules/risk/awareness_v03.py` | 근거 참조 기반 보안 위험 설명 | 🟡 |
+| `src/dfsa/modules/risk/recommendations_v03.py` | 개인화 및 일반 보안 대응 방안 생성 | 🟡 |
 | `src/dfsa/service/`                  | 서동균 담당 상위 Pipeline service                         | 🟡       |
 | `src/dfsa/service/__init__.py`       | Public `run_pipeline` import 진입점                      | 🟡       |
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |
