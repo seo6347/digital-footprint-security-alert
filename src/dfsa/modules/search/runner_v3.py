@@ -38,6 +38,30 @@ CONFIRMED_LAB_HOSTS: set[str] = {
     "adsl.ssu.ac.kr",
 }
 
+# 연구실 후보로 인정하지 않을 외부 서비스/일반 호스트 접미사·정확 일치
+_NON_LAB_HOSTS = {
+    "github.com",
+    "www.github.com",
+    "gist.github.com",
+    "gitlab.com",
+    "www.gitlab.com",
+    "bitbucket.org",
+    "linkedin.com",
+    "www.linkedin.com",
+    "kr.linkedin.com",
+    "scholar.google.com",
+    "orcid.org",
+    "researchgate.net",
+    "www.researchgate.net",
+    "medium.com",
+    "velog.io",
+    "tistory.com",
+    "blog.naver.com",
+    "cafe.naver.com",
+    "youtube.com",
+    "www.youtube.com",
+}
+
 # 여러 연구실이 모여 있는 컨테이너 경로 (하위 첫 세그먼트까지 개별 연구실 단위로 구분)
 _LAB_CONTAINER_SEGMENTS = {
     "lab",
@@ -137,9 +161,18 @@ def _extract_provider_rank(item: object, fallback_rank: int) -> int:
     return max(1, fallback_rank)
 
 
-def _is_dedicated_lab_host(host: str) -> bool:
+def _is_blocked_non_lab_host(host: str) -> bool:
     lowered = host.lower()
     if lowered == "serpapi.com" or lowered.endswith(".serpapi.com"):
+        return True
+    if lowered in _NON_LAB_HOSTS:
+        return True
+    return any(lowered.endswith(f".{blocked}") for blocked in _NON_LAB_HOSTS)
+
+
+def _is_dedicated_lab_host(host: str) -> bool:
+    lowered = host.lower()
+    if _is_blocked_non_lab_host(lowered):
         return False
     if lowered in CONFIRMED_LAB_HOSTS:
         return True
@@ -153,12 +186,21 @@ def _is_dedicated_lab_host(host: str) -> bool:
     return any(tok in first_label for tok in lab_tokens)
 
 
+def _has_lab_path_evidence(segment: str) -> bool:
+    lowered = segment.lower()
+    if lowered in _LAB_CONTAINER_SEGMENTS:
+        return True
+    tokens = ("lab", "labs", "ai", "ml", "nlp", "cv", "sec", "sys", "net", "db", "hci", "soft", "adsl")
+    return any(tok in lowered for tok in tokens)
+
+
 def _derive_candidate_scope_url(normalized_url: str) -> str | None:
     """Derive a clean HTTPS lab main_url conservatively.
 
     - Confirmed/dedicated lab hosts (such as adsl.ssu.ac.kr) map to host root '/'.
     - Lab container paths (such as /labs/alpha/ vs /labs/beta/) preserve distinct lab roots.
-    - Ambiguous URLs return None so SearchResult is kept for direct URL approval.
+    - Non-lab hosts (e.g., GitHub, LinkedIn) or ambiguous paths return None so
+      SearchResult is still preserved for direct URL approval flows.
     """
     try:
         host, path, _ = _site_parts(normalized_url, scope=False, allow_http=True)
@@ -166,16 +208,17 @@ def _derive_candidate_scope_url(normalized_url: str) -> str | None:
         return None
 
     lower_host = host.lower()
-    if lower_host == "serpapi.com" or lower_host.endswith(".serpapi.com"):
+    if _is_blocked_non_lab_host(lower_host):
         return None
 
     is_ambiguous_host = lower_host.startswith(_AMBIGUOUS_HOST_PREFIXES)
     raw_segments = [seg for seg in path.split("/") if seg]
 
     if not raw_segments:
-        if is_ambiguous_host and lower_host not in CONFIRMED_LAB_HOSTS:
+        if lower_host in CONFIRMED_LAB_HOSTS or _is_dedicated_lab_host(lower_host):
+            scope_path = "/"
+        else:
             return None
-        scope_path = "/"
     else:
         last_lower = raw_segments[-1].lower()
         dir_segments = (
@@ -193,16 +236,16 @@ def _derive_candidate_scope_url(normalized_url: str) -> str | None:
                 return None
 
             if first_lower in _LAB_CONTAINER_SEGMENTS:
-                # /labs/alpha/people/ -> /labs/alpha/ 까지만 보존해 다른 연구실(/labs/beta/)과 구분
                 if len(dir_segments) < 2:
                     return None
                 second_lower = dir_segments[1].lower()
                 if second_lower in _SUBSECTION_SEGMENTS:
                     return None
                 scope_path = f"/{dir_segments[0]}/{dir_segments[1]}/"
-            else:
-                # 공용 도메인의 단일 연구실/그룹 세그먼트(/adsl/people/ -> /adsl/)
+            elif _has_lab_path_evidence(dir_segments[0]):
                 scope_path = f"/{dir_segments[0]}/"
+            else:
+                return None
 
     candidate_url = urlunsplit(("https", lower_host, scope_path, "", ""))
     try:

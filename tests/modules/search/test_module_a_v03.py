@@ -33,17 +33,19 @@ def test_discovery_adsl_host_and_distinct_lab_paths(mock_provider_cls):
             SimpleNamespace(url="https://adsl.ssu.ac.kr/research/topics.html", provider_rank=2),
             SimpleNamespace(url="https://univ.example.org/labs/alpha/people/", provider_rank=3),
             SimpleNamespace(url="https://univ.example.org/labs/beta/research/", provider_rank=4),
-            SimpleNamespace(url="http://serpapi.com/search?q=external", provider_rank=5),
+            SimpleNamespace(url="https://github.com/sample-user/repo", provider_rank=5),
+            SimpleNamespace(url="https://www.linkedin.com/in/sample-profile", provider_rank=6),
+            SimpleNamespace(url="https://example.org/articles/post-1.html", provider_rank=7),
         ],
         [
-            SimpleNamespace(url="https://adsl.ssu.ac.kr/people/members.html", provider_rank=6),
+            SimpleNamespace(url="https://adsl.ssu.ac.kr/people/members.html", provider_rank=8),
         ],
     ]
 
     req = DiscoveryRequest(
         schema_version="v0.3",
         request_id="req_adsl_and_labs_001",
-        name="서동균",
+        name="김도현",
         official_organization="숭실대학교",
         verified_abbreviation="숭실대",
     )
@@ -52,9 +54,15 @@ def test_discovery_adsl_host_and_distinct_lab_paths(mock_provider_cls):
     assert report.status == DiscoveryStatus.SUCCESS
     assert report.outcome == Discoverability.FOUND
     assert len(report.queries) == 2
-    assert len(report.results) == 5
-    assert [r.provider_rank for r in report.results[0].discovered_by] == [1, 6]
+    assert len(report.results) == 7
+    assert [r.provider_rank for r in report.results[0].discovered_by] == [1, 8]
     assert {r.query_id for r in report.results[0].discovered_by} == {"q_1", "q_2"}
+
+    # GitHub, LinkedIn, 근거 없는 일반 경로는 results에는 남지만 candidates에는 생성되지 않음
+    result_urls = [res.url for res in report.results]
+    assert "https://github.com/sample-user/repo" in result_urls
+    assert "https://www.linkedin.com/in/sample-profile" in result_urls
+    assert "https://example.org/articles/post-1.html" in result_urls
 
     main_urls = [cand.main_url for cand in report.candidates]
     assert "https://adsl.ssu.ac.kr/" in main_urls
@@ -73,6 +81,7 @@ def test_discovery_ambiguous_url_preserves_result_without_forcing_candidate(mock
     mock_provider_cls.return_value = provider
     provider.search.return_value = [
         SimpleNamespace(url="https://www.example.org/", provider_rank=1),
+        SimpleNamespace(url="https://github.com/sample-org", provider_rank=2),
     ]
 
     req = DiscoveryRequest(
@@ -85,8 +94,7 @@ def test_discovery_ambiguous_url_preserves_result_without_forcing_candidate(mock
 
     assert report.status == DiscoveryStatus.SUCCESS
     assert report.outcome == Discoverability.NOT_FOUND
-    assert len(report.results) == 1
-    assert report.results[0].url == "https://www.example.org/"
+    assert len(report.results) == 2
     assert report.candidates == []
 
 
