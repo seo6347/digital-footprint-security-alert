@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from html import unescape
 from html.parser import HTMLParser
 
-from dfsa._documents import ParsedBlock, ParsedDocument, ParsedLink, ParsedMetadata, ParsedText
+from dfsa._documents import DOMNode, ParsedBlock, ParsedDocument, ParsedLink, ParsedMetadata, ParsedText, SyntheticDOM
 from dfsa.contracts.common import ErrorDetail
 
 from ._types import FetchedHTML, ParseError, ParseFailure
@@ -31,6 +31,10 @@ from ._types import FetchedHTML, ParseError, ParseFailure
 _CODECS = {"utf-8", "utf-8-sig", "ascii", "euc_kr", "cp949", "iso8859-1", "cp1252"}
 _VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 _SKIP = {"script", "style", "template", "svg", "canvas"}
+_DOM_INACTIVE = _SKIP | {
+    "head", "iframe", "frame", "frameset", "object", "embed", "noscript", "slot",
+    "input", "textarea", "select", "option", "button",
+}
 _BLOCK = set((
     "html body address article aside blockquote div dl dt dd fieldset figcaption "
     "figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section "
@@ -110,7 +114,7 @@ def _decode(fetched: FetchedHTML) -> tuple[str, str]:
 
 
 class _DocumentParser(HTMLParser):
-    def __init__(self, html: str, *, evidence_tags: bool = False):
+    def __init__(self, html: str, *, evidence_tags: bool = False, visibility: tuple[DOMNode, ...] | None = None):
         super().__init__(convert_charrefs=False)
         self.html = html
         self.line_starts = [0] + [m.end() for m in re.finditer("\n", html)]
@@ -123,9 +127,29 @@ class _DocumentParser(HTMLParser):
         self.image_tags = {}
         self.link_images = {}
         self.inline_excluded_texts = set()
-        # Frames: tag, inherited block id, excluded, title, link draft.
+        # Frames: tag, inherited block id, excluded, title, link draft, element offset.
         self.stack = []
         self.titles = []
+        self.visibility = visibility
+        self.node_index = 0
+
+    def _visible_node(self, start, end, tag, value, excluded):
+        if self.node_index >= len(self.visibility):
+            raise ValueError("Missing DOM visibility record")
+        record = self.visibility[self.node_index]
+        self.node_index += 1
+        parent = self.stack[-1][5] if self.stack else None
+        if (type(record) is not DOMNode or type(record.visible) is not bool
+                or type(record.start) is not int or type(record.end) is not int
+                or (record.parent_start is not None and type(record.parent_start) is not int)
+                or record != DOMNode(start, end, parent, tag, value, record.visible)
+                or (record.visible and excluded)):
+            raise ValueError("DOM visibility disagrees with the serialized node")
+        return record.visible
+
+    def check_visibility(self):
+        if self.visibility is not None and (self.node_index != len(self.visibility) or self.stack):
+            raise ValueError("Incomplete or unsupported DOM structure")
 
     def _close(self, index):
         del self.stack[index:]
@@ -162,6 +186,17 @@ class _DocumentParser(HTMLParser):
         parent = self.stack[-1] if self.stack else None
         values = dict(attrs)
         excluded = excluded or tag in _SKIP or "hidden" in values or (values.get("aria-hidden") or "").lower() == "true"
+        start = None
+        if self.visibility is not None:
+            start, end = self._tag_span()
+            style = re.sub(r"\s+", "", (values.get("style") or "").casefold())
+            excluded = (excluded or tag in _DOM_INACTIVE or "inert" in values
+                        or (tag == "details" and "open" not in values)
+                        or any(part.removesuffix("!important") in {
+                            "display:none", "visibility:hidden", "visibility:collapse", "opacity:0",
+                            "content-visibility:hidden",
+                        } for part in style.split(";")))
+            excluded = not self._visible_node(start, end, tag, self.html[start:end], excluded)
         in_title = tag == "title" or bool(parent and parent[3])
         if tag == "title" and not excluded:
             self.titles.append([])
@@ -185,7 +220,7 @@ class _DocumentParser(HTMLParser):
                     alts = tuple(value for key, value in attrs if key == "alt")
                     self.link_images.setdefault(id(frame[4]), []).append(alts)
         if tag not in _VOID:
-            self.stack.append((tag, block, excluded, in_title, link))
+            self.stack.append((tag, block, excluded, in_title, link, start))
 
     def _tag_span(self):
         line, column = self.getpos()
@@ -204,6 +239,8 @@ class _DocumentParser(HTMLParser):
 
     def handle_endtag(self, tag):
         for i in range(len(self.stack) - 1, -1, -1):
+            if self.visibility is not None and i != len(self.stack) - 1:
+                raise ValueError("DOM closing tag does not match the serialized tree")
             # An end tag inside an inert/hidden subtree cannot close its visible
             # ancestor and accidentally expose the remaining excluded content.
             if self.stack[-1][2] and not self.stack[i][2]:
@@ -211,9 +248,17 @@ class _DocumentParser(HTMLParser):
             if self.stack[i][0] == tag:
                 self._close(i)
                 return
+        if self.visibility is not None and tag not in _VOID:
+            raise ValueError("Unexpected DOM closing tag")
 
     def _text(self, source: str, *, reference: bool = False):
         raw = unescape(source) if reference else source
+        line, column = self.getpos()
+        start = self.line_starts[line - 1] + column
+        if self.visibility is not None and not self._visible_node(
+            start, start + len(source), None, raw, bool(self.stack and self.stack[-1][2]),
+        ):
+            return
         if self.stack and self.stack[-1][2]:
             return
         if self.stack and self.stack[-1][3]:
@@ -223,8 +268,6 @@ class _DocumentParser(HTMLParser):
             self._close(-1)
         if any(frame[0] == "head" for frame in self.stack):
             return
-        line, column = self.getpos()
-        start = self.line_starts[line - 1] + column
         block = self.stack[-1][1] if self.stack else 0
         index = len(self.texts)
         self.texts.append(ParsedText(block, raw, _normalize(raw), start, start + len(source)))
@@ -263,12 +306,15 @@ class _OriginalEvidenceTags:
     inline_excluded_texts: frozenset[int]
 
 
-def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
+def original_evidence_tags(
+    document: ParsedDocument, *, visibility: tuple[DOMNode, ...] | None = None,
+) -> _OriginalEvidenceTags:
     """Check original anchors, image tags, and block/text structure for Module B."""
-    parser = _DocumentParser(document.html_text, evidence_tags=True)
+    parser = _DocumentParser(document.html_text, evidence_tags=True, visibility=visibility)
     try:
         parser.feed(document.html_text)
         parser.close()
+        parser.check_visibility()
     except (_Problem, ValueError, AssertionError):
         return _OriginalEvidenceTags({}, {}, {}, False, frozenset())
     links, images, alts = {}, {}, {}
@@ -283,8 +329,32 @@ def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
         if block < len(document.blocks) and document.blocks[block] == parser.blocks[block]:
             images[block] = span
     structure_matches = document.blocks == tuple(parser.blocks) and document.texts == tuple(parser.texts)
+    if visibility is not None:
+        structure_matches = (structure_matches and document.links == tuple(parser.parsed_links())
+                             and document.metadata == tuple(parser.metadata)
+                             and document.title == ("".join(parser.titles[0]) if parser.titles else None))
     return _OriginalEvidenceTags(links, images, alts, structure_matches,
                                  frozenset(parser.inline_excluded_texts))
+
+
+def parse_synthetic_dom(capture: SyntheticDOM, parent: ParsedDocument, *, max_bytes: int) -> ParsedDocument:
+    """Parse only validated public nodes, using offsets in the unchanged serialization."""
+    if (type(capture) is not SyntheticDOM or type(capture.html) is not str or type(capture.nodes) is not tuple
+            or len(capture.html) > max_bytes or len(capture.nodes) > 100_000
+            or "\x00" in capture.html or "\ufffd" in capture.html or len(capture.html.encode("utf-8")) > max_bytes):
+        raise ValueError("Invalid or oversized synthetic DOM")
+    parser = _DocumentParser(capture.html, visibility=capture.nodes)
+    try:
+        parser.feed(capture.html)
+        parser.close()
+        parser.check_visibility()
+    except (_Problem, AssertionError) as exc:
+        raise ValueError("Malformed synthetic DOM") from exc
+    return ParsedDocument(
+        parent.source_id, parent.original_url, parent.final_url, "utf-8", capture.html,
+        "".join(parser.titles[0]) if parser.titles else None,
+        tuple(parser.metadata), tuple(parser.blocks), tuple(parser.texts), tuple(parser.parsed_links()),
+    )
 
 
 def parse_html(fetched: FetchedHTML) -> ParsedDocument | ParseFailure:

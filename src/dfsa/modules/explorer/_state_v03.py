@@ -1,5 +1,7 @@
 """Request-local storage and accounting for the v0.3 Explorer."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from contextlib import contextmanager
 from copy import deepcopy
@@ -9,10 +11,12 @@ from math import isfinite
 from types import MappingProxyType
 from typing import Literal
 
-from dfsa._documents import DocumentSnapshot, ParsedLink
+from dfsa._documents import DocumentSnapshot, ParsedLink, SnapshotReference
 from dfsa.contracts.v03 import ExplorationPurpose, SnapshotRef, SourceRef
+from dfsa.contracts.v03.common import utc_instant
 
-from .provenance import VerifiedHTTPSnapshot, check_snapshot_reference
+from .parsing import original_evidence_tags
+from .provenance import VerifiedHTTPSnapshot, _has_intact_snapshot, check_snapshot_reference
 
 StopReason = Literal["frontier_exhausted", "budget_exhausted", "policy_blocked", "technical_failure"]
 
@@ -58,7 +62,7 @@ class LinkRef:
 
 @dataclass(frozen=True)
 class CapturedDocument:
-    verified: VerifiedHTTPSnapshot
+    verified: VerifiedHTTPSnapshot | CheckedDOMSnapshot
     captured_at: datetime
 
     @property
@@ -72,6 +76,21 @@ class _CheckedSnapshot(VerifiedHTTPSnapshot):
     def check_text(self, reference):
         # A reader can change its detached copy after it left the store.
         return check_snapshot_reference(self.snapshot, reference, provenance_version=self._provenance_version)
+
+
+@dataclass(frozen=True)
+class CheckedDOMSnapshot:
+    snapshot: DocumentSnapshot
+
+    def __post_init__(self):
+        capture = self.snapshot.synthetic_dom
+        if (self.snapshot.method != "rendered_dom" or capture is None
+                or not _has_intact_snapshot(self.snapshot, "v0.3")
+                or not original_evidence_tags(self.snapshot.document, visibility=capture.nodes).structure_matches):
+            raise ValueError("Expected an intact synthetic DOM and visibility record")
+
+    def check_text(self, reference: SnapshotReference) -> bool:
+        return check_snapshot_reference(self.snapshot, reference, provenance_version="v0.3")
 
 
 class _DocumentView(Mapping[str, CapturedDocument]):
@@ -103,9 +122,11 @@ class _DocumentView(Mapping[str, CapturedDocument]):
 class DocumentStore:
     """Request-local snapshots with detached reads and a private write boundary."""
 
-    def __init__(self, restricted_sources):
+    def __init__(self, restricted_sources, *, approved_at=None):
+        self._approved_at = approved_at
         self._sources = {}
         self._snapshots = {}
+        self._rendered = {}
         self._source_view = _DocumentView(self._sources, restricted_sources)
         self._snapshot_view = _DocumentView(self._snapshots, restricted_sources)
 
@@ -118,13 +139,38 @@ class DocumentStore:
         return MappingProxyType(self._snapshot_view)
 
     def _register(self, snapshot: DocumentSnapshot, captured_at: datetime, *, check_deadline):
-        record = CapturedDocument(_CheckedSnapshot(deepcopy(snapshot)), captured_at)
-        stored = record.snapshot
-        if stored.source_id in self._sources or stored.snapshot_id in self._snapshots:
+        if (captured_at.utcoffset() is None or (self._approved_at is not None
+                and utc_instant(captured_at) < utc_instant(self._approved_at))):
+            raise ValueError("Invalid snapshot capture time")
+        stored = deepcopy(snapshot)
+        if stored.method == "http_html":
+            record = CapturedDocument(_CheckedSnapshot(stored), captured_at)
+            if stored.source_id in self._sources:
+                raise ValueError("Document source or snapshot is already registered")
+        else:
+            try:
+                parent = self._source_view._lookup(stored.source_id)
+            except KeyError:
+                raise ValueError("DOM requires a current HTTP source") from None
+            if (stored.source_id in self._rendered or stored.parent_http_snapshot_id != parent.snapshot.snapshot_id
+                    or stored.document.original_url != parent.snapshot.document.original_url
+                    or stored.final_url != parent.snapshot.final_url
+                    or not _has_intact_snapshot(parent.snapshot, "v0.3")
+                    or utc_instant(captured_at) < utc_instant(parent.captured_at)):
+                raise ValueError("DOM must correspond to its current HTTP parent and capture time")
+            record = CapturedDocument(CheckedDOMSnapshot(stored), captured_at)
+        if snapshot.snapshot_id in self._snapshots:
             raise ValueError("Document source or snapshot is already registered")
         check_deadline()
-        self._sources[stored.source_id] = record
+        if stored.method == "http_html":
+            self._sources[stored.source_id] = record
+        else:
+            self._rendered[stored.source_id] = stored.snapshot_id
         self._snapshots[stored.snapshot_id] = record
+
+    def rendered_id(self, source_id: str) -> str | None:
+        snapshot_id = self._rendered.get(source_id)
+        return snapshot_id if snapshot_id in self._snapshot_view else None
 
     def _link_record(self, ref):
         if type(ref) is not LinkRef or not isinstance(ref.snapshot_id, str) or type(ref.link_index) is not int:
@@ -151,7 +197,7 @@ class DocumentStore:
              for key, record in self._source_view._visible()],
             [SnapshotRef(
                 snapshot_id=key, source_id=record.snapshot.source_id, method=record.snapshot.method,
-                captured_at=record.captured_at,
+                captured_at=record.captured_at, parent_snapshot_id=record.snapshot.parent_http_snapshot_id,
             ) for key, record in self._snapshot_view._visible()],
         )
 

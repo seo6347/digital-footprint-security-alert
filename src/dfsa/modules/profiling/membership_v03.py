@@ -1,6 +1,6 @@
 """Resolve present laboratory membership from bounded original regions."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 import re
@@ -94,6 +94,8 @@ class ProfileLink:
     href: Span
     destination: PersonRegion | None
     observation: ObservedDestination
+    owner_conflict: bool = False
+    reviewable_destination: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class Candidate:
     evidence: tuple[Span, ...]
     exact: tuple[Address, ...] = field(repr=False)
     contradiction: str | None
+    additional_regions: tuple[PersonRegion, ...] = ()
 
     @property
     def key(self) -> RegionKey:
@@ -462,32 +465,38 @@ def _publishable(refs):
     return bool(refs) and all(not contains_contact(ref.quote) for ref in refs)
 
 
+def _profile_hrefs(page, region, has_base):
+    for index, href in page.hrefs.items():
+        if href.block_id not in region.blocks:
+            continue
+        link = page.document.links[index]
+        if has_base and not re.match(r"https://", link.href, re.I):
+            continue
+        if contains_contact(unquote(href.quote)):
+            continue
+        try:
+            if urlsplit(link.href).scheme not in {"", "https"}:
+                continue
+        except ValueError:
+            continue
+        label = _normalize(link.text)
+        if (label in region.names or _PROFILE_LINK.fullmatch(label)
+                or (set(link.text_indices) & {ref.text_id for ref in region.name_refs}
+                    and identity._name_pair(link.text))):
+            yield index, href
+
+
 def _linked_profiles(pages, targets, regions, inspect, lab, organization):
     if inspect is None:
         return ()
     links = []
     incoming = defaultdict(set)
     for page in pages.values():
+        if page.snapshot.method != "http_html":
+            continue
         has_base = re.search(r"<base\b", page.document.html_text, re.I) is not None
         for region in regions[page.snapshot.snapshot_id]:
-            for index, href in page.hrefs.items():
-                if href.block_id not in region.blocks:
-                    continue
-                link = page.document.links[index]
-                if has_base and not re.match(r"https://", link.href, re.I):
-                    continue
-                if contains_contact(unquote(href.quote)):
-                    continue
-                try:
-                    if urlsplit(link.href).scheme not in {"", "https"}:
-                        continue
-                except ValueError:
-                    continue
-                label = _normalize(link.text)
-                if (label not in region.names and not _PROFILE_LINK.fullmatch(label)
-                        and not (set(link.text_indices) & {ref.text_id for ref in region.name_refs}
-                                 and identity._name_pair(link.text))):
-                    continue
+            for index, href in _profile_hrefs(page, region, has_base):
                 ref = LinkRef(page.snapshot.snapshot_id, index)
                 anchor = region.name_refs[0] if len(region.name_refs) == 1 else None
                 observation = inspect(ref, anchor)
@@ -500,15 +509,85 @@ def _linked_profiles(pages, targets, regions, inspect, lab, organization):
     for region, ref, href, observation in links:
         if region.key not in targets:
             continue
-        destination = None
-        if observation.snapshot_id and incoming[observation.snapshot_id] == {region.key}:
-            local = [entry for entry in regions.get(observation.snapshot_id, ()) if entry.heading_level in {1, 2}]
-            local = [entry for entry in local if entry.heading_level == 1] or local
-            if len(local) == 1 and local[0].names & region.names:
-                destination = _profile_contact_region(pages[observation.snapshot_id], local[0],
-                                                      regions[observation.snapshot_id], lab, organization)
-        output.append(ProfileLink(region, ref, href, destination, observation))
+        destinations = []
+        owner_conflict = False
+        reviewable = bool(observation.snapshot_id and incoming[observation.snapshot_id] == {region.key})
+        if reviewable:
+            owners = []
+            for sid in (observation.snapshot_id, observation.dom_snapshot_id):
+                local = [entry for entry in regions.get(sid, ()) if entry.heading_level in {1, 2}]
+                local = [entry for entry in local if entry.heading_level == 1] or local
+                if len(local) == 1:
+                    owners.append(local[0])
+            if len(owners) == 2 and not owners[0].names & owners[1].names:
+                owner_conflict = any(owner.names & region.names for owner in owners)
+            for owner in owners:
+                sid = owner.key[0]
+                if not owner_conflict and owner.names & region.names:
+                    destinations.append(_profile_contact_region(pages[sid], owner, regions[sid], lab, organization))
+        output.extend(ProfileLink(region, ref, href, destination, observation, owner_conflict, reviewable)
+                      for destination in destinations or (None,))
     return tuple(output)
+
+
+def _representation_pairs(pages, regions, targets, links):
+    """Bind a visible DOM card to one HTTP card using a unique, shared anchor."""
+    observed_hrefs = defaultdict(set)
+    for link in links:
+        if link.observation.snapshot_id:
+            observed_hrefs[link.origin.key].add(link.href.quote)
+    paired = {}
+    for sid, dom in pages.items():
+        parent_id = dom.snapshot.parent_http_snapshot_id
+        if parent_id not in pages:
+            continue
+        http = pages[parent_id]
+        http_ids, dom_ids = _unique_ids(http), _unique_ids(dom)
+        http_has_base = re.search(r"<base\b", http.document.html_text, re.I) is not None
+        dom_has_base = re.search(r"<base\b", dom.document.html_text, re.I) is not None
+        dom_candidates = defaultdict(list)
+        for candidate in regions[sid]:
+            if candidate.affiliation or candidate.past or candidate.affiliation_conflict:
+                hrefs = {href.quote for _, href in _profile_hrefs(dom, candidate, dom_has_base)}
+                dom_candidates[candidate.names, candidate.role].append((candidate, hrefs))
+        options = defaultdict(list)
+        for original in regions[parent_id]:
+            original_ids = _region_ids(original, http_ids)
+            original_hrefs = {href.quote for _, href in _profile_hrefs(http, original, http_has_base)}
+            for candidate, dom_hrefs in dom_candidates[original.names, original.role]:
+                if original_hrefs and dom_hrefs and original_hrefs.isdisjoint(dom_hrefs):
+                    continue
+                shared_href = observed_hrefs.get(original.key, set()) & dom_hrefs
+                if original_ids & _region_ids(candidate, dom_ids) or shared_href:
+                    options[original.key].append(candidate)
+        matches = Counter(item.key for group in options.values() for item in group)
+        for key, group in options.items():
+            if key in targets and len(group) == 1 and matches[group[0].key] == 1:
+                paired[key] = group[0]
+    return paired
+
+
+def _unique_ids(page):
+    ids = {block.block_id: dict(block.attributes).get("id") for block in page.document.blocks}
+    counts = Counter(ids.values())
+    return {bid: value for bid, value in ids.items() if value and counts[value] == 1}
+
+
+def _region_ids(region, ids):
+    blocks = (region.key[1], *(ref.block_id for ref in region.name_refs))
+    return {ids[bid] for bid in blocks if bid in ids}
+
+
+def _representation_contact_conflict(pages, addresses):
+    by_snapshot = defaultdict(set)
+    for address in addresses:
+        by_snapshot[address.refs[0].snapshot_id].add(address.address)
+    for sid, contacts in by_snapshot.items():
+        parent_id = pages[sid].snapshot.parent_http_snapshot_id
+        prior = by_snapshot.get(parent_id, set())
+        if prior and contacts.isdisjoint(prior):
+            return True
+    return False
 
 
 def _safe_exact_quote(address, names):
@@ -538,10 +617,12 @@ def review_membership(subject, email: SecretStr, evidence_pages: Iterable[Snapsh
     regions = {sid: _person_regions(page, target, lab) for sid, page in pages.items()}
     targets = {
         region.key: region for group in regions.values() for region in group
-        if target.normalized in region.names and region.affiliation and not region.past
+        if pages[region.key[0]].snapshot.method == "http_html"
+        and target.normalized in region.names and region.affiliation and not region.past
         and _publishable(region.member_refs)
     }
     links = _linked_profiles(pages, targets, regions, inspect, lab, target.organization)
+    paired = _representation_pairs(pages, regions, targets, links)
     by_origin = defaultdict(list)
     for link in links:
         if link.destination is not None and not contains_contact(link.href.quote):
@@ -564,23 +645,30 @@ def review_membership(subject, email: SecretStr, evidence_pages: Iterable[Snapsh
             destination = link.destination
             contacts[destination.key] = tuple(item for item in observed[destination.key[0]]
                                               if _private_contact(item, destination))
+    paired_keys = {region.key for region in paired.values()}
     foreign_exact = any(
         item.address == address for group in regions.values() for region in group
-        if region.key not in targets and region.key not in profile_keys and target.normalized not in region.names
+        if region.key not in targets and region.key not in profile_keys and region.key not in paired_keys
+        and target.normalized not in region.names
         for item in contacts[region.key]
     )
     candidates = []
     identified_exact = 0
     for key, region in targets.items():
         profiles = tuple(by_origin[key])
-        local = tuple(dict.fromkeys((*contacts[key], *(item for link in profiles
+        additional = (paired[key],) if key in paired else ()
+        local = tuple(dict.fromkeys((*contacts[key], *(item for mirror in additional for item in contacts[mirror.key]),
+                                    *(item for link in profiles
                                                        for item in contacts[link.destination.key]))))
         exact = tuple(item for item in local if item.address == address and item.exact_eligible)
         identified_exact += bool(exact)
         contradiction = None
-        if _membership_contradiction((region, *(link.destination for link in profiles))):
+        if (_membership_contradiction((region, *additional, *(link.destination for link in profiles)))
+                or any(link.owner_conflict and link.origin.key == key for link in links)):
             contradiction = "membership_contradiction"
-        elif not exact and any(item.address != address for item in local):
+        elif _representation_contact_conflict(pages, local) or (
+            not exact and any(item.address != address for item in local)
+        ):
             contradiction = "different_public_email"
         proof = list(region.member_refs)
         public_exact = []
@@ -593,10 +681,13 @@ def review_membership(subject, email: SecretStr, evidence_pages: Iterable[Snapsh
                 continue
             if link is not None:
                 proof.extend((link.href, *link.destination.name_refs))
+            for mirror in additional:
+                if item.refs[0].snapshot_id == mirror.key[0]:
+                    proof.extend(mirror.member_refs)
             public_exact.append(item)
             proof.extend(item.refs)
         candidates.append(Candidate(region, profiles, local, tuple(dict.fromkeys(proof)),
-                                    tuple(public_exact), contradiction))
+                                    tuple(public_exact), contradiction, additional))
 
     def result(status, reason, *, selected=None, evidence=(), offer=()):
         return MembershipReview(status, reason, tuple(candidates), offer, selected, tuple(evidence), links,

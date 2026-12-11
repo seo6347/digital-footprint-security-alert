@@ -18,7 +18,7 @@ from dfsa.modules.explorer.runner_v03 import ExplorationProgress, ExplorationSes
 
 from ._context_gateway_v03 import ContextGateway, GatewayResult
 from ._context_v03 import (
-    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, prepare_context, rule_proposals, validate_proposals,
+    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, prepare_context, rule_proposals, shareable, validate_proposals,
 )
 from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
 from ._structure import _normalize
@@ -185,6 +185,7 @@ class ProfilingState:
     def _pages(self):
         sources, snapshots = self.exploration.documents.metadata()
         by_source = {source.source_id: source for source in sources}
+        by_snapshot = {snapshot.snapshot_id: snapshot for snapshot in snapshots}
         pages = {}
         for meta in snapshots:
             record = self.exploration.documents.snapshots.get(meta.snapshot_id)
@@ -193,14 +194,21 @@ class ProfilingState:
             expected = by_source[meta.source_id]
             snapshot = record.snapshot
             if (snapshot.snapshot_id != meta.snapshot_id or snapshot.method != meta.method
+                    or snapshot.parent_http_snapshot_id != meta.parent_snapshot_id
                     or snapshot.source_id != expected.source_id or snapshot.final_url != expected.final_url
                     or not scope_contains(self._approval.scope_url, snapshot.final_url)
                     or utc_instant(record.captured_at) != utc_instant(meta.captured_at)
                     or utc_instant(record.captured_at) < utc_instant(self._approval.approved_at)):
                 continue
+            if meta.parent_snapshot_id is not None:
+                parent_meta = by_snapshot.get(meta.parent_snapshot_id)
+                if (parent_meta is None or parent_meta.source_id != meta.source_id
+                        or utc_instant(parent_meta.captured_at) > utc_instant(meta.captured_at)):
+                    continue
             try:
                 pages[meta.snapshot_id] = SnapshotEvidence(
                     snapshot, verified=record.verified, captured_on=utc_instant(record.captured_at).date(),
+                    parent=pages.get(meta.parent_snapshot_id),
                 )
             except ValueError:
                 continue
@@ -218,7 +226,7 @@ class ProfilingState:
 
     def _exact_signatures(self, pages, candidate):
         return frozenset(
-            (pages[address.refs[0].snapshot_id].document.final_url, tuple(ref.quote for ref in address.refs))
+            (pages[address.refs[0].snapshot_id].document.final_url, address.address)
             for address in candidate.exact
         )
 
@@ -245,7 +253,9 @@ class ProfilingState:
             return ObservedDestination(snapshot_id=destination,
                                        pending=destination is None and any(item.pending for item in options),
                                        context_unavailable=destination is None and
-                                       any(item.context_unavailable for item in options))
+                                       any(item.context_unavailable for item in options),
+                                       dom_snapshot_id=next((item.dom_snapshot_id for item in options
+                                                             if item.snapshot_id == destination), None))
 
         main = self.exploration.main_snapshot_id()
         return review_membership(
@@ -458,10 +468,14 @@ def _enrich(state, request, base, *, use_gateway=False):
         pages, owned, prepared = _context_input(state)
     gateway = state._gateway_result if use_gateway and state._gateway_result is not None else GatewayResult()
     diagnostics = deepcopy(gateway.diagnostics)
+    diagnostics.prepared_units.update(unit.scope for unit in prepared.units)
+    email = state._email.get_secret_value()
+    diagnostics.gateway_eligible_units.update(
+        unit.scope for unit in prepared.units if shareable(unit, prepared, email)
+    )
     rules = rule_proposals(prepared)
     diagnostics.rule_candidates = len(rules)
     verified = validate_proposals(prepared, pages, owned, rules, gateway.proposals, diagnostics)
-    state._context_diagnostics = diagnostics
 
     original = base.context
     subject, lab = original.entities
@@ -471,7 +485,7 @@ def _enrich(state, request, base, *, use_gateway=False):
     if lab_name is not None:
         lab = Entity(entity_id=lab.entity_id, kind=lab.kind, label=lab_name)
     entities = {entity.entity_id: entity for entity in (subject, lab)}
-    relations = list(original.relations)
+    relations = {item.relation_id: item for item in original.relations}
     evidence = {item.evidence_id: item for item in original.evidence}
     direct = {item.ownership_id: list(item.region_evidence_ids) for item in original.ownerships}
     claims = {}
@@ -509,16 +523,20 @@ def _enrich(state, request, base, *, use_gateway=False):
             entity_id = state._context_id("ent", (endpoint, value))
             entities.setdefault(entity_id, Entity(entity_id=entity_id, kind=endpoint, label=fact.value))
             edge_key = (fact.relation, owner.entity_id, entity_id, fact.temporal)
-            relations.append(VerifiedRelation(relation_id=state._context_id("rel", edge_key),
-                                              kind=fact.relation, from_id=owner.entity_id, to_id=entity_id,
-                                              evidence_ids=list(evidence_ids), ownership_ids=list(ownership_ids),
-                                              temporal=temporal))
+            relation_id = state._context_id("rel", edge_key)
+            previous = relations.get(relation_id)
+            relations[relation_id] = VerifiedRelation(
+                relation_id=relation_id, kind=fact.relation, from_id=owner.entity_id, to_id=entity_id,
+                evidence_ids=list(dict.fromkeys((*(previous.evidence_ids if previous else ()), *evidence_ids))),
+                ownership_ids=list(dict.fromkeys((*(previous.ownership_ids if previous else ()), *ownership_ids))),
+                temporal=temporal,
+            )
     ownerships = [ProfileOwnership.model_validate(
         {**item.model_dump(), "region_evidence_ids": list(dict.fromkeys(direct[item.ownership_id]))}
     ) for item in original.ownerships]
     context = ContextBundle(entities=list(entities.values()), membership=original.membership,
                             ownerships=ownerships, claims=list(claims.values()), evidence=list(evidence.values()),
-                            relations=relations)
+                            relations=list(relations.values()))
     errors = list(gateway.errors)
     response = ProfilingResponse(schema_version=_SCHEMA, request_id=request.request_id, context=context,
                                  status=profiling_status(context, errors), errors=errors)
@@ -527,6 +545,10 @@ def _enrich(state, request, base, *, use_gateway=False):
     context.validate_against(request.subject, request.approval, current_snapshots)
     if not state._current_records(pages, context.evidence):
         raise ValueError("Profiling output lost its original evidence")
+    diagnostics.adopted_dom_snapshots = len({
+        item.snapshot_id for item in context.evidence if pages[item.snapshot_id].snapshot.method == "rendered_dom"
+    })
+    state._context_diagnostics = diagnostics
     return response, request
 
 
@@ -552,6 +574,55 @@ class ProfilingAdvance:
     profile_link_context_unavailable: bool = False
     request: ProfilingRequest | None = None
     frontier_resolved: bool = False
+
+
+def _static_context_for_rendering(state, pages):
+    http = {sid: page for sid, page in pages.items() if page.snapshot.method == "http_html"}
+    review = state._review(http, state._rejected)
+    decision = state._decision(review, http, None, None)
+    selected = decision.selected
+    if selected is None and len(review.offer_candidates) == 1:
+        selected = review.offer_candidates[0]
+    owned = {str(index): region for index, region in enumerate(resolve_ownership(selected, http))}
+    context = prepare_context(state, http, owned, selected)
+    verified = validate_proposals(context, http, owned, rule_proposals(context), (), ContextDiagnostics())
+    useful = {(scope, ref.snapshot_id) for scope, fact, units in verified if fact.kind != "name"
+              for unit in units for ref in unit.refs}
+    return context, useful
+
+
+def _try_personal_render(state, decision, links, pages, purpose):
+    if not state.exploration.synthetic_rendering or decision.review.status == MembershipStatus.CONFLICT:
+        return False
+    candidates = (decision.selected,) if decision.selected is not None else decision.review.offer_candidates
+    if not candidates:
+        return False
+    keys = {candidate.key for candidate in candidates}
+    targets = tuple(link for link in links if link.origin.key in keys and link.reviewable_destination
+                    and not link.owner_conflict
+                    and link.observation.snapshot_id in pages and link.observation.dom_snapshot_id is None)
+    if targets:
+        _, useful = _static_context_for_rendering(state, pages)
+        for link in targets:
+            sid = link.observation.snapshot_id
+            if ("personal", sid) not in useful and state.exploration.attempt_synthetic_render(
+                state.exploration_request(purpose), "profile", sid,
+            ):
+                return True
+    if decision.review.status == MembershipStatus.NEEDS_CONFIRMATION:
+        return any(state.exploration.attempt_synthetic_render(
+            state.exploration_request(ExplorationPurpose.MEMBERSHIP), "directory", candidate.region.key[0],
+        ) for candidate in candidates if not candidate.exact)
+    return False
+
+
+def _try_organization_render(state, pages):
+    if not state.exploration.synthetic_rendering:
+        return False
+    context, useful = _static_context_for_rendering(state, pages)
+    request = state.exploration_request(ExplorationPurpose.ORGANIZATION_CONTEXT)
+    return any(state.exploration.attempt_synthetic_render(request, "organization", sid)
+               for sid in context.organization_http if ("organization", sid) not in useful)
 
 
 def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse | None = None) -> ProfilingAdvance:
@@ -616,6 +687,8 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
                     or (purpose == membership and not decision.review.candidates
                         and state._progress.purpose_pending)):
                 return result(purpose, retry=state._progress.retry_after_seconds, links=links)
+    if _try_personal_render(state, decision, links, pages, purpose):
+        return result(purpose, links=links)
     if decision.review.status != MembershipStatus.NEEDS_CONFIRMATION and state.exploration.can_advance:
         preferred = prepare_context(state, pages, {}, None, links_only=True)
         if preferred:
@@ -627,6 +700,8 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
                     preferred_links=preferred, only_preferred=True,
                 )
             return result(organization, retry=state._progress.retry_after_seconds, links=links)
+    if decision.review.status != MembershipStatus.NEEDS_CONFIRMATION and _try_organization_render(state, pages):
+        return result(organization, links=links)
     request = state.request()
     # At publication only the membership review is complete. The organization
     # queue remains available after a decision and is reached in later steps.

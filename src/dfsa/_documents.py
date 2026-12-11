@@ -62,6 +62,26 @@ AcquisitionMethod = Literal["http_html", "rendered_dom"]
 
 
 @dataclass(frozen=True)
+class DOMNode:
+    """A serialized element or text run and its visibility in the capture."""
+
+    start: int
+    end: int
+    parent_start: int | None
+    tag: str | None
+    value: str = field(repr=False)
+    visible: bool
+
+
+@dataclass(frozen=True)
+class SyntheticDOM:
+    """Internal test input, never a browser capture."""
+
+    html: str = field(repr=False)
+    nodes: tuple[DOMNode, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class DocumentSnapshot:
     """A request-local view of one parsed representation, outside stage contracts."""
 
@@ -69,6 +89,7 @@ class DocumentSnapshot:
     method: AcquisitionMethod
     document: ParsedDocument = field(repr=False)
     parent_http_snapshot_id: str | None = None
+    synthetic_dom: SyntheticDOM | None = field(default=None, repr=False)
 
     @property
     def source_id(self) -> str:

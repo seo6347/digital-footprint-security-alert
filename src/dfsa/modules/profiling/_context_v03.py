@@ -36,6 +36,7 @@ _RESEARCH = re.compile(
     r"(?:lab |our )?research(?: areas| topics| fields)?|연구 분야|연구실 연구 분야"
 )
 _PROJECT = re.compile(r"(?:lab |our |research )?(?:projects|activities|news)|프로젝트|연구실 소식")
+_NEWS = re.compile(r"(?:lab |latest )?news|updates|announcements|소식|공지")
 _LAB_CONTENT_SECTIONS = {"article", "section", "li", "td"}
 _EDITORIAL_CONTAINERS = {"article", "aside"}
 _OTHER_ORGANIZATION = re.compile(r".+\b(?:university|college|institute|department)$|.+(?:대학교|연구소)$")
@@ -159,6 +160,9 @@ class ContextDiagnostics:
     rule_candidates: int = 0
     gateway_candidates: int = 0
     hybrid_added: int = 0
+    prepared_units: Counter = field(default_factory=Counter)
+    gateway_eligible_units: Counter = field(default_factory=Counter)
+    adopted_dom_snapshots: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,7 @@ class PreparedContext:
     organization: str
     other_names: frozenset[str] = field(repr=False)
     laboratory_id: str
+    organization_http: tuple[str, ...] = ()
 
 
 LabAnchor = tuple[str, int, tuple[Span, ...]]
@@ -390,6 +395,24 @@ def _official_pages(pages, trees, main_id, exploration, request):
             ref: label for ref, label in page.incoming.items()
             if _reaches_main(official, ref.snapshot_id, main_id, excluding=destination)
         }
+    if lab_name is None:
+        for sid, page in pages.items():
+            if page.snapshot.parent_http_snapshot_id != main_id:
+                continue
+            found = _main_lab(page, trees[sid])
+            if (found and (title is None or _normalize(title) == _normalize(found[0]))
+                    and not _different_publisher(page, trees[sid], found[0])):
+                lab_name = found[0]
+                break
+    # The traversal uses HTTP observations only. A DOM representation can
+    # contribute local facts under the same currently valid source path.
+    for sid, page in pages.items():
+        parent_id = page.snapshot.parent_http_snapshot_id
+        parent = official.get(parent_id)
+        if parent is not None and (parent_id == main_id or parent.incoming):
+            dom_tree = trees[sid]
+            if not _different_publisher(page, dom_tree, lab_name):
+                official[sid] = _OrganizationPage(_main_lab(page, dom_tree), parent.incoming.copy())
     return _LaboratoryContext(laboratory_id, lab_name, official, tuple(dict.fromkeys(pending)))
 
 
@@ -445,7 +468,7 @@ def _document_units(tree):
 def _personal_units(pages, trees, owned, selected, subject_name):
     if selected is None:
         return
-    person_anchors = {selected.region.key[0]: selected.region.name_refs}
+    person_anchors = {region.key[0]: region.name_refs for region in (selected.region, *selected.additional_regions)}
     target_names = {_normalize(subject_name)}
     for link in selected.profiles:
         destination = link.destination
@@ -608,8 +631,8 @@ def _organization_units(pages, trees, official, owned, context):
 def prepare_context(state, pages, owned, selected, *, links_only=False):
     trees = {key: index_document(page.document) for key, page in pages.items()}
     request = state.exploration_request(ExplorationPurpose.ORGANIZATION_CONTEXT)
-    laboratory = _official_pages(pages, trees, state.exploration.main_snapshot_id(),
-                                 state.exploration, request)
+    main_id = state.exploration.main_snapshot_id()
+    laboratory = _official_pages(pages, trees, main_id, state.exploration, request)
     if links_only:
         return laboratory.pending
     subject = state._subject
@@ -621,8 +644,16 @@ def prepare_context(state, pages, owned, selected, *, links_only=False):
     names.discard(target.normalized)
     if selected:
         names.difference_update(selected.region.names)
+    about, news = [], []
+    for sid, page in laboratory.pages.items():
+        if pages[sid].snapshot.method == "http_html" and page.incoming:
+            if any(_ABOUT.fullmatch(label) for label in page.incoming.values()):
+                about.append(sid)
+            elif any(_NEWS.fullmatch(label) for label in page.incoming.values()):
+                news.append(sid)
+    organization_http = (*about, *((main_id,) if main_id in laboratory.pages else ()), *news)
     prepared = PreparedContext((), laboratory.name, subject.name, subject.organization, frozenset(names),
-                               laboratory.laboratory_id)
+                               laboratory.laboratory_id, organization_http)
     units = tuple(dict.fromkeys((*_personal_units(pages, trees, owned, selected, subject.name),
                                  *_organization_units(pages, trees, laboratory.pages, owned, prepared))))
     return replace(prepared, units=units)

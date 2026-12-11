@@ -94,7 +94,7 @@ def search_wire(monkeypatch):
     return install
 
 
-def setup(routes=None, *, scope=MAIN, limits=Limits(), gateway=None, rules=None):
+def setup(routes=None, *, scope=MAIN, limits=Limits(), gateway=None, rules=None, synthetic_renderer=None):
     clock = _EXPLORER["Clock"]()
     if routes is None:
         routes = _ST4["site"]()
@@ -104,6 +104,7 @@ def setup(routes=None, *, scope=MAIN, limits=Limits(), gateway=None, rules=None)
     service = OrchestratorV03(
         approved_scopes=(scope,), limits=limits, network_factory=lambda: wire,
         gateway=gateway, clock=clock, wall_clock=clock.utc, wait=clock.wait,
+        synthetic_renderer=synthetic_renderer,
     )
     return service, wire, clock
 

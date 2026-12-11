@@ -20,6 +20,7 @@ from dfsa.contracts.v03 import (
 )
 from dfsa.contracts.v03.common import validate_stage_errors
 from dfsa.contracts.v03.discovery import scope_contains
+from dfsa.modules.explorer._render_v03 import SyntheticRenderer
 from dfsa.modules.explorer.runner_v03 import ExplorationSession, Limits
 from dfsa.modules.explorer.transport import SiteScope
 from dfsa.modules.profiling._context_gateway_v03 import ContextGateway
@@ -80,6 +81,13 @@ class RunDiagnostics:
     recommendations: int | None
     exploration_stop: str | None
     errors: tuple[tuple[str, str], ...]
+    personal_context_units: int = 0
+    organization_context_units: int = 0
+    gateway_eligible_units: int = 0
+    synthetic_render_needs: int = 0
+    synthetic_render_attempts: int = 0
+    synthetic_dom_with_additions: int = 0
+    synthetic_dom_adopted: int = 0
 
 
 @dataclass
@@ -128,6 +136,7 @@ class OrchestratorV03:
         limits: Limits = Limits(), network_factory: Callable[[], object] | None = None,
         gateway: ContextGateway | None = None, clock: Callable[[], float] = monotonic,
         wall_clock: Callable[[], datetime] = _utc_now, wait: Callable[[float], None] = sleep,
+        synthetic_renderer: SyntheticRenderer | None = None,
     ):
         self._approved_scopes = tuple(approved_scopes)
         for url in self._approved_scopes:
@@ -137,6 +146,7 @@ class OrchestratorV03:
         self._limits = limits
         self._network_factory = network_factory
         self._gateway = gateway
+        self._synthetic_renderer = synthetic_renderer
         self._clock = clock
         self._wall_clock = wall_clock
         self._wait = wait
@@ -223,6 +233,7 @@ class OrchestratorV03:
                     approved, subject=entry.state.subject, limits=self._limits,
                     network=None if self._network_factory is None else self._network_factory(),
                     clock=self._clock, wall_clock=self._wall_clock, wait=self._wait,
+                    synthetic_renderer=self._synthetic_renderer,
                 )
                 entry.profiling = ProfilingState(
                     entry.subject_input, entry.state.subject, approved, exploration=exploration,
@@ -520,6 +531,7 @@ class OrchestratorV03:
     @staticmethod
     def _diagnostics(entry, result, now):
         exploration = entry.profiling.exploration.usage
+        render_attempts = entry.profiling.exploration.render_attempts
         profiling = entry.profiling.context_diagnostics
         discovery, context, analysis = result.discoverability, result.context, result.analysis
         membership = None if context is None else context.membership
@@ -551,4 +563,11 @@ class OrchestratorV03:
             recommendations=None if analysis is None else len(analysis.security_recommendations),
             exploration_stop=None if result.exploration is None else result.exploration.stop_reason,
             errors=tuple((error.stage, error.code) for error in errors),
+            personal_context_units=profiling.prepared_units["personal"],
+            organization_context_units=profiling.prepared_units["organization"],
+            gateway_eligible_units=sum(profiling.gateway_eligible_units.values()),
+            synthetic_render_needs=entry.profiling.exploration.render_needs,
+            synthetic_render_attempts=len(render_attempts),
+            synthetic_dom_with_additions=sum(attempt.new_public_content for attempt in render_attempts),
+            synthetic_dom_adopted=profiling.adopted_dom_snapshots,
         )

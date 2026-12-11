@@ -1,6 +1,7 @@
 """Bounded, request-local static exploration for the v0.3 contract."""
 
 from collections import defaultdict
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import re
@@ -23,14 +24,15 @@ from ._frontier_v03 import (
     PUBLIC_ROLES, Frontier, ObservedLink, RedirectHop, classify_links, looks_personal, supports_redirect,
 )
 from ._robots import RobotsPolicy
+from ._render_v03 import RenderAttempt, RenderRole, SyntheticRenderer, has_new_public_content, has_render_hint
 from ._state_v03 import (
     Budget, BudgetLimit, DocumentStore, ExplorationUsage, Limits, LinkRef, NavigationAttempt, PaceDeferred,
     PurposeUsage, StopReason,
 )
 from ._types import FetchError, FetchFailure, FetchProblem, ParseError, ParseFailure
 from .fetch import fetch_html
-from .parsing import parse_html
-from .provenance import make_http_snapshot
+from .parsing import parse_html, parse_synthetic_dom
+from .provenance import make_dom_snapshot, make_http_snapshot
 from .runner import _normalize
 from .transport import PinnedHTTPS, SiteScope
 from .url_policy import check_url_text
@@ -73,6 +75,7 @@ class ObservedDestination:
     pending: bool = False
     suggestion: ContextLinkSuggestion | None = None
     context_unavailable: bool = False
+    dom_snapshot_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,7 @@ class _Navigation:
         self.candidate = candidate
         self.purpose = purpose
         self.deadline = deadline
+        self.started = session._budget.clock()
         self.chain = []
         self.redirects = []
         self.directory_url = candidate.url if "directory" in candidate.roles else None
@@ -187,12 +191,17 @@ class ExplorationSession:
     def __init__(
         self, approval: LaboratoryApproval, *, subject: SubjectRef | None = None,
         limits: Limits = Limits(), network=None, clock=monotonic, wait=sleep, wall_clock=_now,
+        synthetic_renderer: SyntheticRenderer | None = None,
     ):
         self._approval = LaboratoryApproval.model_validate(approval)
         self._wall_clock = wall_clock
         self._budget = Budget(limits, clock, wait)
         self._network = PinnedHTTPS(clock=clock) if network is None else network
         self._robots = RobotsPolicy(_AGENT)
+        self._synthetic_renderer = synthetic_renderer
+        self._render_needs: set[tuple[RenderRole, str]] = set()
+        self._render_attempts: list[RenderAttempt] = []
+        self._renderable_http: dict[str, float] = {}
         self._subject = SubjectRef.model_validate(subject) if subject is not None else None
         self._has_subject = self._subject is not None
         self._name = re.compile(
@@ -212,7 +221,7 @@ class ExplorationSession:
         except (ValueError, FetchProblem):
             main = None
         self._frontier = Frontier(main, limits.max_depth)
-        self._store = DocumentStore(self._frontier.hidden_sources)
+        self._store = DocumentStore(self._frontier.hidden_sources, approved_at=self._approval.approved_at)
         self._approved_main = main
 
     @property
@@ -222,6 +231,78 @@ class ExplorationSession:
     @property
     def attempts(self) -> tuple[NavigationAttempt, ...]:
         return tuple(self._attempts)
+
+    @property
+    def render_attempts(self) -> tuple[RenderAttempt, ...]:
+        return tuple(self._render_attempts)
+
+    @property
+    def render_needs(self) -> int:
+        return len(self._render_needs)
+
+    @property
+    def synthetic_rendering(self) -> bool:
+        return self._synthetic_renderer is not None
+
+    def attempt_synthetic_render(self, request: ExplorationRequest, role: RenderRole, parent_id: str) -> bool:
+        """Spend one synthetic attempt against a current HTTP representation."""
+        purpose = self._check_request(request)
+        allowed = {
+            "directory": {ExplorationPurpose.MEMBERSHIP},
+            "profile": {ExplorationPurpose.MEMBERSHIP, ExplorationPurpose.PERSONAL_CONTEXT},
+            "organization": {ExplorationPurpose.ORGANIZATION_CONTEXT},
+        }
+        if purpose not in allowed[role]:
+            raise ValueError("Render role does not match the exploration purpose")
+        if (self._synthetic_renderer is None or self._rate_limited or parent_id not in self._renderable_http
+                or len(self._render_attempts) >= 3
+                or any(item.role == role or item.parent_id == parent_id for item in self._render_attempts)):
+            return False
+        record = self.documents.snapshots.get(parent_id)
+        if record is None or not has_render_hint(record.snapshot.document):
+            return False
+        self._render_needs.add((role, parent_id))
+        budget = self._budget
+        page_left = budget.limits.page_seconds - self._renderable_http[parent_id]
+        if (page_left <= 0 or budget.active_seconds >= budget.limits.active_seconds
+                or len(budget.transmissions) >= budget.limits.max_requests):
+            self._recorded_limits.add("budget_exhausted")
+            return False
+        parent = record.snapshot
+        before = budget.active_seconds
+        # Count the attempt before invoking any injected code.
+        self._render_attempts.append(RenderAttempt(role, parent_id, "started"))
+        attempt = RenderAttempt(role, parent_id, "no_capture")
+        reason = "frontier_exhausted"
+        with budget.active():
+            deadline = min(budget.deadline, budget.clock() + page_left)
+            try:
+                self._check_approval_time()
+                budget.time_left(deadline)
+                capture = self._synthetic_renderer(deepcopy(parent))
+                budget.time_left(deadline)
+                if capture is not None:
+                    document = parse_synthetic_dom(capture, parent.document, max_bytes=budget.limits.max_html_bytes)
+                    snapshot = make_dom_snapshot(parent, document, provenance_version="v0.3", synthetic_dom=capture)
+                    changed = has_new_public_content(parent.document, document)
+                    self._store._register(snapshot, self._check_approval_time(),
+                                          check_deadline=lambda: budget.time_left(deadline))
+                    attempt = RenderAttempt(role, parent_id, "captured", snapshot.snapshot_id, changed)
+            except BudgetLimit as exc:
+                reason = "budget_exhausted"
+                self._recorded_limits.add(reason)
+                attempt = RenderAttempt(role, parent_id, str(exc))
+            except FetchProblem:
+                reason = "policy_blocked"
+                self._recorded_limits.add(reason)
+                attempt = RenderAttempt(role, parent_id, "policy_blocked")
+            except Exception:
+                reason = "technical_failure"
+                self._add_error("synthetic_dom_failed", parent.source_id, retryable=False)
+                attempt = RenderAttempt(role, parent_id, "synthetic_dom_failed")
+        self._render_attempts[-1] = attempt
+        self._usage.append(PurposeUsage(purpose, 0, 0, 0, 0, budget.active_seconds - before, reason))
+        return True
 
     @property
     def usage(self) -> ExplorationUsage:
@@ -299,8 +380,10 @@ class ExplorationSession:
         can_visit = self.can_advance and url not in self._visited and url not in self._outcomes
         if classification == "eligible":
             destination = self.documents.sources.get(destination_id)
-            return ObservedDestination(destination.snapshot.snapshot_id if destination else None,
-                                       pending=can_visit and destination is None)
+            return ObservedDestination(
+                destination.snapshot.snapshot_id if destination else None, pending=can_visit and destination is None,
+                dom_snapshot_id=self._store.rendered_id(destination_id) if destination is not None else None,
+            )
         if not self._has_subject or purpose == ExplorationPurpose.ORGANIZATION_CONTEXT:
             return None
         if evidence is None:
@@ -594,6 +677,8 @@ class ExplorationSession:
             self._budget.time_left(deadline)
             self._store._register(snapshot, captured_at, check_deadline=lambda: self._budget.time_left(deadline))
             self._frontier.attach(navigation.chain, navigation.redirects, document.source_id, links)
+            if self._synthetic_renderer is not None and fetched.http_status == 200 and fetched.content_type == "text/html":
+                self._renderable_http[snapshot.snapshot_id] = self._budget.clock() - navigation.started
         except _ReusedPage as reused:
             self._frontier.attach(navigation.chain, navigation.redirects, reused.source_id)
             if self._frontier.visible_alias(node.url) is None:

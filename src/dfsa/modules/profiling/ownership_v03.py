@@ -99,15 +99,9 @@ def _profile_regions(page, link):
     return tuple(output)
 
 
-def resolve_ownership(candidate: Candidate | None, pages: Mapping[str, SnapshotEvidence]) -> tuple[OwnedRegion, ...]:
-    """Use the selected current candidate and its independently checked profile links."""
-    if candidate is None:
-        return ()
-    card = candidate.region
+def _card_ownership(card, page):
     sid, root = card.key
-    page = pages[sid]
     tree = _Document(page.document)
-    cards = []
     blocked = _excluded_blocks(tree, card.blocks, card.name_refs[0].block_id)
     usable = card.blocks - blocked
     if root in usable and tree.blocks[root].tag not in _PAGE:
@@ -118,7 +112,18 @@ def resolve_ownership(candidate: Candidate | None, pages: Mapping[str, SnapshotE
             usable = frozenset(tree.descendants[root]) & usable
         direct = tuple(ref for ref in card.name_refs if ref.block_id in usable)
         if direct:
-            cards.append(OwnedRegion(sid, root, usable, card.member_refs, direct))
+            return OwnedRegion(sid, root, usable, card.member_refs, direct)
+    return None
+
+
+def resolve_ownership(candidate: Candidate | None, pages: Mapping[str, SnapshotEvidence]) -> tuple[OwnedRegion, ...]:
+    """Use the selected candidate's independently checked representations and profile links."""
+    if candidate is None:
+        return ()
+    cards = [
+        region for card in (candidate.region, *candidate.additional_regions)
+        if (region := _card_ownership(card, pages[card.key[0]])) is not None
+    ]
     for link in candidate.profiles:
         if link.destination is not None:
             cards.extend(_profile_regions(pages[link.destination.key[0]], link))

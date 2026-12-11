@@ -7,12 +7,12 @@ import json
 from typing import ClassVar, Literal
 from uuid import uuid4
 
-from dfsa._documents import AcquisitionMethod, DocumentSnapshot, ParsedDocument, SnapshotReference
+from dfsa._documents import AcquisitionMethod, DocumentSnapshot, ParsedDocument, SnapshotReference, SyntheticDOM
 
 ProvenanceVersion = Literal["v0.2", "v0.3"]
 
 
-def _snapshot_id(document, method, parent_id, nonce, provenance_version):
+def _snapshot_id(document, method, parent_id, nonce, provenance_version, synthetic_dom=None):
     digest = sha256()
 
     def add(value):
@@ -34,15 +34,19 @@ def _snapshot_id(document, method, parent_id, nonce, provenance_version):
         add((unit.block_id, unit.start, unit.end, unit.raw_text, unit.normalized_text))
     for link in document.links:
         add((link.block_id, link.href, link.text, link.normalized_text, link.text_indices, link.attributes))
+    if synthetic_dom is not None:
+        add("synthetic_dom")
+        for node in synthetic_dom.nodes:
+            add((node.start, node.end, node.parent_start, node.tag, node.value, node.visible))
     return f"{nonce}.{digest.hexdigest()}"
 
 
 def _make_snapshot(
     document: ParsedDocument, method: AcquisitionMethod, parent_id: str | None = None, *,
-    provenance_version: ProvenanceVersion,
+    provenance_version: ProvenanceVersion, synthetic_dom: SyntheticDOM | None = None,
 ) -> DocumentSnapshot:
-    snapshot_id = _snapshot_id(document, method, parent_id, uuid4().hex, provenance_version)
-    return DocumentSnapshot(snapshot_id, method, document, parent_id)
+    snapshot_id = _snapshot_id(document, method, parent_id, uuid4().hex, provenance_version, synthetic_dom)
+    return DocumentSnapshot(snapshot_id, method, document, parent_id, synthetic_dom)
 
 
 def make_http_snapshot(
@@ -57,15 +61,21 @@ def _has_intact_snapshot(snapshot: DocumentSnapshot, provenance_version: Provena
         return False
     if (snapshot.method == "http_html") != (snapshot.parent_http_snapshot_id is None):
         return False
+    capture = snapshot.synthetic_dom
+    if capture is not None and (provenance_version != "v0.3" or snapshot.method != "rendered_dom"
+                                or capture.html != snapshot.document.html_text):
+        return False
     nonce, separator, digest = snapshot.snapshot_id.partition(".")
     return (bool(separator) and len(nonce) == 32 and len(digest) == 64
             and snapshot.snapshot_id == _snapshot_id(
                 snapshot.document, snapshot.method, snapshot.parent_http_snapshot_id, nonce, provenance_version,
+                capture,
             ))
 
 
 def make_dom_snapshot(
     parent: DocumentSnapshot, document: ParsedDocument, *, provenance_version: ProvenanceVersion = "v0.2",
+    synthetic_dom: SyntheticDOM | None = None,
 ) -> DocumentSnapshot:
     """Bind a separately supplied DOM representation; this never runs a browser."""
     if parent.method != "http_html" or not _has_intact_snapshot(parent, provenance_version):
@@ -75,7 +85,10 @@ def make_dom_snapshot(
         http.source_id, http.original_url, http.final_url,
     ):
         raise ValueError("DOM representation must belong to the same acquired page")
-    return _make_snapshot(document, "rendered_dom", parent.snapshot_id, provenance_version=provenance_version)
+    if synthetic_dom is not None and (provenance_version != "v0.3" or synthetic_dom.html != document.html_text):
+        raise ValueError("Synthetic DOM must match the v0.3 representation")
+    return _make_snapshot(document, "rendered_dom", parent.snapshot_id, provenance_version=provenance_version,
+                          synthetic_dom=synthetic_dom)
 
 
 @dataclass(frozen=True)
