@@ -10,6 +10,7 @@ from time import monotonic, sleep
 from urllib.parse import urldefrag, urljoin, urlsplit
 from uuid import uuid4
 
+from dfsa._display_names import bilingual_name
 from dfsa._documents import SnapshotReference
 from dfsa.contracts.v03 import (
     BudgetUsage, ErrorDetail, ExplorationPurpose, ExplorationReport, ExplorationRequest, LaboratoryApproval,
@@ -426,9 +427,13 @@ class ExplorationSession:
         evidence = suggestion.evidence
         region = _local_region(document, link.block_id)
         if (not self._frontier.is_uncertain(suggestion.link) or not record.verified.check_text(evidence)
-                or not self._name.fullmatch(_normalize(evidence.quote))
                 or region is None or region != _local_region(document, evidence.block_id)):
             raise ValueError("Link requires observed target evidence in its local region")
+        if not self._name.fullmatch(_normalize(evidence.quote)):
+            pair = bilingual_name(evidence.quote)
+            if (pair is None or not any(self._name.fullmatch(_normalize(name)) for name in pair)
+                    or evidence.text_id not in link.text_indices or link.text.strip() != evidence.quote.strip()):
+                raise ValueError("Link requires a verified target name in its original label")
         return suggestion.link
 
     def _advance(self, request, max_candidates, preferred_links, context_links, *, only_preferred=False):

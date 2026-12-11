@@ -269,6 +269,94 @@ def test_relation_only_from_real_profiling_reaches_c():
     assert_contract(result)
 
 
+@pytest.mark.parametrize("deny_profile", [False, True])
+def test_bilingual_mixed_roster_uses_the_name_link_and_keeps_robots(deny_profile):
+    target = SUBJECT.model_copy(update={"name": "김민수"})
+    profile = MAIN + "people/member"
+    unrelated = MAIN + "people/other"
+    display_name = "Alex Kim (김민수)"
+    routes = {
+        MAIN: '<h1>Welcome</h1><a href="people">People</a>',
+        PEOPLE: (
+            '<h1>People</h1><h2>Undergraduate Students</h2><ul>'
+            f'<li><a href="{profile}">{display_name}</a><span> Directory entry</span></li>'
+            f'<li><a href="{unrelated}">Jamie Lee (이영희)</a><span> Directory entry</span></li></ul>'
+        ),
+        profile: f'<h1>{display_name}</h1><h2>Activities</h2><p>Activity: systems workshop</p>',
+    }
+    rules = _EXPLORER["robots"]("User-agent: DFSA\nDisallow: /group/people/member\n") if deny_profile else None
+    service, wire, clock = setup(routes, rules=rules)
+    started = service.start(target, owner=OWNER, discover=False).state
+    pending = drive(service, approve(service, started), clock)
+    assert pending.phase == "awaiting_member_confirmation"
+    result = drive(service, respond(service, pending, "confirm"), clock).result
+    assert result.context.membership.method == "user_confirmed"
+    assert all(url != unrelated for url in wire.preparations)
+    assert (profile in wire.urls) == (not deny_profile)
+    evidence = {item.evidence_id: item for item in result.context.evidence}
+    name, = [claim for claim in result.context.claims if claim.content.subtype == "name"]
+    assert name.content.value == display_name
+    assert all(evidence[item].quote == display_name for item in name.evidence_ids)
+    assert not any(claim.content.subtype == "role" for claim in result.context.claims)
+    if deny_profile:
+        assert result.exploration.stop_reason == "policy_blocked"
+        assert len(result.context.claims) == 1
+    else:
+        assert any(claim.content.value == "systems workshop" for claim in result.context.claims)
+        assert result.exploration.stop_reason == "frontier_exhausted"
+    assert result.analysis.personal_profile.claim_ids
+    assert_contract(result)
+
+
+@pytest.mark.parametrize("anchor", ["visible_h2", "title_with_about", "conflicting_about", "conflicting_main"])
+def test_organization_navigation_requires_a_citable_lab_anchor(anchor):
+    title = "<title>Example Lab</title>"
+    headings = {
+        "visible_h2": "<h1>Welcome</h1><header><h2>Example Lab</h2></header>",
+        "conflicting_main": "<h1>Another Lab</h1>",
+    }.get(anchor, "<h1>Welcome</h1>")
+    about = MAIN + "about"
+    research = MAIN + "research"
+    other = MAIN + "archive"
+    unrelated_about = MAIN + "side-article"
+    lab = "Another Lab" if anchor == "conflicting_about" else "Example Lab"
+    routes = {
+        MAIN: (title + headings + '<nav><a href="people">People</a><a href="about">About</a>'
+               '<a href="research">Research</a><a href="archive">Archive</a></nav>'
+               f'<article><h2>References</h2><a href="{unrelated_about}">About</a></article>'),
+        PEOPLE: '<h1>People</h1><section><h2>Alex Kim</h2><p>PhD student</p></section>',
+        about: f"<h1>{lab}</h1><h2>About</h2><p>University: Example University</p>",
+        research: "<h1>Example Lab</h1><h2>Research</h2><p>distributed systems</p>",
+    }
+    service, wire, clock = setup(routes)
+    pending = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock)
+    assert pending.phase == "awaiting_member_confirmation" and about not in wire.urls
+    completed = drive(service, respond(service, pending, "confirm"), clock)
+    result = completed.result
+    assert other not in wire.preparations
+    assert unrelated_about not in wire.preparations
+    assert (about in wire.urls) == (anchor != "conflicting_main")
+    accepted = anchor in {"visible_h2", "title_with_about"}
+    assert (research in wire.urls) == accepted
+    if accepted:
+        assert result.analysis.organization_context
+        assert result.analysis.personal_profile
+        organization_claims = [claim for claim in result.context.claims if claim.owner_id == result.approval.laboratory_id]
+        assert any(claim.content.subtype == "research_field" for claim in organization_claims)
+        assert all(claim.content.subtype != "research_field" for claim in result.context.claims
+                   if claim.owner_id == result.subject.subject_id)
+        if anchor == "title_with_about":
+            main_source = next(source.source_id for source in result.exploration.sources if source.final_url == MAIN)
+            main_snapshot = next(snapshot.snapshot_id for snapshot in result.exploration.snapshots
+                                 if snapshot.source_id == main_source)
+            assert all(evidence.snapshot_id != main_snapshot for evidence in result.context.evidence)
+    else:
+        assert not any(claim.owner_id == result.approval.laboratory_id for claim in result.context.claims)
+        assert not any(relation.from_id == result.approval.laboratory_id for relation in result.context.relations)
+        assert result.analysis.organization_context is None
+    assert_contract(result)
+
+
 def test_real_c_accepts_relation_only_contract_fixture():
     request = AnalysisRequest.model_validate_json(
         (_ROOT / "fixtures" / "v03" / "analysis_relations_only.json").read_text(encoding="utf-8"),
