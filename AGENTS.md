@@ -84,6 +84,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/modules/explorer/runner_v03.py` | v0.3 `ExplorationSession` 진입점, 목적별 탐색·재개 및 B의 관찰 링크와 현재 유효 경로 검증 | 🟡 |
 | `src/dfsa/modules/explorer/_state_v03.py` | v0.3 요청 내 공유 예산, 방문 장부, 원본과 분리된 HTTP Snapshot 조회 | 🟡 |
 | `src/dfsa/modules/explorer/provenance.py` | 요청 내부 Snapshot과 원문 참조 검증 — 서동균 | 🟡 |
+| `src/dfsa/modules/explorer/_render_v03.py` | ST2B-A 합성 DOM 실행기 주입과 시도 단서·진단 — 서동균 | 🟡 |
 | `tests/modules/explorer/` | Fetch, URL Policy, Parsing 회귀 테스트 — 서동균 | 🟡 |
 | `frontend/` | 기존 Web UI — 정유채 담당 | 🟡 |
 | `src/dfsa/modules/risk/`             | Module C 구현 위치 — 강영림 담당                         | 🟡       |
@@ -133,7 +134,7 @@ Contract가 변경되면 관련 `tests/contract/`와 `tests/fixtures/`도 함께
 | A/B/C | v0.2 callable 구현을 보존하며 v0.1 회귀도 유지한다. v0.3 호출 경계의 전환은 담당자별 후속 PR로 진행한다. |
 | Orchestrator | v0.2 `run_pipeline`과 독립된 v0.3 `OrchestratorV03` 진입점을 사용한다. ST5-A 세션에서 확인을 거부하면 같은 요청의 기관 문맥만 분석한다. |
 | Offline E2E | v0.1 실제 모듈 회귀 검증 유지. |
-| Explorer | 승인 범위 내 다중 페이지 탐색 구현. Production과 단계별 Live Runner가 접근 정책과 HTTPS Transport를 공유한다. |
+| Explorer | 승인 범위 내 다중 페이지 탐색과 ST2B-A 합성 DOM 근거 통합. Production과 단계별 Live Runner가 HTTPS 정책을 공유한다. 실제 Chromium과 Resource Broker 검증은 ST2B-B에서 진행한다. |
 | Frontend / UI | 기존 UI/API 코드가 있다. API 기본 기동 연결 오류와 v0.3 결과 연동은 ST5 담당 PR에서 다룬다. |
 | Evaluation | v0.2 Freeze 기록을 보존하고 ST6에서 v0.3 합성 비교와 승인된 통합을 검증한다. |
 

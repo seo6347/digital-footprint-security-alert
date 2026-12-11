@@ -1,4 +1,4 @@
-"""Original locators and published address tokens from one current ST2A snapshot."""
+"""Original locators and published address tokens from one current snapshot."""
 
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -14,6 +14,7 @@ from email_validator import EmailNotValidError, validate_email
 
 from dfsa._documents import DocumentSnapshot, SnapshotReference
 from dfsa.contracts.v03 import Evidence
+from dfsa.modules.explorer._state_v03 import CheckedDOMSnapshot
 from dfsa.modules.explorer.parsing import _BLOCK, original_evidence_tags
 from dfsa.modules.explorer.provenance import _check_text, _has_intact_snapshot
 
@@ -94,15 +95,27 @@ class Address:
 class SnapshotEvidence:
     """A checked detached read. Recreate from DocumentStore after exploration."""
 
-    def __init__(self, snapshot: DocumentSnapshot, *, verified=None, captured_on: date | None = None):
-        if snapshot.method != "http_html" or not _has_intact_snapshot(snapshot, "v0.3"):
-            raise ValueError("Expected an intact static v0.3 snapshot")
+    def __init__(self, snapshot: DocumentSnapshot, *, verified=None, captured_on: date | None = None,
+                 parent: "SnapshotEvidence | None" = None):
+        if not _has_intact_snapshot(snapshot, "v0.3"):
+            raise ValueError("Expected an intact v0.3 snapshot")
+        capture = snapshot.synthetic_dom
+        if snapshot.method == "rendered_dom" and (
+            not isinstance(verified, CheckedDOMSnapshot) or verified.snapshot != snapshot or capture is None
+            or parent is None or parent.snapshot.method != "http_html"
+            or parent.snapshot.snapshot_id != snapshot.parent_http_snapshot_id
+            or parent.snapshot.source_id != snapshot.source_id
+            or parent.snapshot.final_url != snapshot.final_url
+            or parent.document.original_url != snapshot.document.original_url
+            or not _has_intact_snapshot(parent.snapshot, "v0.3")
+        ):
+            raise ValueError("Expected a registered DOM with a current HTTP parent")
         self.snapshot = snapshot
         self.document = snapshot.document
         self.captured_on = captured_on
         self.captured_year = captured_on.year if captured_on is not None else None
         self._verified = verified
-        self._original = original_evidence_tags(self.document)
+        self._original = original_evidence_tags(self.document, visibility=capture.nodes if capture else None)
         if not self._original.structure_matches:
             raise ValueError("Parsed structure disagrees with the snapshot")
 
@@ -166,7 +179,9 @@ class SnapshotEvidence:
             if self._verified is not None:
                 return self._verified.check_text(ref)
             return _check_text(self.snapshot, ref)
-        return span in self.hrefs.values()
+        return span in self.hrefs.values() and (
+            self.snapshot.synthetic_dom is None or _has_intact_snapshot(self.snapshot, "v0.3")
+        )
 
     @cached_property
     def _flow_blocks(self) -> dict[int, int]:
