@@ -34,6 +34,7 @@ _RESEARCH = re.compile(
     r"(?:lab |our )?research(?: areas| topics| fields)?|연구 분야|연구실 연구 분야"
 )
 _PROJECT = re.compile(r"(?:lab |our |research )?(?:projects|activities|news)|프로젝트|연구실 소식")
+_LAB_CONTENT_SECTIONS = {"article", "section", "li", "td"}
 _INTEREST = re.compile(r"(?:personal |my )?research interests|interests|연구 관심 분야|관심 분야")
 _PERSONAL_SECTION = re.compile(
     r"biography|bio|about me|experience|activities|(?:selected )?publications|research|"
@@ -215,14 +216,15 @@ def _lab_headings(page, tree):
     title = _normalize(_lab_title(page) or "")
     for heading in tree.units:
         tag = tree.blocks[heading.block_id].tag
-        if tag not in {"h1", "h2"} or any(_person(tree.blocks[bid]) for bid in tree.paths[heading.block_id]):
+        if tag not in {"h1", "h2"} or any(
+            _person(tree.blocks[bid]) or tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS
+            for bid in tree.paths[heading.block_id]
+        ):
             continue
         name = " ".join(_text(page, heading).split())
         if not _LAB_NAME.fullmatch(_normalize(name)) or _private_text(name):
             continue
-        if tag == "h2" and (_normalize(name) != title or any(
-            tree.blocks[bid].tag in {"article", "section", "li", "td"} for bid in tree.paths[heading.block_id]
-        )):
+        if tag == "h2" and _normalize(name) != title:
             continue
         spans = _refs(page, heading.indices)
         if spans and all(page.validate(span) for span in spans):
@@ -238,13 +240,28 @@ def _main_lab(page, tree):
     return None
 
 
-def _organization_links(page, tree, snapshot_id, name_block, *, about_only=False):
+def _other_lab_sections(tree, headings, lab_name):
+    expected = _normalize(lab_name)
+    sections = set()
+    for heading in headings:
+        if (heading.value == expected or _ABOUT.fullmatch(heading.value)
+                or not _LAB_NAME.fullmatch(heading.value)):
+            continue
+        section = next((bid for bid in tree.paths[heading.block_id]
+                        if tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS), None)
+        if section is not None:
+            sections.add(section)
+    return sections
+
+
+def _organization_links(page, tree, snapshot_id, name_block, lab_name, *, about_only=False):
     headings = [unit for unit in tree.units if tree.blocks[unit.block_id].tag in _HEADINGS]
+    other_sections = _other_lab_sections(tree, headings, lab_name)
     for index, link in enumerate(page.document.links):
         label = _normalize(link.text)
         ancestors = [tree.blocks[bid] for bid in tree.paths[link.block_id]]
         if (not (_ABOUT if about_only else _ORG_LINK).fullmatch(label) or index not in page.hrefs
-                or any(_person(block) for block in ancestors)):
+                or any(_person(block) or block.block_id in other_sections for block in ancestors)):
             continue
         if name_block is None and any(block.tag in {"article", "aside", "section", "td", "tr"} for block in ancestors):
             continue
@@ -275,7 +292,7 @@ def _official_pages(pages, trees, main_id, exploration, request):
         if title is None or any(_lab_headings(main, tree)):
             return None, {}, ()
         official = {}
-        for ref in _organization_links(main, tree, main_id, None, about_only=True):
+        for ref in _organization_links(main, tree, main_id, None, title, about_only=True):
             observation = exploration.inspect_link(request, ref)
             if observation is None:
                 continue
@@ -292,7 +309,7 @@ def _official_pages(pages, trees, main_id, exploration, request):
     queue = [main_id, *(key for key in official if key != main_id)]
     for snapshot_id in queue:
         name_block = official[snapshot_id][1] if snapshot_id in official else None
-        for ref in _organization_links(pages[snapshot_id], trees[snapshot_id], snapshot_id, name_block):
+        for ref in _organization_links(pages[snapshot_id], trees[snapshot_id], snapshot_id, name_block, lab_name):
             observation = exploration.inspect_link(request, ref)
             if observation is None:
                 continue
@@ -381,11 +398,12 @@ def _organization_units(pages, trees, official, owned):
     for snapshot_id, (lab_name, name_block, proof) in official.items():
         page, tree = pages[snapshot_id], trees[snapshot_id]
         headings, groups = _document_units(tree)
+        other_sections = _other_lab_sections(tree, headings, lab_name)
         yield Unit("organization", lab_name, proof, local=Fact("name", lab_name))
         for unit in tree.units:
             if (tree.blocks[unit.block_id].tag in _HEADINGS or unit.block_id in personal_blocks[snapshot_id]
                     or _exclude_unit(tree, unit.block_id)
-                    or any(_person(tree.blocks[bid]) for bid in tree.paths[unit.block_id])):
+                    or any(_person(tree.blocks[bid]) or bid in other_sections for bid in tree.paths[unit.block_id])):
                 continue
             outline = _scope_outline(tree, unit.block_id, headings)
             if (not outline or not any(item.block_id == name_block for item in outline)

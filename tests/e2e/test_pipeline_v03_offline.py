@@ -357,6 +357,28 @@ def test_organization_navigation_requires_a_citable_lab_anchor(anchor):
     assert_contract(result)
 
 
+@pytest.mark.parametrize("official_heading", [False, True])
+def test_partner_article_does_not_supply_official_context(official_heading):
+    lead = ("<title>Official Design Lab</title><h1>Official Design Lab</h1>"
+            "<h2>Research</h2><p>Reliable computing</p>" if official_heading
+            else "<title>Welcome to the site</title><h1>Welcome</h1>")
+    partner_research = MAIN + "partner-research"
+    article = ("<article><h1>Partner Systems Lab</h1><h2>Research</h2>"
+               f'<p>Distributed storage</p><a href="{partner_research}">Research</a></article>')
+    service, wire, clock = setup({MAIN: f"<main>{lead}{article}</main>"})
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert partner_research not in wire.preparations
+    values = {claim.content.value for claim in result.context.claims} if result.context else set()
+    if official_heading:
+        assert values == {"Official Design Lab", "Reliable computing"}
+        assert result.analysis.organization_context
+    else:
+        assert not values
+        assert result.analysis is None
+    assert_contract(result)
+
+
 def test_real_c_accepts_relation_only_contract_fixture():
     request = AnalysisRequest.model_validate_json(
         (_ROOT / "fixtures" / "v03" / "analysis_relations_only.json").read_text(encoding="utf-8"),
