@@ -33,6 +33,46 @@ logger = logging.getLogger(__name__)
 
 _FILE_EXTENSIONS = (".html", ".htm", ".php", ".jsp", ".asp", ".aspx", ".pdf")
 
+# 하위 섹션 경로가 붙은 경우 연구실 루트 도출을 위해 잘라낼 섹션 세그먼트
+_SUBSECTION_SEGMENTS = {
+    "people",
+    "person",
+    "member",
+    "members",
+    "faculty",
+    "professor",
+    "students",
+    "student",
+    "alumni",
+    "research",
+    "researches",
+    "project",
+    "projects",
+    "publication",
+    "publications",
+    "papers",
+    "paper",
+    "course",
+    "courses",
+    "lecture",
+    "lectures",
+    "news",
+    "notice",
+    "notices",
+    "event",
+    "events",
+    "board",
+    "bbs",
+    "gallery",
+    "contact",
+    "about",
+    "join",
+    "recruitment",
+}
+
+# 공용 포털/검색/일반 문서 도메인 등 Main URL을 자동으로 단정하지 않을 호스트 패턴
+_AMBIGUOUS_HOST_PREFIXES = ("www.", "portal.", "mail.", "sso.", "lms.", "lib.", "library.")
+
 
 def _normalize_text(value: str) -> str:
     return " ".join(value.split()).strip()
@@ -82,34 +122,72 @@ def _extract_provider_rank(item: object, fallback_rank: int) -> int:
     return max(1, fallback_rank)
 
 
+def _is_dedicated_lab_host(host: str) -> bool:
+    lowered = host.lower()
+    if lowered == "serpapi.com" or lowered.endswith(".serpapi.com"):
+        return False
+    if lowered.startswith(_AMBIGUOUS_HOST_PREFIXES):
+        return False
+    labels = lowered.split(".")
+    if not labels or not labels[0]:
+        return False
+    first_label = labels[0]
+    lab_tokens = ("lab", "labs", "ai", "ml", "nlp", "cv", "sec", "sys", "net", "db", "hci", "soft")
+    return any(tok in first_label for tok in lab_tokens)
+
+
 def _derive_candidate_scope_url(normalized_url: str) -> str | None:
-    """Derive a valid HTTPS scope main_url within the result's host and path."""
+    """Derive a clean HTTPS lab main_url without splitting subpages into separate candidates.
+
+    Returns None when a reliable Main URL cannot be determined so the search result
+    is still preserved for direct URL approval flows.
+    """
     try:
         host, path, _ = _site_parts(normalized_url, scope=False, allow_http=True)
     except ValueError:
         return None
 
-    segments = [seg for seg in path.split("/") if seg]
+    lower_host = host.lower()
+    if lower_host == "serpapi.com" or lower_host.endswith(".serpapi.com"):
+        return None
 
-    if not segments:
+    is_ambiguous_host = lower_host.startswith(_AMBIGUOUS_HOST_PREFIXES)
+    raw_segments = [seg for seg in path.split("/") if seg]
+
+    if not raw_segments:
+        if is_ambiguous_host:
+            return None
         scope_path = "/"
     else:
-        last = segments[-1].lower()
-        dir_segments = segments[:-1] if last.endswith(_FILE_EXTENSIONS) else segments
-        if not dir_segments:
-            scope_path = "/"
-        else:
-            prefix_len = min(len(dir_segments), 2)
-            scope_path = "/" + "/".join(dir_segments[:prefix_len]) + "/"
+        last_lower = raw_segments[-1].lower()
+        dir_segments = (
+            raw_segments[:-1] if last_lower.endswith(_FILE_EXTENSIONS) else raw_segments
+        )
 
-    candidate_url = urlunsplit(("https", host, scope_path, "", ""))
+        trimmed: list[str] = []
+        for seg in dir_segments:
+            if seg.lower() in _SUBSECTION_SEGMENTS:
+                break
+            trimmed.append(seg)
+
+        if _is_dedicated_lab_host(lower_host):
+            scope_path = f"/{trimmed[0]}/" if len(trimmed) == 1 else "/"
+        else:
+            if is_ambiguous_host or not trimmed:
+                return None
+            first_lower = trimmed[0].lower()
+            if first_lower in _SUBSECTION_SEGMENTS:
+                return None
+            scope_path = f"/{trimmed[0]}/"
+
+    candidate_url = urlunsplit(("https", lower_host, scope_path, "", ""))
     try:
         scope_host, scope_p, _ = _site_parts(candidate_url, scope=True)
         target_host, target_path, _ = _site_parts(normalized_url, allow_http=True)
     except ValueError:
         return None
 
-    if scope_host != target_host or host == "serpapi.com":
+    if scope_host != target_host.lower():
         return None
 
     if target_path == scope_p or target_path.startswith(scope_p.rstrip("/") + "/"):
@@ -195,7 +273,7 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
     try:
         provider = SerpApiProvider()
     except SearchProviderError:
-        logger.warning("SerpApiProvider initialization failed.")
+        logger.warning("Discovery diagnostic=%s", "SERPAPI_PROVIDER_UNAVAILABLE")
         return _failed_report(
             request,
             planned_queries,
@@ -207,7 +285,7 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
             ),
         )
     except Exception:
-        logger.exception("Unexpected error initializing search provider.")
+        logger.warning("Discovery diagnostic=%s", "SERPAPI_INIT_UNEXPECTED")
         return _failed_report(
             request,
             planned_queries,
@@ -249,7 +327,7 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
         try:
             raw_items = provider.search(text)
         except SearchProviderError:
-            logger.warning("Search provider error on query_id=%s", query_id)
+            logger.warning("Discovery diagnostic=%s query_id=%s", "SERPAPI_SEARCH_FAILED", query_id)
             query_executions.append(
                 QueryExecution(
                     query_id=query_id,
@@ -267,7 +345,7 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
             )
             continue
         except Exception:
-            logger.exception("Unexpected error during search execution for query_id=%s", query_id)
+            logger.warning("Discovery diagnostic=%s query_id=%s", "SERPAPI_SEARCH_UNEXPECTED", query_id)
             query_executions.append(
                 QueryExecution(
                     query_id=query_id,
