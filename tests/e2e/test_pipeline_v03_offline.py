@@ -406,6 +406,53 @@ def test_unnamed_lab_bootstraps_org_context_and_reaches_c(discover, search_wire)
     assert_contract(result)
 
 
+@pytest.mark.parametrize("body", [
+    "<p>The visitor said: “I work remotely. We study textile systems. We study garden tools.”</p>",
+    "<p><q>We study textile systems.</q></p>",
+    "<p>We study <code>fabricated results</code>.</p>",
+    "<header><h2>Partner Systems Lab</h2></header><p>We study textile systems.</p>",
+    "<p>Our lab is part of Example University.</p><p>Our lab is not part of Example University.</p>",
+])
+def test_unnamed_org_excludes_unattributable_or_denied_statements(body):
+    about = MAIN + "about"
+    service, _, clock = setup({
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a></nav>',
+        about: "<h1>About</h1>" + body,
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert result.context.claims == result.context.relations == []
+    assert result.analysis is None
+    assert_contract(result)
+
+
+def test_unnamed_org_cannot_borrow_field_support_from_another_section():
+    service, _, clock = setup({
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a></nav>',
+        MAIN + "about": ("<h1>About</h1><section><p>Our lab studies dependable computing.</p>"
+                         "<p>Research field: fault tolerance</p></section>"
+                         "<section><p>Research field: fabric design</p></section>"),
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert {item.content.value for item in result.context.claims} == {"dependable computing", "fault tolerance"}
+    assert_contract(result)
+
+
+def test_named_org_does_not_inherit_fields_or_links_through_an_article():
+    research = MAIN + "research"
+    service, wire, clock = setup({
+        MAIN: ('<h1>Official Design Lab</h1><h2>Research</h2><article>'
+               '<p>Research field: borrowed robotics</p><a href="research">Research</a></article>'),
+        research: "<h1>Research</h1><p>Our lab studies synthetic claims.</p>",
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert research not in wire.preparations
+    assert {item.content.value for item in result.context.claims} == {"Official Design Lab"}
+    assert_contract(result)
+
+
 @pytest.mark.parametrize("official_heading", [False, True])
 def test_partner_article_does_not_supply_official_context(official_heading):
     lead = ("<title>Official Design Lab</title><h1>Official Design Lab</h1>"

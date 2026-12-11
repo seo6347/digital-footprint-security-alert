@@ -37,6 +37,7 @@ _RESEARCH = re.compile(
 )
 _PROJECT = re.compile(r"(?:lab |our |research )?(?:projects|activities|news)|프로젝트|연구실 소식")
 _LAB_CONTENT_SECTIONS = {"article", "section", "li", "td"}
+_EDITORIAL_CONTAINERS = {"article", "aside"}
 _OTHER_ORGANIZATION = re.compile(r".+\b(?:university|college|institute|department)$|.+(?:대학교|연구소)$")
 _INTEREST = re.compile(r"(?:personal |my )?research interests|interests|연구 관심 분야|관심 분야")
 _PERSONAL_SECTION = re.compile(
@@ -81,13 +82,15 @@ _OBFUSCATED_EMAIL = re.compile(
     r"(?:\s+dot\s+|\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\.)\s*)[\w-]+", re.I
 )
 _EXCLUDED_TAGS = {"blockquote", "q", "cite", "address", "code", "pre"}
+_QUOTED_PASSAGE = re.compile(r"""["“”«»‘]|(?<!\w)'(?=\S)""")
 _NONFACT_SECTION = re.compile(
     r"(?:selected )?(?:references|bibliography|citations)|(?:other |external |partner )"
     r"(?:labs?|institutions|organizations|research|projects)|partners|collaborators|visiting speakers|참고 문헌"
 )
 _LAB_STATEMENT = re.compile(
     r"(?P<actor>.+?) (?P<verb>(?:does|do) not (?:research|study|focus on)|"
-    r"research(?:es)?|stud(?:y|ies)|focus(?:es)? on|(?:is|are) (?:part of|affiliated with)|belongs? to) (?P<value>.+)",
+    r"research(?:es)?|stud(?:y|ies)|focus(?:es)? on|(?:is|are) (?:not )?(?:part of|affiliated with)|"
+    r"belongs? to|(?:does|do) not belong to) (?P<value>.+)",
     re.I,
 )
 _LAB_AFFILIATION = {"is part of", "are part of", "is affiliated with", "are affiliated with", "belongs to", "belong to"}
@@ -263,7 +266,8 @@ def _lab_headings(page, tree):
         if tag == "h2" and _normalize(name) != title:
             continue
         spans = _refs(page, heading.indices)
-        if spans and all(page.validate(span) for span in spans):
+        if (spans and not page.has_inline_exclusions(heading.indices)
+                and all(not _exclude_unit(tree, span.block_id) and page.validate(span) for span in spans)):
             yield name, heading.block_id, spans
 
 
@@ -312,11 +316,13 @@ def _organization_links(page, tree, snapshot_id, name_block, lab_name):
         label = _normalize(link.text)
         ancestors = [tree.blocks[bid] for bid in tree.paths[link.block_id]]
         if (not _ORG_LINK.fullmatch(label) or index not in page.hrefs or _exclude_unit(tree, link.block_id)
-                or any(_person(block) or block.block_id in other_sections for block in ancestors)):
+                or page.has_inline_exclusions(link.text_indices)
+                or any(_person(block) or block.block_id in other_sections or block.tag in _EDITORIAL_CONTAINERS
+                       for block in ancestors)):
             continue
         in_navigation = any(block.tag == "nav" for block in ancestors)
         if name_block is None and any(
-            block.tag in {"article", "aside", "td", "tr"} or (block.tag == "section" and not in_navigation)
+            block.tag in {"td", "tr"} or (block.tag == "section" and not in_navigation)
             for block in ancestors
         ):
             continue
@@ -415,7 +421,7 @@ def _different_publisher(page, tree, lab_name):
                 or any(pattern.fullmatch(unit.value) for pattern in (_ABOUT, _RESEARCH, _PROJECT, _ORG_LINK))
                 or unit.value == expected):
             continue
-        if tag == "h2" and any(
+        if tag == "h2" and not any(tree.blocks[bid].tag == "header" for bid in tree.paths[unit.block_id]) and any(
             tree.blocks[parent.block_id].tag == "h1" and (
                 parent.value == expected or any(pattern.fullmatch(parent.value) for pattern in (_ABOUT, _RESEARCH, _PROJECT))
             ) for parent in _scope_outline(tree, unit.block_id, headings)
@@ -517,7 +523,8 @@ def _organization_units(pages, trees, official, owned, context):
             path = tree.paths[unit.block_id]
             if (tree.blocks[unit.block_id].tag in _HEADINGS or unit.block_id in personal_blocks[snapshot_id]
                     or _exclude_unit(tree, unit.block_id)
-                    or any(_person(tree.blocks[bid]) or bid in other_sections for bid in path)):
+                    or any(_person(tree.blocks[bid]) or bid in other_sections
+                           or tree.blocks[bid].tag in _EDITORIAL_CONTAINERS for bid in path)):
                 continue
             outline = _scope_outline(tree, unit.block_id, headings)
             if (not outline
@@ -530,18 +537,19 @@ def _organization_units(pages, trees, official, owned, context):
                 continue
             section = outline[0]
             named = any(item.block_id == name_block for item in outline)
-            in_article = any(tree.blocks[bid].tag in {"article", "aside"} for bid in path)
-            if not named and in_article:
-                continue
             if section.block_id != name_block and not any(pattern.fullmatch(section.value)
                                                            for pattern in (_ABOUT, _RESEARCH, _PROJECT)):
                 continue
             if not named and _ABOUT.fullmatch(section.value) and not about_page:
                 continue
             refs = _refs(page, unit.indices)
-            if not refs:
+            if not refs or page.has_inline_exclusions(unit.indices) or any(
+                _exclude_unit(tree, span.block_id) for span in refs
+            ):
                 continue
             text = _text(page, unit)
+            if _QUOTED_PASSAGE.search(text):
+                continue
             support = _refs(page, section.indices) if section.block_id != name_block else ()
             statement = _field(tree, unit, groups)
             attribute = None
@@ -549,8 +557,6 @@ def _organization_units(pages, trees, official, owned, context):
                 attribute = statement.label, statement.value
             for sentence, spans in _segments(page, refs, text, context.lab_name):
                 declaration = _organization_statement(_defined_value(sentence), context.lab_name, section.value)
-                if in_article and declaration:
-                    continue
                 candidate = Unit("organization", sentence, spans, (*support, *(proof if named else ())),
                                  section.value, declared=attribute if spans == refs else None,
                                  heading=_text(page, section) if support else None,
@@ -558,17 +564,19 @@ def _organization_units(pages, trees, official, owned, context):
                 if named:
                     yield candidate
                     continue
+                section_root = next((bid for bid in path if tree.blocks[bid].tag == "section"), None)
+                field_scope = section.block_id, section_root
                 if declaration:
                     yield candidate
                     kind, value = declaration
                     if ((kind == "university" and _institution(value, "university"))
                             or (kind == "research_field" and _professional_value(value, context))):
-                        self_proof.setdefault(section.block_id, spans)
+                        self_proof.setdefault(field_scope, spans)
                 elif attribute and attribute[0] in _UNNAMED_ORGANIZATION_FIELDS and spans == refs:
-                    fields.append((section.block_id, candidate))
-        for section_id, candidate in fields:
-            if section_id in self_proof:
-                yield replace(candidate, support=(*candidate.support, *self_proof[section_id]),
+                    fields.append((field_scope, candidate))
+        for field_scope, candidate in fields:
+            if field_scope in self_proof:
+                yield replace(candidate, support=(*candidate.support, *self_proof[field_scope]),
                               organization_basis="supported_field")
 
 
@@ -680,6 +688,9 @@ def _organization_statement(text, lab_name, section):
     named = lab_name is not None and actor == _normalize(lab_name)
     if not (named or actor in _LAB_SELF or (actor == "we" and _ABOUT.fullmatch(section))):
         return None
+    if verb in {"is not part of", "are not part of", "is not affiliated with", "are not affiliated with",
+                "does not belong to", "do not belong to"}:
+        return "denied_university", match["value"]
     if verb.startswith(("does not ", "do not ")):
         return "denied_research", match["value"]
     return ("university" if verb in _LAB_AFFILIATION else "research_field"), match["value"]
@@ -821,8 +832,12 @@ def _contradictions(context):
                     yield unit.scope, "role", _normalize(match[1])
         else:
             statement = _organization_statement(text, context.lab_name, unit.section)
-            if statement and statement[0] == "denied_research" and _professional_value(statement[1], context):
-                yield unit.scope, "research_field", _normalize(statement[1])
+            if statement:
+                kind, value = statement
+                if kind == "denied_research" and _professional_value(value, context):
+                    yield unit.scope, "research_field", _normalize(value)
+                elif kind == "denied_university" and _institution(value, "university"):
+                    yield unit.scope, "university", _normalize(value)
 
 
 def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):

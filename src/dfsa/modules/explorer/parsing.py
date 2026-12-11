@@ -122,6 +122,7 @@ class _DocumentParser(HTMLParser):
         self.link_tags = []
         self.image_tags = {}
         self.link_images = {}
+        self.inline_excluded_texts = set()
         # Frames: tag, inherited block id, excluded, title, link draft.
         self.stack = []
         self.titles = []
@@ -228,6 +229,8 @@ class _DocumentParser(HTMLParser):
         index = len(self.texts)
         self.texts.append(ParsedText(block, raw, _normalize(raw), start, start + len(source)))
         for frame in self.stack:
+            if self.evidence_tags and frame[0] in {"q", "cite", "code"}:
+                self.inline_excluded_texts.add(index)
             if frame[4] is not None:
                 frame[4][2].append(index)
 
@@ -257,6 +260,7 @@ class _OriginalEvidenceTags:
     images: dict[int, tuple[int, int]]
     link_alts: dict[int, tuple[tuple[str | None, ...], ...]]
     structure_matches: bool
+    inline_excluded_texts: frozenset[int]
 
 
 def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
@@ -266,7 +270,7 @@ def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
         parser.feed(document.html_text)
         parser.close()
     except (_Problem, ValueError, AssertionError):
-        return _OriginalEvidenceTags({}, {}, {}, False)
+        return _OriginalEvidenceTags({}, {}, {}, False, frozenset())
     links, images, alts = {}, {}, {}
     for index, (link, parsed) in enumerate(zip(document.links, parser.parsed_links())):
         if (link == parsed and 0 <= link.block_id < len(document.blocks)
@@ -279,7 +283,8 @@ def original_evidence_tags(document: ParsedDocument) -> _OriginalEvidenceTags:
         if block < len(document.blocks) and document.blocks[block] == parser.blocks[block]:
             images[block] = span
     structure_matches = document.blocks == tuple(parser.blocks) and document.texts == tuple(parser.texts)
-    return _OriginalEvidenceTags(links, images, alts, structure_matches)
+    return _OriginalEvidenceTags(links, images, alts, structure_matches,
+                                 frozenset(parser.inline_excluded_texts))
 
 
 def parse_html(fetched: FetchedHTML) -> ParsedDocument | ParseFailure:
