@@ -109,6 +109,9 @@ class SnapshotEvidence:
     def bind_original_tags(self):
         return using_original_tags(self.document, self._original)
 
+    def has_inline_exclusions(self, indices):
+        return not self._original.inline_excluded_texts.isdisjoint(indices)
+
     def text(self, index: int) -> Span:
         unit = self.document.texts[index]
         return Span(self.snapshot.snapshot_id, unit.block_id, unit.start, unit.end, unit.raw_text, text_id=index)

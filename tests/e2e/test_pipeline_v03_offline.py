@@ -309,7 +309,7 @@ def test_bilingual_mixed_roster_uses_the_name_link_and_keeps_robots(deny_profile
 
 
 @pytest.mark.parametrize("anchor", ["visible_h2", "title_with_about", "conflicting_about", "conflicting_main"])
-def test_organization_navigation_requires_a_citable_lab_anchor(anchor):
+def test_organization_navigation_keeps_citable_lab_claims_separate(anchor):
     title = "<title>Example Lab</title>"
     headings = {
         "visible_h2": "<h1>Welcome</h1><header><h2>Example Lab</h2></header>",
@@ -337,8 +337,10 @@ def test_organization_navigation_requires_a_citable_lab_anchor(anchor):
     assert unrelated_about not in wire.preparations
     assert (about in wire.urls) == (anchor != "conflicting_main")
     accepted = anchor in {"visible_h2", "title_with_about"}
-    assert (research in wire.urls) == accepted
+    assert (research in wire.urls) == (anchor != "conflicting_main")
+    lab = next(entity for entity in result.context.entities if entity.entity_id == result.approval.laboratory_id)
     if accepted:
+        assert lab.label == "Example Lab"
         assert result.analysis.organization_context
         assert result.analysis.personal_profile
         organization_claims = [claim for claim in result.context.claims if claim.owner_id == result.approval.laboratory_id]
@@ -351,9 +353,141 @@ def test_organization_navigation_requires_a_citable_lab_anchor(anchor):
                                  if snapshot.source_id == main_source)
             assert all(evidence.snapshot_id != main_snapshot for evidence in result.context.evidence)
     else:
+        assert lab.label == "승인된 연구실"
         assert not any(claim.owner_id == result.approval.laboratory_id for claim in result.context.claims)
         assert not any(relation.from_id == result.approval.laboratory_id for relation in result.context.relations)
         assert result.analysis.organization_context is None
+    assert_contract(result)
+
+
+@pytest.mark.parametrize("discover", [False, True])
+def test_unnamed_lab_bootstraps_org_context_and_reaches_c(discover, search_wire):
+    main = f"https://{urlsplit(MAIN).hostname}/" if discover else MAIN
+    people, about, research, partner = (main + path for path in ("people", "about", "research", "partner-news"))
+    routes = {
+        main: ('<title>Welcome to the site</title><h1>Welcome</h1>'
+               '<nav><a href="people">People</a><a href="about">About</a>'
+               '<a href="research">Research</a><a href="partner-news">News</a></nav>'),
+        people: _ST3["ROSTER"].format(f'<a href="mailto:{EMAIL}">Email</a>'),
+        about: ('<title>Our Laboratory</title><h1>Our Laboratory</h1><p>Our laboratory is part of Example University. '
+                'We study dependable computing.</p>'
+                '<p>Lab director: Dr. Rowan Vale</p>'
+                '<blockquote><p>We study stolen quotes.</p><a href="quote-about">About</a></blockquote>'
+                '<article><h2>Partner Lab</h2><h3>About</h3><p>We study foreign systems.</p></article>'
+                '<section><h2>Another University</h2><h3>About</h3><p>We study external systems.</p></section>'
+                '<section><h2>Jamie Lee</h2><h3>About</h3><p>We study personal topics.</p></section>'
+                '<p>Unverified Lab researches unrelated subjects.</p>'
+                '<h2>Another Institute</h2><h3>About</h3><p>We study borrowed technologies.</p>'
+                '<a href="institute-about">About</a>'),
+        research: ('<h1>Research</h1><p>Our lab researches accessible interfaces.</p>'
+                   '<ul><li>unspecified research topic</li></ul>'),
+        partner: ('<h1>Partner Institute</h1><h2>About</h2><p>We study hidden systems.</p>'
+                  '<nav><a href="partner-about">About</a></nav>'),
+    }
+    if discover:
+        search_wire(result=people)
+    service, wire, clock = setup(routes, scope=main)
+    start = service.start(SUBJECT, owner=OWNER, discover=discover)
+    candidate = start.selectable_candidate_ids[0] if discover else None
+    result = drive(service, approve(service, start.state, main, candidate_id=candidate), clock).result
+    assert {about, research, partner} <= set(wire.urls)
+    assert not {main + path for path in ("partner-about", "quote-about", "institute-about")} & set(wire.preparations)
+    lab = next(entity for entity in result.context.entities if entity.entity_id == result.approval.laboratory_id)
+    assert lab.label == "승인된 연구실"
+    claims = [item for item in result.context.claims if item.owner_id == lab.entity_id]
+    assert {item.content.value for item in claims} == {
+        "Example University", "dependable computing", "accessible interfaces", "Dr. Rowan Vale",
+    }
+    assert {relation.kind for relation in result.context.relations if relation.from_id == lab.entity_id} == {
+        "PART_OF", "RESEARCHES", "LED_BY",
+    }
+    assert result.analysis.organization_context.claim_ids == [item.claim_id for item in claims]
+    assert result.analysis.personal_profile
+    assert_contract(result)
+
+
+@pytest.mark.parametrize("body", [
+    "<p>The visitor said: “I work remotely. We study textile systems. We study garden tools.”</p>",
+    "<p><q>We study textile systems.</q></p>",
+    "<p>We study <code>fabricated results</code>.</p>",
+    "<header><h2>Partner Systems Lab</h2></header><p>We study textile systems.</p>",
+    "<p>Our lab is part of Example University.</p><p>Our lab is not part of Example University.</p>",
+])
+def test_unnamed_org_excludes_unattributable_or_denied_statements(body):
+    about = MAIN + "about"
+    service, _, clock = setup({
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a></nav>',
+        about: "<h1>About</h1>" + body,
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert result.context.claims == result.context.relations == []
+    assert result.analysis is None
+    assert_contract(result)
+
+
+def test_unnamed_org_cannot_borrow_field_support_from_another_section():
+    service, _, clock = setup({
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a></nav>',
+        MAIN + "about": ("<h1>About</h1><section><p>Our lab studies dependable computing.</p>"
+                         "<p>Research field: fault tolerance</p></section>"
+                         "<section><p>Research field: fabric design</p></section>"),
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert {item.content.value for item in result.context.claims} == {"dependable computing", "fault tolerance"}
+    assert_contract(result)
+
+
+@pytest.mark.parametrize(("body", "keep_field"), [
+    ('<div class="intro"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div><p>Research field: fault tolerance</p></div></div>', True),
+    ('<p>Our lab studies dependable computing.</p>'
+     '<div role="presentation"><p>Research field: fault tolerance</p></div>', True),
+    ('<div><p>Our lab studies dependable computing.</p></div>'
+     '<div><p>Research field: fault tolerance</p></div>', False),
+    ('<div><p>Our lab studies dependable computing.</p></div>'
+     '<p>Research field: fault tolerance</p>', False),
+    ('<div class="layout"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div role="region" aria-label="Additional information">'
+     '<p>Research field: fault tolerance</p></div></div>', False),
+    ('<div class="layout"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div><p>Research field: fault tolerance</p><h2>Partner Institute</h2></div></div>', False),
+    ('<div class="layout"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div aria-label="Visitor profile"><p>Research field: fault tolerance</p></div></div>', False),
+], ids=["shared-layout", "presentational-wrapper", "independent-divs", "outside-proof-div",
+        "nested-labeled-region", "partner-div", "visitor-div"])
+def test_unnamed_org_field_support_stays_in_the_same_intro_region(body, keep_field):
+    service, _, clock = setup({
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a></nav>',
+        MAIN + "about": "<h1>About</h1>" + body,
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    claims = {item.content.value: item for item in result.context.claims}
+    assert set(claims) == ({"dependable computing", "fault tolerance"} if keep_field else {"dependable computing"})
+    assert set(result.analysis.organization_context.claim_ids) == {claim.claim_id for claim in claims.values()}
+    if keep_field:
+        evidence = {item.evidence_id: item.quote for item in result.context.evidence}
+        assert {evidence[key] for key in claims["fault tolerance"].evidence_ids} == {
+            "Research field: fault tolerance", "About", "Our lab studies dependable computing.",
+        }
+    else:
+        assert all("fault tolerance" not in item.quote for item in result.context.evidence)
+    assert_contract(result)
+
+
+def test_named_org_does_not_inherit_fields_or_links_through_an_article():
+    research = MAIN + "research"
+    service, wire, clock = setup({
+        MAIN: ('<h1>Official Design Lab</h1><h2>Research</h2><article>'
+               '<p>Research field: borrowed robotics</p><a href="research">Research</a></article>'),
+        research: "<h1>Research</h1><p>Our lab studies synthetic claims.</p>",
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    assert research not in wire.preparations
+    assert {item.content.value for item in result.context.claims} == {"Official Design Lab"}
     assert_contract(result)
 
 
@@ -364,7 +498,8 @@ def test_partner_article_does_not_supply_official_context(official_heading):
             else "<title>Welcome to the site</title><h1>Welcome</h1>")
     partner_research = MAIN + "partner-research"
     article = ("<article><h1>Partner Systems Lab</h1><h2>Research</h2>"
-               f'<p>Distributed storage</p><a href="{partner_research}">Research</a></article>')
+               f'<p>Distributed storage</p><a href="{partner_research}">Research</a></article>'
+               '<article><h2>About</h2><p>We study partner resources.</p></article>')
     service, wire, clock = setup({MAIN: f"<main>{lead}{article}</main>"})
     start = service.start(SUBJECT, owner=OWNER, discover=False).state
     result = drive(service, approve(service, start), clock).result

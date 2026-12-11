@@ -235,11 +235,11 @@ def test_later_independent_route_allows_new_exact_evidence_without_rewriting_his
     assert pending.candidate_offer is not None and PROFILE not in network.urls
     posted = ConfirmationRequest(revision=1, **pending.candidate_offer.model_dump())
     state.record_publication(pending, posted)
-    resume = advance_profiling_v03(state, reply=reply(posted, action))
+    resume = run_profiling_v03(state.request(reply(posted, action)), state=state)
     if action == "confirm":
-        assert resume.response.context.membership.method.value == "user_confirmed"
+        assert resume.context.membership.method.value == "user_confirmed"
     else:
-        assert resume.response.context.membership.status.value == "unverified"
+        assert resume.context.membership.status.value == "unverified"
     acquire(state, ExplorationPurpose.ORGANIZATION_CONTEXT)
     result = drive(state, clock)
     assert network.urls.count(PROFILE) == 1
@@ -264,7 +264,7 @@ def test_later_discovery_cannot_reuse_hidden_confirmation_evidence(already_confi
     posted = ConfirmationRequest(revision=1, **pending.candidate_offer.model_dump())
     state.record_publication(pending, posted)
     if already_confirmed:
-        assert advance_profiling_v03(state, reply=reply(posted)).response.context.ownerships
+        assert run_profiling_v03(state.request(reply(posted)), state=state).context.ownerships
     acquire(state, ExplorationPurpose.ORGANIZATION_CONTEXT)
     current_ids = set(state.exploration.documents.snapshots)
     confirmation_ids = {item.snapshot_id for item in posted.evidence}
@@ -289,7 +289,7 @@ def test_latest_profile_contradiction_revokes_accepted_membership():
     pending = drive(state, clock)
     posted = ConfirmationRequest(revision=1, **pending.candidate_offer.model_dump())
     state.record_publication(pending, posted)
-    accepted = advance_profiling_v03(state, reply=reply(posted)).response
+    accepted = run_profiling_v03(state.request(reply(posted)), state=state)
     assert accepted.context.membership.method.value == "user_confirmed"
     acquire(state, ExplorationPurpose.ORGANIZATION_CONTEXT)
     # In ST3 the verified member may now use Personal Context, on the same session.
@@ -404,7 +404,7 @@ def test_new_route_to_an_old_exact_snapshot_does_not_override_rejection():
     pending = drive(state, clock)
     posted = ConfirmationRequest(revision=1, **pending.candidate_offer.model_dump())
     state.record_publication(pending, posted)
-    rejected = advance_profiling_v03(state, reply=reply(posted, "reject")).response
+    rejected = run_profiling_v03(state.request(reply(posted, "reject")), state=state)
     assert rejected.context.membership.status.value == "unverified"
     state.exploration.advance(organization, preferred_links=(LinkRef(main_id, 1),), only_preferred=True)
     result = drive(state, clock)
@@ -540,7 +540,7 @@ def test_blocker_f1_f3_current_counterevidence_limits_posted_and_confirmed_resul
     posted = ConfirmationRequest(revision=1, **pending.candidate_offer.model_dump())
     state.record_publication(pending, posted)
     if confirm_first:
-        assert advance_profiling_v03(state, reply=reply(posted)).response.context.membership.method.value == "user_confirmed"
+        assert run_profiling_v03(state.request(reply(posted)), state=state).context.membership.method.value == "user_confirmed"
     acquire(state, ExplorationPurpose.ORGANIZATION_CONTEXT)
     if not confirm_first:
         # The synthetic Explorer discovery occurred before Service consumed the reply.
