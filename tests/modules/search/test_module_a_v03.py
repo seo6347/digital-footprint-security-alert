@@ -1,103 +1,144 @@
-"""v0.3 Module A (Discovery) offline unit tests."""
-
-from __future__ import annotations
-
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from dfsa.contracts.v03 import (
     Discoverability,
-    DiscoveryReport,
     DiscoveryRequest,
     DiscoveryStatus,
 )
+from dfsa.modules.search.provider import SearchProviderError
 from dfsa.modules.search.query_builder_v3 import build_discovery_queries
 from dfsa.modules.search.runner_v3 import run_discovery
 
 
-# =====================================================================
-# 1. Query Builder v3 Tests
-# =====================================================================
-
-def test_build_discovery_queries_includes_official_and_abbreviation():
-    """공식 학교명 및 약어(숭실대학교 <-> 숭실대) 조합 쿼리가 올바르게 생성되는지 검증."""
-    queries = build_discovery_queries("서동균", "숭실대학교")
-
-    assert "서동균 숭실대학교" in queries
-    assert "서동균 숭실대" in queries
-    assert len(queries) == 2
-
-
-def test_build_discovery_queries_excludes_email_and_lab_name():
-    """쿼리 생성 시 이메일이나 연구실 명칭이 입력되어도 쿼리에 절대로 포함되지 않는지 검증."""
-    name = "서동균"
-    org = "숭실대학교"
-
-    queries = build_discovery_queries(name, org)
-
-    for q in queries:
-        assert "donggyun@ssu.ac.kr" not in q
-        assert "adsl" not in q.lower()
-
-
-def test_build_discovery_queries_deduplication_without_abbrev():
-    """약어가 없는 기관이거나 동일한 명칭일 경우 중복 없이 1회만 생성되는지 검증."""
-    queries = build_discovery_queries("홍길동", "한국대학교")
-
-    assert queries == ["홍길동 한국대학교"]
-
-
-def test_build_discovery_queries_empty_input():
-    """빈 입력값 처리 검증."""
-    assert build_discovery_queries("", "숭실대학교") == []
-    assert build_discovery_queries("서동균", "  ") == []
-
-
-# =====================================================================
-# 2. Discovery Runner v3 Tests
-# =====================================================================
-
-@pytest.fixture
-def sample_discovery_request() -> DiscoveryRequest:
-    return DiscoveryRequest(
-        schema_version="v0.3",
-        request_id="req_v03_test_001",
-        name="서동균",
-        official_organization="숭실대학교",
-    )
-
-
-def test_run_discovery_empty_queries_returns_failed_status(sample_discovery_request):
-    """쿼리 생성이 0건일 때 DiscoveryReport가 FAILED 상태와 에러 목록을 가지고 반환되는지 검증."""
-    with patch("dfsa.modules.search.runner_v3.build_discovery_queries", return_value=[]):
-        report = run_discovery(sample_discovery_request)
-
-        assert isinstance(report, DiscoveryReport)
-        assert report.status == DiscoveryStatus.FAILED
-        assert report.outcome == Discoverability.INDETERMINATE
-        assert len(report.errors) == 1
-        assert report.errors[0].stage == "discovery"
+def test_build_discovery_queries_uses_verified_abbreviation_and_deduplicates():
+    assert build_discovery_queries("홍길동", "한국대학교", "한국대") == [
+        "홍길동 한국대학교",
+        "홍길동 한국대",
+    ]
+    assert build_discovery_queries("홍길동", "한국대학교", "한국대학교") == [
+        "홍길동 한국대학교",
+    ]
+    assert build_discovery_queries("  ", "한국대학교") == []
 
 
 @patch("dfsa.modules.search.runner_v3.SerpApiProvider")
-def test_run_discovery_success_with_mock_provider(mock_provider_cls, sample_discovery_request):
-    """Mock Provider를 통해 정상 수집 및 DiscoveryReport 생성이 수행되는지 검증."""
-    mock_provider_instance = MagicMock()
-    mock_provider_cls.return_value = mock_provider_instance
-
-    mock_provider_instance.search.return_value = [
-        MagicMock(
-            url="https://adsl.ssu.ac.kr/people/",
-            title="People | ADSL-SSU",
-            snippet="Undergraduate Students ; Dong Gyun Seo (서동균) ...",
-            rank=1,
-        )
+def test_discovery_found_merges_url_and_preserves_provider_rank(mock_provider_cls):
+    provider = MagicMock()
+    mock_provider_cls.return_value = provider
+    provider.search.side_effect = [
+        [
+            SimpleNamespace(url="https://lab-alpha.example.org/members/index.html", provider_rank=2),
+            SimpleNamespace(url="http://serpapi.com/search?q=leak", provider_rank=1),
+        ],
+        [
+            SimpleNamespace(url="https://lab-alpha.example.org/members/index.html", provider_rank=4),
+        ],
     ]
 
-    report = run_discovery(sample_discovery_request)
+    req = DiscoveryRequest(
+        schema_version="v0.3",
+        request_id="req_found_001",
+        name="홍길동",
+        official_organization="한국대학교",
+        verified_abbreviation="한국대",
+    )
+    report = run_discovery(req)
 
-    assert report.request_id == sample_discovery_request.request_id
     assert report.status == DiscoveryStatus.SUCCESS
-    assert report.outcome in {Discoverability.FOUND, Discoverability.NOT_FOUND}
+    assert report.outcome == Discoverability.FOUND
     assert len(report.queries) == 2
+    assert len(report.results) == 2
+    assert [r.provider_rank for r in report.results[0].discovered_by] == [2, 4]
+    assert {r.query_id for r in report.results[0].discovered_by} == {"q_1", "q_2"}
+    assert len(report.candidates) == 1
+    assert report.candidates[0].main_url == "https://lab-alpha.example.org/members/"
+    assert report.candidates[0].search_result_ids == ["q_1_r_1"]
+
+
+@patch("dfsa.modules.search.runner_v3.SerpApiProvider")
+def test_discovery_not_found(mock_provider_cls):
+    provider = MagicMock()
+    mock_provider_cls.return_value = provider
+    provider.search.return_value = []
+
+    req = DiscoveryRequest(
+        schema_version="v0.3",
+        request_id="req_not_found_001",
+        name="김영희",
+        official_organization="대한대학교",
+    )
+    report = run_discovery(req)
+
+    assert report.status == DiscoveryStatus.SUCCESS
+    assert report.outcome == Discoverability.NOT_FOUND
+    assert report.results == []
+    assert report.candidates == []
+    assert report.errors == []
+
+
+@patch("dfsa.modules.search.runner_v3.SerpApiProvider")
+def test_discovery_partial_failure_without_candidates_is_indeterminate(mock_provider_cls):
+    provider = MagicMock()
+    mock_provider_cls.return_value = provider
+    provider.search.side_effect = [
+        [],
+        SearchProviderError("SERPAPI_ERROR", "SECRET_API_KEY_12345", retryable=True),
+    ]
+
+    req = DiscoveryRequest(
+        schema_version="v0.3",
+        request_id="req_partial_001",
+        name="이철수",
+        official_organization="서울공과대학교",
+        verified_abbreviation="서울공대",
+    )
+    report = run_discovery(req)
+
+    assert report.status == DiscoveryStatus.PARTIAL_SUCCESS
+    assert report.outcome == Discoverability.INDETERMINATE
+    assert report.candidates == []
+    assert len(report.errors) == 1
+    assert "SECRET_API_KEY_12345" not in report.errors[0].message
+
+
+@patch("dfsa.modules.search.runner_v3.SerpApiProvider")
+def test_discovery_total_failure_is_indeterminate(mock_provider_cls):
+    provider = MagicMock()
+    mock_provider_cls.return_value = provider
+    provider.search.side_effect = RuntimeError("INTERNAL_TRACEBACK_TOKEN_XYZ")
+
+    req = DiscoveryRequest(
+        schema_version="v0.3",
+        request_id="req_failed_001",
+        name="박민수",
+        official_organization="연세공과대학교",
+        verified_abbreviation="연세공대",
+    )
+    report = run_discovery(req)
+
+    assert report.status == DiscoveryStatus.FAILED
+    assert report.outcome == Discoverability.INDETERMINATE
+    assert report.candidates == []
+    assert len(report.errors) == 2
+    for err in report.errors:
+        assert "INTERNAL_TRACEBACK_TOKEN_XYZ" not in err.message
+
+
+@patch("dfsa.modules.search.runner_v3.SerpApiProvider")
+def test_verified_abbreviation_deduplicates_identical_query(mock_provider_cls):
+    provider = MagicMock()
+    mock_provider_cls.return_value = provider
+    provider.search.return_value = []
+
+    req = DiscoveryRequest(
+        schema_version="v0.3",
+        request_id="req_dedup_001",
+        name="최지우",
+        official_organization="한빛대학교",
+        verified_abbreviation="한빛대학교",
+    )
+    report = run_discovery(req)
+
+    assert len(report.queries) == 1
+    assert report.queries[0].variant == "official_name"
