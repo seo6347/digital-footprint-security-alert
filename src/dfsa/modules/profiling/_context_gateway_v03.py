@@ -167,7 +167,6 @@ class ContextGateway:
                     diagnostics.omitted["gateway_private_or_ambiguous"] += len(batch.units)
                     continue
                 answer = await client.complete(_INSTRUCTION, payload, _Answer, model=model)
-                diagnostics.gateway_calls += 1
                 diagnostics.request_bytes += len(wire)
                 diagnostics.scopes[batch.scope] += 1
                 if answer.usage.total_tokens is not None:
@@ -181,4 +180,6 @@ class ContextGateway:
                 proposals.extend(_proposals(answer.value, batch.index(), diagnostics))
             return GatewayResult(tuple(proposals), tuple(errors.values()), diagnostics)
 
-        return session.run_sync(complete)
+        result = session.run_sync(complete)
+        diagnostics.gateway_calls = session.calls
+        return result

@@ -132,7 +132,7 @@ class Proposal:
 
 @dataclass
 class ContextDiagnostics:
-    gateway_calls: int = 0
+    gateway_calls: int | None = 0
     total_tokens: int | None = None
     request_bytes: int = 0
     scopes: Counter = field(default_factory=Counter)

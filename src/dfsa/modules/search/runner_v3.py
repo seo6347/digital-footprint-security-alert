@@ -338,7 +338,7 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
         )
 
     try:
-        provider = SerpApiProvider()
+        provider = SerpApiProvider(follow_redirects=False)
     except SearchProviderError:
         logger.warning("Discovery diagnostic=%s", "SERPAPI_PROVIDER_UNAVAILABLE")
         return _failed_report(

@@ -1,0 +1,475 @@
+"""Exercise ST5 through the actual modules with offline provider and site transports."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from email.message import Message
+from io import BytesIO
+import json
+from pathlib import Path
+from runpy import run_path
+import socket
+from threading import Barrier, local
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPHandler, HTTPSHandler
+from urllib.response import addinfourl
+
+import pytest
+
+from dfsa.contracts.v03 import (
+    AnalysisRequest, ConfirmationResponse, DFSAResult, SessionState, Status, SubjectInput,
+)
+from dfsa.modules.explorer.runner_v03 import Limits
+from dfsa.modules.risk import analysis_v03
+from dfsa.service.orchestrator_v03 import OrchestratorV03, SessionError
+
+
+_ROOT = Path(__file__).parents[1]
+_ST4 = run_path(str(_ROOT / "integration" / "test_v03_context_profiling_integration.py"))
+_ST3 = _ST4["ST3"]
+_EXPLORER = _ST3["_EXPLORER"]
+MAIN, PEOPLE, PROFILE, EMAIL = (_ST4[key] for key in ("MAIN", "PEOPLE", "PROFILE", "EMAIL"))
+SUBJECT = SubjectInput(name="Alex Kim", organization="Example University", email=EMAIL)
+OWNER = "trusted-browser-owner"
+SERPAPI_KEY = "synthetic-serpapi-secret"
+
+
+@pytest.fixture(autouse=True)
+def deny_network(monkeypatch):
+    """Allow only the local wakeup socketpair that Windows asyncio creates."""
+    marker = local()
+    socketpair, connect = socket.socketpair, socket.socket.connect
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("ST5 must use the offline site and provider transports")
+
+    def local_pair(*args, **kwargs):
+        marker.pairing = True
+        try:
+            return socketpair(*args, **kwargs)
+        finally:
+            marker.pairing = False
+
+    def guarded_connect(sock, address):
+        if getattr(marker, "pairing", False) and address[0] in ("127.0.0.1", "::1"):
+            return connect(sock, address)
+        return forbidden()
+
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "create_connection"):
+        monkeypatch.setattr(socket, name, forbidden)
+    for name in ("connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, forbidden)
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket, "socketpair", local_pair)
+    monkeypatch.setattr(HTTPHandler, "http_open", forbidden)
+    monkeypatch.setattr(HTTPSHandler, "https_open", forbidden)
+    monkeypatch.setattr("httpx.HTTPTransport.handle_request", forbidden)
+    monkeypatch.setattr("httpx.AsyncHTTPTransport.handle_async_request", forbidden)
+
+
+@pytest.fixture
+def search_wire(monkeypatch):
+    monkeypatch.setenv("SERPAPI_API_KEY", SERPAPI_KEY)
+    monkeypatch.setenv("DFSA_SERPAPI_NO_CACHE", "0")
+    requests = []
+
+    def install(*, result=None, status=200, location=None):
+        def send(self, request):
+            parts = urlsplit(request.full_url)
+            requests.append((parts.hostname, parts.path, parse_qs(parts.query)))
+            assert (parts.scheme, parts.hostname, parts.path) == ("https", "serpapi.com", "/search.json")
+            headers = Message()
+            if location:
+                headers["Location"] = location
+            payload = {
+                "search_metadata": {"status": "Success"},
+                "organic_results": [{"link": result, "position": 1}] if result else [],
+            }
+            response = addinfourl(BytesIO(json.dumps(payload).encode()), headers, request.full_url, status)
+            response.msg = "synthetic provider response"
+            return response
+
+        monkeypatch.setattr(HTTPSHandler, "https_open", send)
+        return requests
+
+    return install
+
+
+def setup(routes=None, *, scope=MAIN, limits=Limits(), gateway=None, rules=None):
+    clock = _EXPLORER["Clock"]()
+    if routes is None:
+        routes = _ST4["site"]()
+    wire = _EXPLORER["Network"](
+        clock, _ST3["_RESPONSE"], routes, _EXPLORER["robots"]() if rules is None else rules,
+    )
+    service = OrchestratorV03(
+        approved_scopes=(scope,), limits=limits, network_factory=lambda: wire,
+        gateway=gateway, clock=clock, wall_clock=clock.utc, wait=clock.wait,
+    )
+    return service, wire, clock
+
+
+def approve(service, state, url=MAIN, *, candidate_id=None):
+    approval = {"origin": "direct_url", "scope_url": url}
+    if candidate_id is not None:
+        approval.update(origin="search_candidate", candidate_id=candidate_id)
+    return service.approve(state.request_id, approval, owner=OWNER, revision=state.revision)
+
+
+def advance(service, state):
+    return service.advance(state.request_id, owner=OWNER, revision=state.revision)
+
+
+def drive(service, view, clock):
+    for _ in range(60):
+        if view.state.phase != "running":
+            return view.state
+        if view.retry_after_seconds:
+            clock.wait(view.retry_after_seconds)
+        view = advance(service, view.state)
+    pytest.fail("The static run did not reach a session boundary")
+
+
+def respond(service, state, action):
+    candidate_id = None if action == "defer" else state.confirmation.candidates[0].candidate_id
+    return service.respond_confirmation(
+        state.request_id, ConfirmationResponse(
+            schema_version="v0.3", request_id=state.request_id, revision=state.revision,
+            action=action, candidate_id=candidate_id,
+        ), owner=OWNER,
+    )
+
+
+def assert_contract(result):
+    assert DFSAResult.model_validate_json(result.model_dump_json()) == result
+    if result.analysis:
+        result.analysis.validate_against(AnalysisRequest(
+            schema_version="v0.3", request_id=result.request_id, subject=result.subject, approval=result.approval,
+            sources=result.exploration.sources, snapshots=result.exploration.snapshots, context=result.context,
+        ))
+
+
+def test_search_candidate_then_verified_analysis(search_wire):
+    root = f"https://{urlsplit(MAIN).hostname}/"
+    routes = {url.replace(MAIN, root, 1): html for url, html in _ST4["site"]().items()}
+    search = search_wire(result=root + "people")
+    service, wire, clock = setup(routes, scope=root)
+    start = service.start(SUBJECT, owner=OWNER)
+    candidate, = start.selectable_candidate_ids
+    assert start.state.discoverability.outcome == "found"
+    assert search[0][2]["q"] == ["Alex Kim Example University"]
+    assert EMAIL not in repr(search) and wire.urls == []
+    state = drive(service, approve(service, start.state, root, candidate_id=candidate), clock)
+    assert state.phase == "completed"
+    result = service.get_result(state.request_id, owner=OWNER)
+    assert result.status == Status.SUCCESS
+    assert result.affiliated_laboratory_discovered
+    assert state.membership.method == "web_exact_email"
+    assert result.analysis.personal_profile and result.analysis.organization_context
+    assert SessionState.model_validate_json(state.model_dump_json()) == state
+    assert_contract(result)
+    diagnostics = service.get_diagnostics(state.request_id, owner=OWNER)
+    assert diagnostics.discovery_queries == 1
+    assert diagnostics.http_requests == len(wire.urls) == result.exploration.budget.requests_used
+    assert diagnostics.acquired_snapshots == len(result.exploration.snapshots)
+    assert diagnostics.personal_claims and diagnostics.organization_claims and diagnostics.relations
+    assert diagnostics.gateway_calls == 0 and diagnostics.gateway_total_tokens is None
+    assert EMAIL not in repr(asdict(diagnostics))
+    final_revision = state.revision
+    result.context.claims.clear()
+    assert service.get_result(state.request_id, owner=OWNER).context.claims
+    with pytest.raises(SessionError) as completed:
+        service.advance(state.request_id, owner=OWNER, revision=final_revision)
+    assert completed.value.status_code == 409
+    assert len(wire.urls) == diagnostics.http_requests
+
+
+@pytest.mark.parametrize("search_status", ["not_run", "failed", "not_found"])
+def test_direct_approval_independent_of_discovery(search_status, search_wire):
+    requests = search_wire(status=503 if search_status == "failed" else 200)
+    service, wire, clock = setup()
+    start = service.start(SUBJECT, owner=OWNER, discover=search_status != "not_run")
+    assert len(requests) == (0 if search_status == "not_run" else 1)
+    assert start.state.discoverability.outcome == {"not_run": "not_run", "failed": "indeterminate",
+                                                  "not_found": "not_found"}[search_status]
+    assert not wire.urls
+    result = drive(service, approve(service, start.state), clock).result
+    assert result.status == "success" and not result.affiliated_laboratory_discovered
+    assert result.approved_target_match == {"not_run": "not_applicable", "failed": "indeterminate",
+                                            "not_found": "not_matched"}[search_status]
+    assert result.errors == result.profiling_errors == []
+    assert_contract(result)
+
+
+@pytest.mark.parametrize("action", ["confirm", "reject"])
+def test_real_confirmation_defer_and_resume(action, monkeypatch):
+    gateway_sent = []
+    gateway = _ST4["gateway"](lambda _: [], gateway_sent, monkeypatch)
+    service, wire, clock = setup(_ST4["site"](address=None), gateway=gateway)
+    pending = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock)
+    assert pending.phase == "awaiting_member_confirmation"
+    prior = wire.urls
+    assert pending.exploration.budget.requests_used == len(prior)
+    assert _ST4["RESEARCH"] not in prior and not gateway_sent
+    assert respond(service, pending, "defer").state == pending
+    with pytest.raises(SessionError) as paused:
+        advance(service, pending)
+    assert paused.value.status_code == 409
+    assert wire.urls == prior and gateway_sent == []
+    restarted = respond(service, pending, action)
+    with pytest.raises(SessionError) as duplicate:
+        respond(service, pending, action)
+    assert duplicate.value.status_code == 409
+    result = drive(service, restarted, clock).result
+    assert wire.urls[:len(prior)] == prior
+    assert len(wire.urls) == len(set(wire.urls))
+    assert {item.snapshot_id for item in pending.exploration.snapshots} <= {
+        item.snapshot_id for item in result.exploration.snapshots
+    }
+    expected_scopes = {"personal", "organization"} if action == "confirm" else {"organization"}
+    assert {payload["scope"] for _, payload in gateway_sent} == expected_scopes
+    if action == "confirm":
+        assert result.context.membership.method == "user_confirmed"
+        evidence = {item.evidence_id: item for item in result.context.evidence}
+        assert all(evidence[item.evidence_id] == item for item in pending.confirmation.evidence)
+    else:
+        assert result.context.membership.reason == "user_rejected"
+        assert result.context.membership.method is None and not result.context.ownerships
+        assert result.analysis.personal_profile is None
+        assert not any(item.owner_id == result.subject.subject_id for item in result.context.claims)
+        assert not any(result.subject.subject_id in (edge.from_id, edge.to_id) for edge in result.context.relations)
+    assert_contract(result)
+
+
+@pytest.mark.parametrize("address", ["other@example.org", None])
+def test_unverified_or_conflicting_membership_limits_to_org(address):
+    site = _ST4["site"](address=address, member=address is not None)
+    if address is not None:
+        site[PEOPLE] += f'<section><h2>Jamie Lee</h2><a href="mailto:{EMAIL}">Email</a></section>'
+    service, _, clock = setup(site)
+    result = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock).result
+    assert result.status == "limited"
+    assert result.context.membership.status == ("conflict" if address else "unverified")
+    assert result.analysis.organization_context
+    assert not result.analysis.personal_profile
+    assert not any(item.audience == "personalized" for item in result.analysis.security_risk_awareness)
+    assert_contract(result)
+
+
+def test_relation_only_from_real_profiling_reaches_c():
+    html = (
+        '<h1>People</h1><section class="org-context"><h2>Alex Kim</h2>'
+        f'<p>PhD student</p><p>{EMAIL}</p></section>'
+    )
+    service, _, clock = setup({MAIN: html})
+    result = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock).result
+    assert result.context.membership.status == "verified"
+    assert not result.context.claims and not result.context.ownerships
+    assert [relation.kind for relation in result.context.relations] == ["MEMBER_OF"]
+    assert result.analysis.personal_profile and len(result.analysis.relationship_graph.edges) == 1
+    assert_contract(result)
+
+
+def test_real_c_accepts_relation_only_contract_fixture():
+    request = AnalysisRequest.model_validate_json(
+        (_ROOT / "fixtures" / "v03" / "analysis_relations_only.json").read_text(encoding="utf-8"),
+    )
+    assert not request.context.claims and request.context.has_context()
+    analysis = analysis_v03.run_analysis(request)
+    analysis.validate_against(request)
+    assert analysis.relationship_graph.edges
+
+
+def test_owner_revision_expiry_cancel_and_deep_copies():
+    service, wire, clock = setup(_ST4["site"](address=None))
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    start.subject.name = "altered"
+    assert service.get_state(start.request_id, owner=OWNER).state.subject.name == SUBJECT.name
+    with pytest.raises(SessionError) as other:
+        service.approve(start.request_id, {"origin": "direct_url", "scope_url": MAIN}, owner="other", revision=0)
+    assert other.value.status_code == 404 and wire.urls == []
+    running = approve(service, start)
+    with pytest.raises(SessionError) as stale:
+        advance(service, start)
+    assert stale.value.status_code == 409 and wire.urls == []
+    pending = drive(service, running, clock)
+    before = wire.urls
+    clock.wait(899)
+    assert respond(service, pending, "defer").state == pending
+    clock.wait(1)
+    assert service.expire_due() == 1
+    assert service.get_state(pending.request_id, owner=OWNER).state.phase == "expired"
+    with pytest.raises(SessionError) as expired:
+        respond(service, pending, "confirm")
+    assert expired.value.status_code == 410 and wire.urls == before
+    second = approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state).state
+    stopped = service.cancel(second.request_id, owner=OWNER, revision=second.revision).state
+    assert stopped.phase == "cancelled"
+    with pytest.raises(SessionError) as cancelled:
+        advance(service, stopped)
+    assert cancelled.value.status_code == 410 and wire.urls == before
+
+
+def test_concurrent_duplicate_advances_execute_one_batch():
+    service, wire, _ = setup()
+    running = approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state).state
+    gate = Barrier(2)
+
+    def submit():
+        gate.wait(timeout=3)
+        try:
+            return advance(service, running).state.revision
+        except SessionError as exc:
+            assert exc.status_code == 409
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = (pool.submit(submit) for _ in range(2))
+        revisions = [first.result(timeout=5), second.result(timeout=5)]
+    assert revisions.count(None) == 1 and revisions.count(running.revision + 1) == 1
+    assert wire.urls == [_EXPLORER["ROBOTS"], MAIN]
+
+
+def test_concurrent_duplicate_confirmation_consumes_one_reply():
+    service, wire, clock = setup(_ST4["site"](address=None))
+    pending = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock)
+    before = wire.urls
+    gate = Barrier(2)
+
+    def submit():
+        gate.wait(timeout=3)
+        try:
+            return respond(service, pending, "confirm")
+        except SessionError as exc:
+            assert exc.status_code == 409
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = (pool.submit(submit) for _ in range(2))
+        replies = [first.result(timeout=5), second.result(timeout=5)]
+    assert wire.urls == before
+    resumed, = (reply for reply in replies if reply is not None)
+    assert drive(service, resumed, clock).result.context.membership.method == "user_confirmed"
+    assert wire.urls[:len(before)] == before and len(set(wire.urls)) == len(wire.urls)
+
+
+def test_unreviewed_approval_and_out_of_scope_redirect():
+    outside = "https://outside.example.org/group/"
+    service, wire, clock = setup({MAIN: _EXPLORER["redirect"](outside)})
+    state = service.start(SUBJECT, owner=OWNER, discover=False).state
+    for url in [outside, "https://github.com/example/", MAIN + "people/alex", MAIN.split("/group/")[0] + "/"]:
+        with pytest.raises(SessionError) as invalid:
+            approve(service, state, url)
+        assert invalid.value.status_code == 422
+    assert wire.urls == []
+    result = drive(service, approve(service, state), clock).result
+    assert result.exploration.stop_reason == "policy_blocked"
+    assert result.stages.profiling == "skipped" and result.analysis is None
+    assert outside not in wire.preparations
+    assert_contract(result)
+
+
+def test_serpapi_redirect_is_rejected_and_email_never_leaves_search_input(search_wire, caplog):
+    requests = search_wire(status=302, location=MAIN)
+    service, wire, _ = setup()
+    private = SubjectInput(name=f"Alex {EMAIL.replace('@', '%40')}", organization="Example University", email=EMAIL)
+    with pytest.raises(SessionError) as names:
+        service.start(private, owner=OWNER)
+    assert names.value.status_code == 422 and EMAIL not in str(names.value)
+    assert requests == []
+    start = service.start(SUBJECT, owner=OWNER).state
+    assert start.discoverability.status == "failed" and wire.urls == []
+    assert len(requests) == 1
+    assert SERPAPI_KEY not in start.model_dump_json() + caplog.text
+    assert EMAIL not in start.model_dump_json() + caplog.text
+
+
+def test_pacing_pause_has_no_budget_exhaustion_and_can_continue():
+    service, wire, clock = setup(limits=Limits(request_interval=1, page_seconds=5),
+                                 rules=_EXPLORER["robots"]("User-agent: DFSA\nCrawl-delay: 7\n"))
+    view = approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state)
+    for _ in range(10):
+        if view.retry_after_seconds:
+            break
+        view = advance(service, view.state)
+    assert view.retry_after_seconds > 0
+    count = len(wire.sent)
+    assert advance(service, view.state).retry_after_seconds == view.retry_after_seconds
+    assert len(wire.sent) == count
+    final = drive(service, view, clock)
+    assert final.phase == "completed"
+    assert final.result.exploration.stop_reason == "frontier_exhausted"
+    assert final.result.exploration.budget.requests_used == len(wire.urls)
+    assert service.get_diagnostics(final.request_id, owner=OWNER).pacing_seconds > 0
+
+
+def test_actual_budget_limit_is_reported():
+    service, wire, clock = setup(limits=Limits(max_requests=2))
+    result = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock).result
+    assert len(wire.urls) == result.exploration.budget.requests_used == 2
+    assert result.exploration.stop_reason == "budget_exhausted"
+    assert result.status == "limited"
+    assert_contract(result)
+
+
+@pytest.mark.parametrize("http_status", [200, 500])
+def test_no_usable_context_skips_c_and_distinguishes_acquisition_failure(http_status, monkeypatch):
+    def forbidden(_):
+        pytest.fail("C must only run with usable B context")
+
+    monkeypatch.setattr("dfsa.service.orchestrator_v03.run_analysis", forbidden)
+    service, _, clock = setup({MAIN: {"body": b"<h1>Information</h1>", "code": http_status}})
+    result = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock).result
+    assert result.analysis is None and result.stages.analysis == "skipped"
+    assert not result.profiling_errors
+    if http_status == 200:
+        assert result.status == "limited" and not result.context.has_context()
+        assert result.stages.profiling == "limited"
+    else:
+        assert result.status == "failed" and result.exploration.errors and result.exploration.snapshots == []
+        assert result.stages.profiling == "skipped" and result.context is None
+    assert_contract(result)
+
+
+def test_real_c_contract_failure_preserves_b_without_publishing_bad_references(monkeypatch):
+    actual_graph = analysis_v03.build_relationship_graph
+
+    def bad_graph(context):
+        graph = actual_graph(context)
+        graph.edges[0].relation_id = "invalid-analysis-reference"
+        return graph
+
+    monkeypatch.setattr(analysis_v03, "build_relationship_graph", bad_graph)
+    service, _, clock = setup()
+    result = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock).result
+    assert result.status == "partial_success" and result.analysis.status == "failed"
+    assert result.context.has_context() and result.context.membership.status == "verified"
+    assert result.analysis.errors[0].code == "ANALYSIS_VALIDATION_ERROR"
+    assert "invalid-analysis-reference" not in result.model_dump_json()
+    assert_contract(result)
+
+
+def test_explorer_gateway_and_c_errors_preserve_verified_context(monkeypatch, caplog):
+    gateway_sent = []
+    gateway = _ST4["gateway"](lambda _: 503, gateway_sent, monkeypatch)
+    routes = _ST4["site"]()
+    routes[_ST4["RESEARCH"]] = {"code": 500, "body": b"sensitive-html-provider-exception"}
+    service, wire, clock = setup(routes, gateway=gateway)
+
+    def fail_graph(context):
+        raise RuntimeError("private-c-exception synthetic-secret")
+
+    monkeypatch.setattr(analysis_v03, "build_relationship_graph", fail_graph)
+    final = drive(service, approve(service, service.start(SUBJECT, owner=OWNER, discover=False).state), clock)
+    result = final.result
+    assert result.status == "partial_success"
+    assert result.context.has_context() and result.analysis.personal_profile
+    assert result.exploration.errors and result.profiling_errors and result.analysis.errors and not result.errors
+    assert result.exploration.stop_reason == "technical_failure"
+    assert [result.stages.exploration, result.stages.profiling, result.stages.analysis] == ["partial_success"] * 3
+    diagnostics = service.get_diagnostics(final.request_id, owner=OWNER)
+    assert diagnostics.gateway_calls == len(gateway_sent) > 0 and diagnostics.gateway_total_tokens is None
+    assert diagnostics.http_requests == len(wire.urls)
+    public = result.model_dump_json() + caplog.text + repr(diagnostics)
+    assert all(secret not in public for secret in ("private-c-exception", "synthetic-secret",
+                                                   "sensitive-html-provider-exception", "test-st4-credential"))
+    assert_contract(result)
