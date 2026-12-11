@@ -33,7 +33,22 @@ logger = logging.getLogger(__name__)
 
 _FILE_EXTENSIONS = (".html", ".htm", ".php", ".jsp", ".asp", ".aspx", ".pdf")
 
-# 하위 섹션 경로가 붙은 경우 연구실 루트 도출을 위해 잘라낼 섹션 세그먼트
+# 확인된 연구실 전용 호스트 (소문자 기준)
+CONFIRMED_LAB_HOSTS: set[str] = {
+    "adsl.ssu.ac.kr",
+}
+
+# 여러 연구실이 모여 있는 컨테이너 경로 (하위 첫 세그먼트까지 개별 연구실 단위로 구분)
+_LAB_CONTAINER_SEGMENTS = {
+    "lab",
+    "labs",
+    "laboratory",
+    "laboratories",
+    "research-lab",
+    "research-labs",
+}
+
+# 연구실 루트 도출 시 잘라낼 세부 하위 섹션 세그먼트
 _SUBSECTION_SEGMENTS = {
     "people",
     "person",
@@ -70,7 +85,7 @@ _SUBSECTION_SEGMENTS = {
     "recruitment",
 }
 
-# 공용 포털/검색/일반 문서 도메인 등 Main URL을 자동으로 단정하지 않을 호스트 패턴
+# Main URL을 자동으로 단정하지 않을 호스트 접두사
 _AMBIGUOUS_HOST_PREFIXES = ("www.", "portal.", "mail.", "sso.", "lms.", "lib.", "library.")
 
 
@@ -126,6 +141,8 @@ def _is_dedicated_lab_host(host: str) -> bool:
     lowered = host.lower()
     if lowered == "serpapi.com" or lowered.endswith(".serpapi.com"):
         return False
+    if lowered in CONFIRMED_LAB_HOSTS:
+        return True
     if lowered.startswith(_AMBIGUOUS_HOST_PREFIXES):
         return False
     labels = lowered.split(".")
@@ -137,10 +154,11 @@ def _is_dedicated_lab_host(host: str) -> bool:
 
 
 def _derive_candidate_scope_url(normalized_url: str) -> str | None:
-    """Derive a clean HTTPS lab main_url without splitting subpages into separate candidates.
+    """Derive a clean HTTPS lab main_url conservatively.
 
-    Returns None when a reliable Main URL cannot be determined so the search result
-    is still preserved for direct URL approval flows.
+    - Confirmed/dedicated lab hosts (such as adsl.ssu.ac.kr) map to host root '/'.
+    - Lab container paths (such as /labs/alpha/ vs /labs/beta/) preserve distinct lab roots.
+    - Ambiguous URLs return None so SearchResult is kept for direct URL approval.
     """
     try:
         host, path, _ = _site_parts(normalized_url, scope=False, allow_http=True)
@@ -155,7 +173,7 @@ def _derive_candidate_scope_url(normalized_url: str) -> str | None:
     raw_segments = [seg for seg in path.split("/") if seg]
 
     if not raw_segments:
-        if is_ambiguous_host:
+        if is_ambiguous_host and lower_host not in CONFIRMED_LAB_HOSTS:
             return None
         scope_path = "/"
     else:
@@ -164,21 +182,27 @@ def _derive_candidate_scope_url(normalized_url: str) -> str | None:
             raw_segments[:-1] if last_lower.endswith(_FILE_EXTENSIONS) else raw_segments
         )
 
-        trimmed: list[str] = []
-        for seg in dir_segments:
-            if seg.lower() in _SUBSECTION_SEGMENTS:
-                break
-            trimmed.append(seg)
-
         if _is_dedicated_lab_host(lower_host):
-            scope_path = f"/{trimmed[0]}/" if len(trimmed) == 1 else "/"
+            scope_path = "/"
         else:
-            if is_ambiguous_host or not trimmed:
+            if is_ambiguous_host or not dir_segments:
                 return None
-            first_lower = trimmed[0].lower()
+
+            first_lower = dir_segments[0].lower()
             if first_lower in _SUBSECTION_SEGMENTS:
                 return None
-            scope_path = f"/{trimmed[0]}/"
+
+            if first_lower in _LAB_CONTAINER_SEGMENTS:
+                # /labs/alpha/people/ -> /labs/alpha/ 까지만 보존해 다른 연구실(/labs/beta/)과 구분
+                if len(dir_segments) < 2:
+                    return None
+                second_lower = dir_segments[1].lower()
+                if second_lower in _SUBSECTION_SEGMENTS:
+                    return None
+                scope_path = f"/{dir_segments[0]}/{dir_segments[1]}/"
+            else:
+                # 공용 도메인의 단일 연구실/그룹 세그먼트(/adsl/people/ -> /adsl/)
+                scope_path = f"/{dir_segments[0]}/"
 
     candidate_url = urlunsplit(("https", lower_host, scope_path, "", ""))
     try:

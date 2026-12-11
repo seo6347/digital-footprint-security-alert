@@ -24,39 +24,47 @@ def test_build_discovery_queries_uses_verified_abbreviation_and_deduplicates():
 
 
 @patch("dfsa.modules.search.runner_v3.SerpApiProvider")
-def test_discovery_found_merges_url_and_preserves_provider_rank(mock_provider_cls):
+def test_discovery_adsl_host_and_distinct_lab_paths(mock_provider_cls):
     provider = MagicMock()
     mock_provider_cls.return_value = provider
     provider.search.side_effect = [
         [
-            SimpleNamespace(url="https://lab-alpha.example.org/people/index.html", provider_rank=2),
-            SimpleNamespace(url="https://lab-alpha.example.org/research/projects.html", provider_rank=3),
-            SimpleNamespace(url="http://serpapi.com/search?q=leak", provider_rank=1),
+            SimpleNamespace(url="https://adsl.ssu.ac.kr/people/members.html", provider_rank=1),
+            SimpleNamespace(url="https://adsl.ssu.ac.kr/research/topics.html", provider_rank=2),
+            SimpleNamespace(url="https://univ.example.org/labs/alpha/people/", provider_rank=3),
+            SimpleNamespace(url="https://univ.example.org/labs/beta/research/", provider_rank=4),
+            SimpleNamespace(url="http://serpapi.com/search?q=external", provider_rank=5),
         ],
         [
-            SimpleNamespace(url="https://lab-alpha.example.org/people/index.html", provider_rank=4),
+            SimpleNamespace(url="https://adsl.ssu.ac.kr/people/members.html", provider_rank=6),
         ],
     ]
 
     req = DiscoveryRequest(
         schema_version="v0.3",
-        request_id="req_found_001",
-        name="홍길동",
-        official_organization="한국대학교",
-        verified_abbreviation="한국대",
+        request_id="req_adsl_and_labs_001",
+        name="서동균",
+        official_organization="숭실대학교",
+        verified_abbreviation="숭실대",
     )
     report = run_discovery(req)
 
     assert report.status == DiscoveryStatus.SUCCESS
     assert report.outcome == Discoverability.FOUND
     assert len(report.queries) == 2
-    assert len(report.results) == 3
-    assert [r.provider_rank for r in report.results[0].discovered_by] == [2, 4]
+    assert len(report.results) == 5
+    assert [r.provider_rank for r in report.results[0].discovered_by] == [1, 6]
     assert {r.query_id for r in report.results[0].discovered_by} == {"q_1", "q_2"}
-    # /people/ 과 /research/가 따로 쪼개지지 않고 연구실 루트 후보 하나로 통합되어야 함
-    assert len(report.candidates) == 1
-    assert report.candidates[0].main_url == "https://lab-alpha.example.org/"
-    assert report.candidates[0].search_result_ids == ["q_1_r_1", "q_1_r_2"]
+
+    main_urls = [cand.main_url for cand in report.candidates]
+    assert "https://adsl.ssu.ac.kr/" in main_urls
+    assert "https://univ.example.org/labs/alpha/" in main_urls
+    assert "https://univ.example.org/labs/beta/" in main_urls
+    assert "https://univ.example.org/labs/" not in main_urls
+    assert len(report.candidates) == 3
+
+    adsl_cand = next(c for c in report.candidates if c.main_url == "https://adsl.ssu.ac.kr/")
+    assert adsl_cand.search_result_ids == ["q_1_r_1", "q_1_r_2"]
 
 
 @patch("dfsa.modules.search.runner_v3.SerpApiProvider")
