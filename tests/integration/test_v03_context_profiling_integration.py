@@ -198,6 +198,86 @@ def test_offline_rule_results_and_c_input():
     assert AnalysisRequest.model_validate_json(analysis_request(state, result).model_dump_json()).context == result.context
 
 
+def test_unnamed_org_uses_common_gateway_validation_and_denials(monkeypatch):
+    sent = []
+
+    def answer(payload):
+        assert payload["scope"] == "organization"
+        candidates = []
+        for text, value in (("Research field: compact indexing", "compact indexing"),
+                            ("Research field: robust retrieval", "robust retrieval")):
+            for unit in select(payload, text):
+                candidates.append(proposal(unit, "research_field", value))
+                candidates.append(proposal(unit, "research_field", "unsupported topic"))
+        return candidates
+
+    routes = {
+        MAIN: '<title>Welcome</title><h1>Welcome</h1><a href="about">About</a>',
+        ABOUT: ("<h1>About</h1><p>Our lab researches compact indexing.</p>"
+                "<p>We do not study compact indexing.</p><p>Research field: compact indexing</p>"
+                "<p>Research field: robust retrieval</p>"),
+    }
+    state, _, clock = setup(routes, gateway=gateway(answer, sent, monkeypatch))
+    result = ST3["drive"](state, clock)
+    assert claims(result, "organization") == {("interest", "research_field", "robust retrieval", None)}
+    assert {relation.kind.value for relation in result.context.relations} == {"RESEARCHES"}
+    texts = {unit["text"] for _, payload in sent for unit in payload["units"]}
+    assert {"Research field: compact indexing", "Research field: robust retrieval"} <= texts
+    assert "We do not study compact indexing." not in texts
+    assert state.context_diagnostics.omitted["conflict"] == 1
+    assert state.context_diagnostics.omitted["unsupported_candidate"] == 2
+    assert state.context_diagnostics.hybrid_added == 0
+    analysis_request(state, result)
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_lab_inheritance_rechecks_paths_and_keeps_an_independent_route(independent, monkeypatch):
+    from dfsa.contracts.v03 import ExplorationPurpose
+    from dfsa.modules.explorer.runner_v03 import LinkRef
+    from dfsa.modules.profiling._context_v03 import _official_pages
+    from dfsa.modules.profiling.identity_v2 import index_document
+
+    shared, exclusive = MAIN + "shared", MAIN + "exclusive"
+    direct = '<a href="shared">Research</a>' if independent else ""
+    routes = {
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a>' + direct + '</nav>',
+        ABOUT: ('<h1>About</h1><p>Our lab is part of Example University.</p>'
+                '<nav><a href="shared">Research</a><a href="exclusive">Research</a></nav>'),
+        shared: ('<h1>Research</h1><p>Our laboratory researches structured retrieval.</p>'
+                 '<nav><a href="shared">About</a></nav><h2>About</h2><p>We study ambiguous topics.</p>'),
+        exclusive: ('<h1>Research</h1><p>Our lab studies transactional memory.</p>'
+                    '<nav><a href="about">About</a></nav>'),
+    }
+    state, network, clock = setup(routes)
+    before = ST3["drive"](state, clock)
+    assert {item.content.value for item in before.context.claims} == {
+        "Example University", "structured retrieval", "transactional memory",
+    }
+    assert all(network.urls.count(url) == 1 for url in (ABOUT, shared, exclusive))
+    main_id = state.exploration.main_snapshot_id()
+    pages = state._pages()
+    trees = {sid: index_document(page.document) for sid, page in pages.items()}
+    about_id = next(sid for sid, page in pages.items() if page.document.final_url == ABOUT)
+    shared_id = next(sid for sid, page in pages.items() if page.document.final_url == shared)
+    request = state.exploration_request(ExplorationPurpose.ORGANIZATION_CONTEXT)
+    reachable = _official_pages(pages, trees, main_id, state.exploration, request)
+    assert len(reachable.pages[about_id].incoming) == 1
+    assert len(reachable.pages[shared_id].incoming) == (2 if independent else 1)
+
+    original = state.exploration.inspect_link
+    obsolete = LinkRef(main_id, 0)
+
+    def inspect_link(request, ref, **kwargs):
+        if request.purpose == ExplorationPurpose.ORGANIZATION_CONTEXT and ref == obsolete:
+            return None
+        return original(request, ref, **kwargs)
+
+    monkeypatch.setattr(state.exploration, "inspect_link", inspect_link)
+    after = run_profiling_v03(state.request(), state=state)
+    assert {item.content.value for item in after.context.claims} == ({"structured retrieval"} if independent else set())
+    assert all(network.urls.count(url) == 1 for url in (ABOUT, shared, exclusive))
+
+
 def test_hybrid_actual_payload_independent_candidates_and_retry(monkeypatch):
     sent, wire = [], []
     state, _, clock = setup(site(), gateway=gateway(suggest_extensions, sent, monkeypatch, wire=wire))

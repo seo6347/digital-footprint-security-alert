@@ -346,7 +346,7 @@ class ProfilingState:
         entities = [
             Entity(entity_id=self._subject.subject_id, kind=EntityKind.SUBJECT, label=self._subject.name),
             Entity(entity_id=self._approval.laboratory_id, kind=EntityKind.LABORATORY,
-                   label=review.laboratory_name or "승인된 연구실"),
+                   label="승인된 연구실"),
         ]
         relations = []
         if decision.selected is not None:
@@ -465,8 +465,11 @@ def _enrich(state, request, base, *, use_gateway=False):
 
     original = base.context
     subject, lab = original.entities
-    if prepared.lab_name:
-        lab = Entity(entity_id=lab.entity_id, kind=lab.kind, label=prepared.lab_name)
+    if lab.entity_id != prepared.laboratory_id:
+        raise ValueError("Prepared context must belong to the approved laboratory")
+    lab_name = next((fact.value for scope, fact, _ in verified if scope == "organization" and fact.kind == "name"), None)
+    if lab_name is not None:
+        lab = Entity(entity_id=lab.entity_id, kind=lab.kind, label=lab_name)
     entities = {entity.entity_id: entity for entity in (subject, lab)}
     relations = list(original.relations)
     evidence = {item.evidence_id: item for item in original.evidence}
