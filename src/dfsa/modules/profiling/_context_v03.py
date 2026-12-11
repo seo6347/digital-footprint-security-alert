@@ -501,6 +501,30 @@ def _personal_units(pages, trees, owned, selected, subject_name):
                            ownership_id=ownership_id, local=Fact("email", address.address))
 
 
+def _organization_field_scope(tree, block_id, heading_id, heading_parents):
+    path = tree.paths[block_id]
+    section_root = next((bid for bid in path if tree.blocks[bid].tag == "section"), None)
+    heading_parent = tree.blocks[heading_id].parent_id
+    division = None
+    for bid in path:
+        if bid in {heading_parent, section_root}:
+            break
+        block = tree.blocks[bid]
+        if block.tag != "div":
+            continue
+        attrs = dict(block.attributes)
+        role = _normalize(attrs.get("role") or "")
+        if (bid in heading_parents or role in {"article", "group", "region"}
+                or attrs.get("aria-label") or attrs.get("aria-labelledby")):
+            division = bid
+            break
+        if role not in {"none", "presentation"}:
+            # Layout within one branch can share proof. Peer branches under
+            # the heading need their own proof.
+            division = bid
+    return heading_id, section_root, division
+
+
 def _organization_units(pages, trees, official, owned, context):
     personal_blocks = defaultdict(set)
     subject = _normalize(context.subject_name)
@@ -510,6 +534,7 @@ def _organization_units(pages, trees, official, owned, context):
     for snapshot_id, inherited in official.items():
         page, tree = pages[snapshot_id], trees[snapshot_id]
         headings, groups = _document_units(tree)
+        heading_parents = {tree.blocks[heading.block_id].parent_id for heading in headings}
         anchor = inherited.anchor
         name_block = anchor[1] if anchor else None
         proof = anchor[2] if anchor else ()
@@ -555,6 +580,8 @@ def _organization_units(pages, trees, official, owned, context):
             attribute = None
             if statement and statement.label and statement.indices == unit.indices:
                 attribute = statement.label, statement.value
+            if not named:
+                field_scope = _organization_field_scope(tree, unit.block_id, section.block_id, heading_parents)
             for sentence, spans in _segments(page, refs, text, context.lab_name):
                 declaration = _organization_statement(_defined_value(sentence), context.lab_name, section.value)
                 candidate = Unit("organization", sentence, spans, (*support, *(proof if named else ())),
@@ -564,8 +591,6 @@ def _organization_units(pages, trees, official, owned, context):
                 if named:
                     yield candidate
                     continue
-                section_root = next((bid for bid in path if tree.blocks[bid].tag == "section"), None)
-                field_scope = section.block_id, section_root
                 if declaration:
                     yield candidate
                     kind, value = declaration

@@ -439,6 +439,44 @@ def test_unnamed_org_cannot_borrow_field_support_from_another_section():
     assert_contract(result)
 
 
+@pytest.mark.parametrize(("body", "keep_field"), [
+    ('<div class="intro"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div><p>Research field: fault tolerance</p></div></div>', True),
+    ('<p>Our lab studies dependable computing.</p>'
+     '<div role="presentation"><p>Research field: fault tolerance</p></div>', True),
+    ('<div><p>Our lab studies dependable computing.</p></div>'
+     '<div><p>Research field: fault tolerance</p></div>', False),
+    ('<div><p>Our lab studies dependable computing.</p></div>'
+     '<p>Research field: fault tolerance</p>', False),
+    ('<div class="layout"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div role="region" aria-label="Additional information">'
+     '<p>Research field: fault tolerance</p></div></div>', False),
+    ('<div class="layout"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div><p>Research field: fault tolerance</p><h2>Partner Institute</h2></div></div>', False),
+    ('<div class="layout"><div><p>Our lab studies dependable computing.</p></div>'
+     '<div aria-label="Visitor profile"><p>Research field: fault tolerance</p></div></div>', False),
+], ids=["shared-layout", "presentational-wrapper", "independent-divs", "outside-proof-div",
+        "nested-labeled-region", "partner-div", "visitor-div"])
+def test_unnamed_org_field_support_stays_in_the_same_intro_region(body, keep_field):
+    service, _, clock = setup({
+        MAIN: '<h1>Welcome</h1><nav><a href="about">About</a></nav>',
+        MAIN + "about": "<h1>About</h1>" + body,
+    })
+    start = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = drive(service, approve(service, start), clock).result
+    claims = {item.content.value: item for item in result.context.claims}
+    assert set(claims) == ({"dependable computing", "fault tolerance"} if keep_field else {"dependable computing"})
+    assert set(result.analysis.organization_context.claim_ids) == {claim.claim_id for claim in claims.values()}
+    if keep_field:
+        evidence = {item.evidence_id: item.quote for item in result.context.evidence}
+        assert {evidence[key] for key in claims["fault tolerance"].evidence_ids} == {
+            "Research field: fault tolerance", "About", "Our lab studies dependable computing.",
+        }
+    else:
+        assert all("fault tolerance" not in item.quote for item in result.context.evidence)
+    assert_contract(result)
+
+
 def test_named_org_does_not_inherit_fields_or_links_through_an_article():
     research = MAIN + "research"
     service, wire, clock = setup({
