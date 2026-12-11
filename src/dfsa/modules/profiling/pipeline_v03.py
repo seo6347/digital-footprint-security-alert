@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from dfsa.contracts.v03 import (
-    ConfirmationRequest, ConfirmationResponse, ContextBundle, ContextClaim, Entity, EntityKind, Evidence,
+    ConfirmationRequest, ConfirmationResponse, ContextBundle, ContextClaim, Entity, EntityKind, ErrorDetail, Evidence,
     ExtensionContent, TaxonomyContent, TemporalMeaning,
     ExplorationPurpose, ExplorationRequest, LaboratoryApproval, MemberCandidate, MemberConfirmationOffer,
     Membership, MembershipMethod, MembershipStatus, ProfileOwnership, ProfilingRequest, ProfilingResponse, RelationKind,
@@ -73,7 +73,8 @@ class ProfilingState:
     """One trusted request's sequential B boundary. Service owns its lifecycle."""
 
     def __init__(self, subject_input: SubjectInput, subject: SubjectRef, approval: LaboratoryApproval, *,
-                 exploration: ExplorationSession, gateway: ContextGateway | None = None):
+                 exploration: ExplorationSession, gateway: ContextGateway | None = None,
+                 organization_only_on_reject: bool = False):
         self._subject = SubjectRef.model_validate(subject)
         self._approval = LaboratoryApproval.model_validate(approval)
         if (subject_input.name, subject_input.organization) != (self._subject.name, self._subject.organization):
@@ -98,6 +99,8 @@ class ProfilingState:
         self._gateway = gateway
         self._gateway_result: GatewayResult | None = None
         self._context_diagnostics = ContextDiagnostics()
+        self._organization_only_on_reject = organization_only_on_reject
+        self._organization_only = False
 
     @property
     def context_diagnostics(self) -> ContextDiagnostics:
@@ -220,6 +223,9 @@ class ProfilingState:
         )
 
     def _review(self, pages, rejected):
+        if self._organization_only:
+            return MembershipReview(MembershipStatus.UNVERIFIED, "user_rejected", ())
+
         def rejected_candidate(candidate, exact):
             history = rejected.get(self._identity(pages, candidate))
             if history is None:
@@ -392,7 +398,10 @@ def _resolve_membership(request: ProfilingRequest, state: ProfilingState) -> Pro
                           evidence=(), offer_candidates=())
         decision = _Decision(limited, None, None, (), None)
     else:
-        if reply is not None and reply.action == "reject":
+        rejected_offer = reply is not None and reply.action == "reject"
+        if rejected_offer and state._organization_only_on_reject:
+            state._organization_only = True
+        elif rejected_offer:
             key = publication.draft.keys[reply.candidate_id]
             before = state._review(pages, rejected)
             candidate = state._candidate(before, pages, key)
@@ -430,15 +439,22 @@ def _context_input(state):
 
 def _enrich(state, request, base, *, use_gateway=False):
     if base.candidate_offer is not None:
-        return base
+        return base, request
     pages, owned, prepared = _context_input(state)
     if use_gateway and state._gateway is not None and state._gateway_result is None:
-        state._gateway_result = state._gateway.collect(prepared, email=state._email.get_secret_value())
+        try:
+            state._gateway_result = state._gateway.collect(prepared, email=state._email.get_secret_value())
+        except Exception:
+            state._gateway_result = GatewayResult(
+                errors=(ErrorDetail(stage="profiling", code="gateway_execution_failed",
+                                    message="Profiling Gateway completion could not be used", retryable=False),),
+                diagnostics=ContextDiagnostics(gateway_calls=None),
+            )
         # Rebuild both the ST3 decision and the allowed citations after the call.
         request = state.request()
         base = _resolve_membership(request, state)
         if base.candidate_offer is not None:
-            return base
+            return base, request
         pages, owned, prepared = _context_input(state)
     gateway = state._gateway_result if use_gateway and state._gateway_result is not None else GatewayResult()
     diagnostics = deepcopy(gateway.diagnostics)
@@ -508,7 +524,7 @@ def _enrich(state, request, base, *, use_gateway=False):
     context.validate_against(request.subject, request.approval, current_snapshots)
     if not state._current_records(pages, context.evidence):
         raise ValueError("Profiling output lost its original evidence")
-    return response
+    return response, request
 
 
 def run_profiling_v03(request: ProfilingRequest, *, state: ProfilingState) -> ProfilingResponse:
@@ -518,7 +534,8 @@ def run_profiling_v03(request: ProfilingRequest, *, state: ProfilingState) -> Pr
     base = _resolve_membership(request, state)
     if publication is not None or request.confirmation_response is not None:
         return base
-    return _enrich(state, request, base)
+    response, _ = _enrich(state, request, base)
+    return response
 
 
 @dataclass(frozen=True)
@@ -530,6 +547,8 @@ class ProfilingAdvance:
     exploration: ExplorationProgress | None = None
     retry_after_seconds: float | None = None
     profile_link_context_unavailable: bool = False
+    request: ProfilingRequest | None = None
+    frontier_resolved: bool = False
 
 
 def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse | None = None) -> ProfilingAdvance:
@@ -538,22 +557,26 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
     personal = ExplorationPurpose.PERSONAL_CONTEXT
     organization = ExplorationPurpose.ORGANIZATION_CONTEXT
     if reply is not None or state._published is not None:
-        response = _resolve_membership(state.request(reply), state)
+        request = state.request(reply)
+        response = _resolve_membership(request, state)
         if reply is None or reply.action == "defer":
-            return ProfilingAdvance(membership, response, state._progress)
+            return ProfilingAdvance(membership, response, state._progress, request=request)
 
     def inspect():
         pages = state._pages()
         review = state._review(pages, state._rejected)
         decision = state._decision(review, pages, None, None)
         purpose = personal if decision.selected is not None else membership
+        if state._organization_only:
+            purpose = organization
         links = [link for link in review.links
                  if decision.selected is None or link.origin.key == decision.selected.key]
         return purpose, decision, links, pages
 
-    def result(purpose, *, response=None, retry=None, links=()):
+    def result(purpose, *, response=None, retry=None, links=(), request=None):
         return ProfilingAdvance(purpose, response, state._progress, retry,
-                                any(link.observation.context_unavailable for link in links))
+                                any(link.observation.context_unavailable for link in links),
+                                request, frontier_resolved=request is not None and retry is None)
 
     purpose, decision, links, pages = inspect()
     pending = [link for link in links if link.observation.pending]
@@ -602,7 +625,9 @@ def advance_profiling_v03(state: ProfilingState, *, reply: ConfirmationResponse 
                 )
             return result(organization, retry=state._progress.retry_after_seconds, links=links)
     request = state.request()
+    # At publication only the membership review is complete. The organization
+    # queue remains available after a decision and is reached in later steps.
     base = _resolve_membership(request, state)
-    response = _enrich(state, request, base, use_gateway=True)
+    response, request = _enrich(state, request, base, use_gateway=True)
     final_purpose = organization if state._progress and state._progress.purpose == organization else purpose
-    return result(final_purpose, response=response, links=links)
+    return result(final_purpose, response=response, links=links, request=request)

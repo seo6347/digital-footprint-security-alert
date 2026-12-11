@@ -203,6 +203,7 @@ class ExplorationSession:
         self._resume_at = None
         self._errors = []
         self._usage = []
+        self._recorded_limits = set()
         self._rate_limited = False
         try:
             self._scope = SiteScope(self._approval.scope_url)
@@ -229,8 +230,24 @@ class ExplorationSession:
             pages=budget.pages, documents=len(self.documents.sources), snapshots=len(self.documents.snapshots),
             duplicates_avoided=sum(item.duplicates_avoided for item in self._usage),
             reused_documents=sum(item.reused_documents for item in self._usage),
-            active_seconds=budget.active_seconds, purposes=tuple(self._usage),
+            active_seconds=budget.active_seconds, purposes=tuple(self._usage), pacing_seconds=budget.pacing_seconds,
         )
+
+    def report_at_boundary(
+        self, *, frontier_resolved: bool = False, context_unavailable: bool = False,
+    ) -> ExplorationReport | None:
+        """Describe the acquisition so far at B's evaluated purpose boundary."""
+        if self._errors:
+            reason = "technical_failure"
+        elif "budget_exhausted" in self._recorded_limits or not self._budget.can_start_page():
+            reason = "budget_exhausted"
+        elif "policy_blocked" in self._recorded_limits or context_unavailable:
+            reason = "policy_blocked"
+        elif frontier_resolved and self._usage and self.pacing_delay is None:
+            reason = "frontier_exhausted"
+        else:
+            return None
+        return self._report(reason)
 
     def require_profiling_binding(self, request: ExplorationRequest, subject: SubjectRef) -> None:
         self._check_request(request)
@@ -428,6 +445,7 @@ class ExplorationSession:
         remaining_batch = max_candidates
         restrictions = set()
         paused = False
+        pacing_pause = False
         approved = self._approved_main is not None
         with self._budget.active():
             if approved:
@@ -469,7 +487,7 @@ class ExplorationSession:
                         restrictions.add("budget_exhausted")
                         break
                     if self._resume_at is not None and self._budget.clock() < self._resume_at:
-                        restrictions.add("budget_exhausted")
+                        pacing_pause = True
                         break
                     if remaining_batch == 0:
                         paused = True
@@ -482,7 +500,7 @@ class ExplorationSession:
                         outcome, reused_id, duplicate = self._acquire(node, purpose, deadline)
                     except PaceDeferred as exc:
                         self._resume_at = exc.ready_at
-                        restrictions.add("budget_exhausted")
+                        pacing_pause = True
                         break
                     self._outcomes[node.url] = outcome
                     if outcome is None and not duplicate and self._frontier.visible_alias(node.url) is not None:
@@ -491,6 +509,9 @@ class ExplorationSession:
                         reused.add(reused_id)
                     avoided += int(duplicate)
                     restrictions.add(outcome)
+        self._recorded_limits.update(restrictions & {"budget_exhausted", "policy_blocked"})
+        if policy:
+            self._recorded_limits.add("policy_blocked")
         can_progress = approved and not self._rate_limited and self._budget.can_start_page()
         pending = can_progress and not policy and self._pending(
             purpose, self._visible_preferences(preferred), only_preferred=only_preferred,
@@ -501,7 +522,7 @@ class ExplorationSession:
             retry_after = delay if delay > 0 else None
         reason: StopReason | None = None
         if not paused:
-            if "budget_exhausted" in restrictions:
+            if pacing_pause or "budget_exhausted" in restrictions:
                 reason = "budget_exhausted"
             elif self._errors:
                 reason = "technical_failure"

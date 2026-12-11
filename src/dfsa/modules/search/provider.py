@@ -10,10 +10,15 @@ import os
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
+
+
+class _RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,7 @@ class SerpApiProvider:
         api_key: str | None = None,
         *,
         timeout: float = 10.0,
+        follow_redirects: bool = True,
     ) -> None:
         key = api_key if api_key is not None else os.getenv(
             "SERPAPI_API_KEY"
@@ -78,6 +84,7 @@ class SerpApiProvider:
         self._api_key = key.strip()
         self._timeout = timeout
         self._no_cache = no_cache in {"1", "true"}
+        self._opener = None if follow_redirects else build_opener(_RejectRedirects()).open
 
     def search(self, query: str) -> list[ProviderResult]:
         """Run one search request and return organic results.
@@ -108,7 +115,7 @@ class SerpApiProvider:
         )
 
         try:
-            with urlopen(request, timeout=self._timeout) as response:
+            with (self._opener or urlopen)(request, timeout=self._timeout) as response:
                 raw_body = response.read()
 
         except HTTPError as exc:

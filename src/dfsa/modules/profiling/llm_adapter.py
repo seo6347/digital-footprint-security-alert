@@ -150,6 +150,11 @@ class MindlogicSession:
         client, self._client = self._client, None
         await client.aclose()
 
+    @property
+    def calls(self) -> int:
+        """Count outbound attempts after local validation and deadline checks."""
+        return self._calls
+
     def run_sync(self, operation: Callable[[LLMClient], Awaitable[Result]]) -> Result:
         """Run one complete session from synchronous code."""
         try:

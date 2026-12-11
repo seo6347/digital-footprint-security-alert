@@ -195,6 +195,7 @@ class ExplorationUsage:
     reused_documents: int
     active_seconds: float
     purposes: tuple[PurposeUsage, ...]
+    pacing_seconds: float
 
 
 class Budget:
@@ -207,6 +208,7 @@ class Budget:
         self.transmissions: list[HttpTransmission] = []
         self.pages = 0
         self.active_seconds = 0.0
+        self.pacing_seconds = 0.0
         self.deadline: float | None = None
         self.last_send: float | None = None
 
@@ -253,7 +255,9 @@ class Budget:
                     if first_page_hop:
                         raise PaceDeferred(ready_at)
                     raise BudgetLimit("request_interval")
+                start = self.clock()
                 self.wait(delay)
+                self.pacing_seconds += self.clock() - start
         self.time_left(page_deadline)
 
     def sent(self, purpose, url, *, robots, first_page_hop):

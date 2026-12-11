@@ -97,6 +97,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/service/`                  | 서동균 담당 상위 Pipeline service                         | 🟡       |
 | `src/dfsa/service/__init__.py`       | Public `run_pipeline` import 진입점                      | 🟡       |
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |
+| `src/dfsa/service/orchestrator_v03.py` | ST5-A 정적 분석 서비스, 승인·확인·재개·만료와 실제 A/Explorer/B/C 연계 | 🟡 |
 | `src/dfsa/service/api.py` | 기존 로컬 HTTP API — 정유채 담당. v0.3 UI/API 전환은 ST5 | 🟡 |
 | `src/dfsa/_v01/` | 임시 v0.1 실행 및 회귀 검증용 계약과 Orchestrator | 🟡 |
 | `tests/contract/`                    | Public Contract validation 회귀 테스트                     | 🟡       |
@@ -130,13 +131,14 @@ Contract가 변경되면 관련 `tests/contract/`와 `tests/fixtures/`도 함께
 | 영역 | 기준선과 전환 범위 |
 | --- | --- |
 | A/B/C | v0.2 callable 구현을 보존하며 v0.1 회귀도 유지한다. v0.3 호출 경계의 전환은 담당자별 후속 PR로 진행한다. |
-| Orchestrator | v0.2 A → Explorer → B → C 경로를 유지하고 ST5에서 v0.3 세션과 실제 호출을 연결한다. |
+| Orchestrator | v0.2 `run_pipeline`과 독립된 v0.3 `OrchestratorV03` 진입점을 사용한다. ST5-A 세션에서 확인을 거부하면 같은 요청의 기관 문맥만 분석한다. |
 | Offline E2E | v0.1 실제 모듈 회귀 검증 유지. |
 | Explorer | 승인 범위 내 다중 페이지 탐색 구현. Production과 단계별 Live Runner가 접근 정책과 HTTPS Transport를 공유한다. |
 | Frontend / UI | 기존 UI/API 코드가 있다. API 기본 기동 연결 오류와 v0.3 결과 연동은 ST5 담당 PR에서 다룬다. |
 | Evaluation | v0.2 Freeze 기록을 보존하고 ST6에서 v0.3 합성 비교와 승인된 통합을 검증한다. |
 
 v0.2 실행은 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결), v0.3 전환 순서는 [v0.3 명세 §7](docs/team-development-spec-v0.3.md#7-pr-순서와-완료-기준)을 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
+v0.3 세션 상태, API 연결 예시와 진단은 [ST5-A 서비스 인계](docs/st5-a-service-handoff.md)를 참조한다.
 
 ---
 
