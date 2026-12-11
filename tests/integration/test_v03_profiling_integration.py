@@ -146,6 +146,7 @@ def test_adaptive_search_checks_observed_profile_before_asking(profile_contact):
         MAIN: ROOT + '<a href="about">About</a>',
         PEOPLE: ROSTER.format('<a href="people/alex">Profile</a>'),
         PROFILE: bio,
+        MAIN + "about": {"body": b"", "code": 404},
     })
     first = advance_profiling_v03(state)
     assert first.response is None
@@ -154,12 +155,15 @@ def test_adaptive_search_checks_observed_profile_before_asking(profile_contact):
     assert PROFILE not in network.urls
     response = drive(state, clock)
     assert PROFILE in network.urls
-    assert MAIN + "about" not in network.urls
-    assert state.exploration.usage.http_requests == len(network.urls) == 4
+    assert state.exploration.usage.http_requests == len(network.urls)
     if profile_contact:
+        assert network.urls[-2:] == [PROFILE, MAIN + "about"]
+        assert len(network.urls) == 5
         assert response.candidate_offer is None
         assert response.context.membership.method.value == "web_exact_email"
     else:
+        assert MAIN + "about" not in network.urls
+        assert len(network.urls) == 4
         assert response.context.membership.status.value == "needs_confirmation"
 
 

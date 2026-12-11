@@ -9,6 +9,10 @@ from dataclasses import dataclass, field as dataclass_field, replace
 from datetime import date, datetime
 from urllib.parse import urldefrag, urljoin, urlsplit
 
+from dfsa._display_names import HANGUL_NAME as _HANGUL_NAME
+from dfsa._display_names import LATIN_NAME as _LATIN_NAME
+from dfsa._display_names import PARENTHETICAL as _PARENTHETICAL
+from dfsa._display_names import bilingual_name
 from dfsa.contracts.common import IdentityStatus
 from dfsa.modules.explorer._types import FetchProblem
 
@@ -54,10 +58,6 @@ _DIFFERENT_PERSON = re.compile(
     r"(?P<target>.+?) of (?P<org>.+?)[.]?", re.I,
 )
 
-
-_PARENTHETICAL = re.compile(r"([^()（）]+?)\s*[(（]([^()（）]+)[)）]")
-_HANGUL_NAME = re.compile(r"[가-힣]{2,8}(?: [가-힣]{1,6})?")
-_LATIN_NAME = re.compile(r"[A-Za-z][A-Za-z'’.-]*(?:[ ,]+[A-Za-z][A-Za-z'’.-]*){1,4}")
 _TITLE_HEAD = re.compile(
     r"\b(?:intern|student|researcher|fellow|professor|assistant|associate|engineer|"
     r"manager|director|member|candidate|reviewer)\b[.]?$", re.I,
@@ -73,12 +73,8 @@ _PROFILE_AFFILIATION = re.compile(
 
 
 def _name_pair(value):
-    match = _PARENTHETICAL.fullmatch(value.strip())
-    if not match:
-        return None
-    left, right = (part.strip() for part in match.groups())
-    if (_HANGUL_NAME.fullmatch(left) and _LATIN_NAME.fullmatch(right)
-            or _LATIN_NAME.fullmatch(left) and _HANGUL_NAME.fullmatch(right)):
+    if pair := bilingual_name(value):
+        left, right = pair
         return _normalize(left), _normalize(right)
     return None
 
