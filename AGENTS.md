@@ -111,6 +111,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `tests/legacy/` | v0.1 계약 및 Orchestrator 회귀 테스트와 fixture | 🟡 |
 | `tests/e2e/` | v0.1 실제 모듈 Offline E2E 및 v0.1·v0.2 수동 Live runner | 🟡 |
 | `tests/e2e/live_v02.py` | 승인된 v0.2 단계별 Live 실행 진입점 | 🟡 |
+| `tests/e2e/live_context_recovery.py` | 승인된 v0.3 단일 관측과 동일 Snapshot의 Rule-only B→C 비교 실행기 | 🟡 |
 | `tests/e2e/live_llm_pilot.py` | Identity·Extraction 독립 평가용 합성 Gateway 파일럿 v4 | 🟡 |
 | `tests/e2e/batch_llm_pilot.py` | 합성 Gateway 파일럿 전체 모델 비교 및 사례별 재개 | 🟡 |
 | `experiments/profiling_architecture/` | R-ST1 고정 기준선과 합성 A/B/C 비교 실행기 및 결과 | 🟡 |

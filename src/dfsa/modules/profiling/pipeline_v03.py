@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from os import getenv
 from uuid import uuid4
 
 from dfsa.contracts.v03 import (
@@ -18,7 +19,8 @@ from dfsa.modules.explorer.runner_v03 import ExplorationProgress, ExplorationSes
 
 from ._context_gateway_v03 import ContextGateway, GatewayResult
 from ._context_v03 import (
-    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, prepare_context, rule_proposals, shareable, validate_proposals,
+    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, gateway_exclusions, prepare_context, rule_proposals,
+    validate_proposals,
 )
 from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
 from ._structure import _normalize
@@ -444,7 +446,7 @@ def _context_input(state):
     decision = state._decision(review, pages, None, None)
     owned = {state._ownership_ids[key]: region for region in state._owned(pages, decision)
              if (key := (region.snapshot_id, region.root)) in state._ownership_ids}
-    return pages, owned, prepare_context(state, pages, owned, decision.selected)
+    return pages, owned, prepare_context(state, pages, owned, decision.selected, profile_links=review.links)
 
 
 def _enrich(state, request, base, *, use_gateway=False):
@@ -468,12 +470,17 @@ def _enrich(state, request, base, *, use_gateway=False):
         pages, owned, prepared = _context_input(state)
     gateway = state._gateway_result if use_gateway and state._gateway_result is not None else GatewayResult()
     diagnostics = deepcopy(gateway.diagnostics)
+    diagnostics.omitted.update(prepared.omitted)
     diagnostics.prepared_units.update(unit.scope for unit in prepared.units)
     email = state._email.get_secret_value()
-    diagnostics.gateway_eligible_units.update(
-        unit.scope for unit in prepared.units if shareable(unit, prepared, email)
-    )
-    rules = rule_proposals(prepared)
+    api_key = getenv("DFSA_LLM_API_KEY", "").strip()
+    for unit, reason in zip(prepared.units, gateway_exclusions(prepared, email, api_key), strict=True):
+        if reason:
+            if not use_gateway or state._gateway is None:
+                diagnostics.omitted[reason] += 1
+        else:
+            diagnostics.gateway_eligible_units[unit.scope] += 1
+    rules = rule_proposals(prepared, diagnostics)
     diagnostics.rule_candidates = len(rules)
     verified = validate_proposals(prepared, pages, owned, rules, gateway.proposals, diagnostics)
 

@@ -1,0 +1,363 @@
+"""One observation using ST5, followed by a local, fixed-snapshot ST4 comparison."""
+
+import argparse
+from collections import Counter
+from copy import deepcopy
+from datetime import UTC, datetime
+from getpass import getpass
+from pathlib import Path
+import json
+import pickle
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import sleep
+from unicodedata import normalize
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BASELINE = "8826b1caf2eed4f1d6e594ec69dcd4ad76b3088e"
+APPROVED_SCOPE = "https://adsl.ssu.ac.kr/"
+OWNER = "local-context-recovery"
+
+
+def _baseline_sources(destination):
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", BASELINE, "src/dfsa"], cwd=ROOT)
+    entries = []
+    for row in tree.split(b"\0"):
+        if row:
+            meta, name = row.split(b"\t", 1)
+            if name.endswith(b".py"):
+                entries.append((meta.split()[2], name.decode("utf-8")))
+    if not entries:
+        raise ValueError("Baseline source tree unavailable")
+    stream = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=ROOT, check=True, capture_output=True,
+        input=b"\n".join(blob for blob, _ in entries) + b"\n",
+    ).stdout
+    offset = 0
+    for blob, name in entries:
+        end = stream.index(b"\n", offset)
+        ident, kind, length = stream[offset:end].split()
+        if (ident, kind) != (blob, b"blob"):
+            raise ValueError("Unexpected baseline object")
+        start, offset = end + 1, end + 2 + int(length)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(stream[start:offset - 1])
+
+
+def _checkpoint(exploration, report):
+    # Record after advance() returns. The live run keeps its own structures.
+    if exploration.documents.metadata() != (report.sources, report.snapshots):
+        raise ValueError("Observed acquisition differs from the product boundary")
+    return deepcopy(dict(
+        store=exploration.documents, frontier=exploration._frontier,
+        visited=exploration._visited, outcomes=exploration._outcomes,
+        can_advance=exploration.can_advance, observed_at=datetime.now(UTC),
+    ))
+
+
+def _observe(service_type, identity, choose):
+    from dfsa.contracts.v03 import ConfirmationResponse, SubjectInput
+
+    class ObservedService(service_type):
+        def _publish(self, entry, profiling, report):
+            super()._publish(entry, profiling, report)
+            self.observed = entry.profiling.exploration
+
+        def _finish(self, entry, exploration, profiling=None, analysis=None, *, errors=()):
+            current = entry.profiling.exploration
+            super()._finish(entry, exploration, profiling, analysis, errors=errors)
+            self.observed = current
+
+    service = ObservedService(approved_scopes=(APPROVED_SCOPE,), gateway=None, synthetic_renderer=None)
+    view = service.start(SubjectInput(**identity), owner=OWNER, discover=False)
+    view = service.approve(
+        view.state.request_id, {"origin": "direct_url", "scope_url": APPROVED_SCOPE},
+        owner=OWNER, revision=view.state.revision,
+    )
+    confirmation = None
+    while view.state.phase in {"running", "awaiting_member_confirmation"}:
+        state = view.state
+        if state.phase == "awaiting_member_confirmation":
+            if confirmation is not None:
+                raise ValueError("More than one confirmation boundary")
+            checkpoint = _checkpoint(service.observed, state.exploration)
+            action, selected = choose(state.confirmation)
+            reply = ConfirmationResponse(
+                schema_version="v0.3", request_id=state.request_id, revision=state.revision,
+                action=action, candidate_id=selected,
+            )
+            if reply.action == "defer":
+                service.respond_confirmation(state.request_id, reply, owner=OWNER)
+                raise ValueError("Confirmation deferred")
+            confirmation = checkpoint, state.confirmation, reply
+            view = service.respond_confirmation(state.request_id, reply, owner=OWNER)
+            continue
+        if view.retry_after_seconds:
+            sleep(view.retry_after_seconds)
+        view = service.advance(state.request_id, owner=OWNER, revision=state.revision)
+    result = view.state.result
+    if result is None or result.exploration is None:
+        raise ValueError("Observation did not produce an exploration boundary")
+    return dict(
+        identity=identity, subject=result.subject, approval=result.approval,
+        confirmation=confirmation, final=_checkpoint(service.observed, result.exploration),
+        requests=result.exploration.budget.requests_used,
+    ), result
+
+
+def _locator(item):
+    return (item.snapshot_id, item.block_id, item.start, item.end, item.text_id, item.attribute, item.quote)
+
+
+def _offer_keys(offer):
+    evidence = {item.evidence_id: _locator(item) for item in offer.evidence}
+    keys = {candidate.candidate_id: (candidate.label, frozenset(evidence[eid] for eid in candidate.evidence_ids))
+            for candidate in offer.candidates}
+    if len(set(keys.values())) != len(keys):
+        raise ValueError("Confirmation candidates lack distinct evidence")
+    return keys
+
+
+def _matching_candidate(original, regenerated, selected):
+    if regenerated is None or (original.request_id, original.subject_id, original.laboratory_id) != (
+        regenerated.request_id, regenerated.subject_id, regenerated.laboratory_id
+    ):
+        raise ValueError("Confirmation binding differs")
+    before, after = _offer_keys(original), _offer_keys(regenerated)
+    if set(before.values()) != set(after.values()):
+        raise ValueError("Confirmation candidates or original evidence differ")
+    return next(key for key, value in after.items() if value == before[selected])
+
+
+def _evaluate(observation):
+    from dfsa.contracts.v03 import AnalysisRequest, ConfirmationRequest, ConfirmationResponse, SubjectInput
+    from dfsa.modules.explorer.runner_v03 import ExplorationSession
+    from dfsa.modules.profiling.pipeline_v03 import ProfilingState, run_profiling_v03
+    from dfsa.modules.risk.analysis_v03 import run_analysis
+
+    class FixedExploration(ExplorationSession):
+        @property
+        def can_advance(self):
+            return self.observed_can_advance
+
+        def _advance(self, *args, **kwargs):
+            raise AssertionError("Fixed documents cannot issue a new request")
+
+    subject, approval = observation["subject"], observation["approval"]
+    confirmation, final = observation["confirmation"], observation["final"]
+
+    def restore(checkpoint):
+        # Keep the store and Frontier's shared hidden-source set in one copy.
+        frozen = deepcopy(checkpoint)
+        exploration = FixedExploration(approval, subject=subject, wall_clock=lambda: frozen["observed_at"])
+        exploration._store = frozen["store"]
+        exploration._frontier = frozen["frontier"]
+        exploration._visited = frozen["visited"]
+        exploration._outcomes = frozen["outcomes"]
+        exploration.observed_can_advance = frozen["can_advance"]
+        return exploration
+
+    state = ProfilingState(
+        SubjectInput(**observation["identity"]), subject, approval,
+        exploration=restore(confirmation[0] if confirmation else final), gateway=None,
+        organization_only_on_reject=True,
+    )
+    if confirmation:
+        _, original, original_reply = confirmation
+        first = run_profiling_v03(state.request(), state=state)
+        candidate = _matching_candidate(original, first.candidate_offer, original_reply.candidate_id)
+        posted = ConfirmationRequest(**first.candidate_offer.model_dump(), revision=original.revision)
+        state.record_publication(first, posted)
+        reply = ConfirmationResponse(
+            schema_version="v0.3", request_id=approval.request_id, revision=posted.revision,
+            action=original_reply.action, candidate_id=candidate,
+        )
+        resumed = run_profiling_v03(state.request(reply), state=state)
+        if reply.action == "confirm" and resumed.context.membership.method != "user_confirmed":
+            raise ValueError("Confirmation could not be reproduced")
+        if reply.action == "reject" and resumed.context.membership.status != "unverified":
+            raise ValueError("Rejection could not be reproduced")
+        state.exploration = restore(final)
+    request = state.request()
+    response = run_profiling_v03(request, state=state)
+    response.validate_against(request)
+    sources, snapshots = state.exploration.documents.metadata()
+    if response.candidate_offer is not None:
+        raise ValueError("A separate confirmation is required")
+    context = response.context
+    context.validate_against(subject, approval, snapshots)
+    analysis = None
+    if context.has_context():
+        analysis_request = AnalysisRequest(
+            schema_version="v0.3", request_id=approval.request_id, subject=subject, approval=approval,
+            sources=sources, snapshots=snapshots, context=context,
+        )
+        analysis = run_analysis(analysis_request)
+        analysis.validate_against(analysis_request)
+    return context, analysis, state.context_diagnostics, len(sources), len(snapshots)
+
+
+def _claim_keys(context):
+    owners = {context.membership.subject_id: "personal", context.membership.laboratory_id: "organization"}
+    return {
+        claim.claim_id: (
+            owners[claim.owner_id], claim.content.kind,
+            getattr(claim.content, "type", None), getattr(claim.content, "subtype", None),
+            getattr(claim.content, "label", "").casefold(),
+            claim.content.value if getattr(claim.content, "subtype", None) == "email" else
+            " ".join(normalize("NFKC", claim.content.value).casefold().split()),
+            claim.temporal.model_dump_json() if claim.temporal else None,
+        )
+        for claim in context.claims
+    }
+
+
+def _analysis_key(context, analysis):
+    if analysis is None:
+        return None
+    claims = _claim_keys(context)
+    entities = {entity.entity_id: (entity.kind, entity.label) for entity in context.entities}
+    relations = {edge.relation_id: (edge.kind, entities[edge.from_id], entities[edge.to_id],
+                                    edge.temporal.model_dump_json() if edge.temporal else None)
+                 for edge in context.relations}
+
+    def refs(view):
+        return (frozenset(claims[key] for key in view.claim_ids),
+                frozenset(relations[key] for key in view.relation_ids)) if view else None
+
+    graph = analysis.relationship_graph
+    return (
+        analysis.status, refs(analysis.personal_profile), refs(analysis.organization_context),
+        frozenset(entities[node.entity_id] for node in graph.nodes),
+        frozenset(relations[edge.relation_id] for edge in graph.edges),
+        tuple((item.title, item.explanation, tuple(item.safety_checks), refs(item))
+              for item in analysis.security_risk_awareness),
+        tuple((item.title, item.description, refs(item)) for item in analysis.security_recommendations),
+    )
+
+
+def _metrics(evaluation, requests):
+    context, analysis, diagnostics, sources, snapshots = evaluation
+    facts = Counter(item[0] for item in set(_claim_keys(context).values()))
+    graph = analysis.relationship_graph if analysis else None
+    profile = analysis.personal_profile if analysis else None
+    organization = analysis.organization_context if analysis else None
+    return dict(
+        sources=sources, snapshots=snapshots, ownerships=len(context.ownerships),
+        membership=context.membership.method or context.membership.status,
+        personal_units=diagnostics.prepared_units["personal"],
+        organization_units=diagnostics.prepared_units["organization"],
+        gateway_eligible_units=sum(diagnostics.gateway_eligible_units.values()),
+        rule_candidates=diagnostics.rule_candidates, omissions=dict(+diagnostics.omitted),
+        personal_claims=facts["personal"], organization_claims=facts["organization"],
+        relations=len(context.relations), evidence=len(context.evidence),
+        graph_nodes=len(graph.nodes) if graph else 0, graph_edges=len(graph.edges) if graph else 0,
+        facts_per_request=sum(facts.values()) / requests if requests else None,
+        c_personal_refs=[len(profile.claim_ids), len(profile.relation_ids)] if profile else None,
+        c_organization_refs=[len(organization.claim_ids), len(organization.relation_ids)] if organization else None,
+        risk_awareness=[(item.title, item.explanation, item.safety_checks)
+                        for item in analysis.security_risk_awareness] if analysis else [],
+        recommendations=[(item.title, item.description)
+                         for item in analysis.security_recommendations] if analysis else [],
+    )
+
+
+def _worker(source):
+    sys.path.insert(0, source)
+
+    def deny_network(event, args):
+        if event.startswith("socket."):
+            raise AssertionError("Fixed-document worker cannot use a socket")
+
+    sys.addaudithook(deny_network)
+    try:
+        output = _evaluate(pickle.load(sys.stdin.buffer))
+    except Exception:
+        # Validation errors can contain raw input, so keep worker errors generic.
+        raise SystemExit(1) from None
+    pickle.dump(output, sys.stdout.buffer)
+
+
+def _compare(observation, live_result, baseline, revised):
+    captured = pickle.dumps(observation)
+
+    def run(source):
+        # The worker only unpickles a checkpoint created in this process and
+        # delivered through its private pipe. The CLI accepts no snapshot file.
+        entry = "import sys; from runpy import run_path; run_path(sys.argv[1])['_worker'](sys.argv[2])"
+        process = subprocess.run(
+            [sys.executable, "-c", entry, str(Path(__file__).resolve()), str(source)],
+            input=captured, capture_output=True, timeout=60,
+        )
+        if process.returncode:
+            raise ValueError("Fixed-document evaluation could not verify its boundary")
+        return pickle.loads(process.stdout)
+
+    before, after = run(baseline), run(revised)
+    live = live_result.context
+    if (live is None or set(_claim_keys(live).values()) != set(_claim_keys(after[0]).values())
+            or {(e.snapshot_id, e.region_block_id) for e in live.ownerships}
+            != {(e.snapshot_id, e.region_block_id) for e in after[0].ownerships}
+            or {_locator(item) for item in live.evidence} != {_locator(item) for item in after[0].evidence}
+            or (live.membership.status, live.membership.method)
+            != (after[0].membership.status, after[0].membership.method)
+            or _analysis_key(live, live_result.analysis) != _analysis_key(*after[:2])):
+        raise ValueError("Fixed-document result differs from the live B-to-C boundary")
+    old, new = (set(_claim_keys(context).values()) for context, *_ in (before, after))
+    requests = observation["requests"]
+    previous, revised_metrics = _metrics(before, requests), _metrics(after, requests)
+    minimum = dict(personal_claims=2, organization_claims=2, relations=3, graph_nodes=4, graph_edges=3)
+    recommended = dict(personal_claims=3, organization_claims=3, relations=4, gateway_eligible_units=1)
+    return dict(
+        comparison="fixed_snapshot_b_to_c", http_requests=requests,
+        before=previous, after=revised_metrics, both_called_c=before[1] is not None and after[1] is not None,
+        minimum_achieved=all(revised_metrics[key] >= count for key, count in minimum.items()),
+        recommended_achieved=all(revised_metrics[key] >= count for key, count in recommended.items()),
+        retained_facts=len(old & new),
+        added_fact_types=sorted((scope, kind, typ or "", subtype or "") for scope, kind, typ, subtype, *_ in new - old),
+        retained_evidence=len({_locator(item) for item in before[0].evidence}
+                              & {_locator(item) for item in after[0].evidence}),
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--observe", action="store_true", help="Use only after approving one ADSL observation")
+    options = parser.parse_args()
+    if not options.observe:
+        parser.error("The approved observation requires --observe")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        parser.error("Use an interactive local terminal for subject input and member confirmation")
+    sys.path.insert(0, str(ROOT / "src"))
+    from dfsa.service.orchestrator_v03 import OrchestratorV03
+
+    def choose(offer):
+        evidence = {item.evidence_id: item.quote for item in offer.evidence}
+        for index, candidate in enumerate(offer.candidates, 1):
+            print(index, candidate.label, [evidence[key] for key in candidate.evidence_ids])
+        while True:
+            selected = input("Enter a candidate number to confirm, r NUMBER to reject, or Enter to defer: ").strip()
+            if not selected:
+                return "defer", None
+            action = "reject" if selected.startswith("r ") else "confirm"
+            number = selected.removeprefix("r ").strip()
+            if number.isascii() and number.isdecimal() and 1 <= int(number) <= len(offer.candidates):
+                return action, offer.candidates[int(number) - 1].candidate_id
+
+    with TemporaryDirectory(prefix="dfsa-st4-source-") as directory:
+        baseline = Path(directory)
+        _baseline_sources(baseline)
+        identity = dict(name=getpass("Name: "), organization=getpass("University: "), email=getpass("Lab email: "))
+        try:
+            observation, result = _observe(OrchestratorV03, identity, choose)
+            metrics = _compare(observation, result, baseline / "src", ROOT / "src")
+        except (ValueError, subprocess.TimeoutExpired, KeyboardInterrupt, EOFError):
+            raise SystemExit("Observation or controlled comparison stopped at a local verification boundary.") from None
+        print(json.dumps(metrics, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

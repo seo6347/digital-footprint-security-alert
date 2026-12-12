@@ -88,6 +88,7 @@ class RunDiagnostics:
     synthetic_render_attempts: int = 0
     synthetic_dom_with_additions: int = 0
     synthetic_dom_adopted: int = 0
+    context_omissions: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass
@@ -570,4 +571,5 @@ class OrchestratorV03:
             synthetic_render_attempts=len(render_attempts),
             synthetic_dom_with_additions=sum(attempt.new_public_content for attempt in render_attempts),
             synthetic_dom_adopted=profiling.adopted_dom_snapshots,
+            context_omissions=tuple(sorted((reason, count) for reason, count in profiling.omitted.items() if count)),
         )
