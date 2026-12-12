@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from os import getenv
 from uuid import uuid4
 
 from dfsa.contracts.v03 import (
@@ -18,7 +19,7 @@ from dfsa.modules.explorer.runner_v03 import ExplorationProgress, ExplorationSes
 
 from ._context_gateway_v03 import ContextGateway, GatewayResult
 from ._context_v03 import (
-    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, gateway_exclusion, prepare_context, rule_proposals,
+    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, gateway_exclusions, prepare_context, rule_proposals,
     validate_proposals,
 )
 from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
@@ -472,8 +473,9 @@ def _enrich(state, request, base, *, use_gateway=False):
     diagnostics.omitted.update(prepared.omitted)
     diagnostics.prepared_units.update(unit.scope for unit in prepared.units)
     email = state._email.get_secret_value()
-    for unit in prepared.units:
-        if reason := gateway_exclusion(unit, prepared, email):
+    api_key = getenv("DFSA_LLM_API_KEY", "").strip()
+    for unit, reason in zip(prepared.units, gateway_exclusions(prepared, email, api_key), strict=True):
+        if reason:
             if not use_gateway or state._gateway is None:
                 diagnostics.omitted[reason] += 1
         else:

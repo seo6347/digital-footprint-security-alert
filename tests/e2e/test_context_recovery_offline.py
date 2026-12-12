@@ -84,7 +84,7 @@ def facts(result, scope):
 
 def test_recovery_reaches_real_c_with_distinct_supported_facts(monkeypatch):
     result, diagnostics, urls = run_recovery(monkeypatch, recovery_site())
-    assert set(urls) == {ST5["_EXPLORER"]["ROBOTS"], MAIN, PEOPLE, PROFILE, ABOUT, RESEARCH, PROJECTS, NEWS}
+    assert urls == (ST5["_EXPLORER"]["ROBOTS"], MAIN, PEOPLE, PROFILE, ABOUT, RESEARCH, PROJECTS, NEWS)
     assert result.status == "success"
     assert result.context.membership.method == "user_confirmed"
     assert facts(result, "personal") == {
@@ -105,6 +105,7 @@ def test_recovery_reaches_real_c_with_distinct_supported_facts(monkeypatch):
     }
     assert len(result.analysis.relationship_graph.nodes) == 7
     assert len(result.analysis.relationship_graph.edges) == 6
+    assert len(result.context.evidence) == 22
     assert diagnostics.gateway_calls == 0
     reasons = dict(diagnostics.context_omissions)
     assert reasons["organization_list_without_attribution"] >= 1
@@ -160,6 +161,58 @@ def test_unnamed_organization_uses_korean_statements_only_where_attributed(monke
     assert dict(diagnostics.context_omissions)["organization_list_without_attribution"] == 1
 
 
+def test_organization_does_not_join_sentences_or_cross_peer_divisions(monkeypatch):
+    routes = recovery_site()
+    routes[ABOUT] = (
+        '<main><h1>소개</h1>'
+        '<p>본 연구실은 분산 저장을 연구합니다. 방문팀은 광통신을 연구합니다.</p>'
+        '<p>참고로 연구실은 분석 도구를 개발합니다.</p>'
+        '<p>A visitor wrote. Our lab studies borrowed robotics.</p>'
+        '<p>Our research is part of Another University.</p>'
+        '</main>'
+    )
+    routes[RESEARCH] = (
+        '<main><h1>Research Areas</h1>'
+        '<div aria-label="Partner Institute"><h2>Research Areas</h2>'
+        '<p>Our lab studies precision machining.</p><ul><li>network tomography</li></ul></div>'
+        '<p>Our lab studies dependable computing.</p>'
+        '<ul><li>ambiguous robotics<p>visitor presentation</p></li></ul>'
+        '</main>'
+    )
+    routes[PROJECTS] = (
+        '<main><h1>Projects</h1><div>'
+        '<div><p>Our lab develops audit software.</p><dl><dt>Project</dt><dd>local benchmark</dd></dl></div>'
+        '<div><dl><dt>Project</dt><dd>external simulator</dd></dl></div>'
+        '</div></main>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    assert facts(result, "organization") == {
+        ("interest", "research_field", "분산 저장", None),
+        ("interest", "research_field", "dependable computing", None),
+        ("activity", None, "audit software", None),
+        ("activity", None, "local benchmark", None),
+    }
+    assert not any(
+        part in evidence.quote
+        for evidence in result.context.evidence
+        for part in ("광통신", "borrowed robotics", "precision machining", "network tomography",
+                     "external simulator", "Another University", "ambiguous robotics")
+    )
+
+
+def test_conflicting_direct_current_role_suppresses_roster_role(monkeypatch):
+    routes = recovery_site()
+    routes[PROFILE] = (
+        '<main><h1>Alex Kim</h1><section><h2>Biography</h2>'
+        '<p>I am a PhD student.</p><p>I was a Research assistant from 2021 to 2022.</p>'
+        '</section></main>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    assert {value for kind, subtype, value, temporal in facts(result, "personal")
+            if subtype == "role" and temporal is None} == set()
+    assert ("identity", "role", "Research assistant", ("period", "2021", "2022")) in facts(result, "personal")
+
+
 def test_conflicting_intro_and_nameless_profile_are_diagnosed_without_claims(monkeypatch):
     routes = {
         MAIN: ('<h1>Civic Systems Lab</h1><nav><a href="people">People</a>'
@@ -199,3 +252,37 @@ def test_recovery_requires_list_attribution_in_both_representations(rendered):
     assert {claim.content.value for claim in response.context.claims} == {"분산 저장", "network reliability"}
     assert {evidence.snapshot_id for evidence in response.context.evidence} == {snapshot.snapshot_id}
     assert state.context_diagnostics.omitted["organization_list_without_attribution"] == 1
+
+
+def test_observation_compares_independent_workers_with_fixed_snapshots(monkeypatch, tmp_path):
+    import live_context_recovery as observation
+
+    _, network, clock = ST5["setup"](recovery_site())
+
+    class OfflineService(orchestrator_v03.OrchestratorV03):
+        def __init__(self, **kwargs):
+            super().__init__(network_factory=lambda: network, clock=clock, wall_clock=clock.utc,
+                             wait=clock.wait, **kwargs)
+
+    monkeypatch.setattr(observation, "APPROVED_SCOPE", MAIN)
+    monkeypatch.setattr(observation, "sleep", clock.wait)
+    identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
+    captured, result = observation._observe(
+        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id),
+    )
+    requests = tuple(network.urls)
+    checkpoint, offer, reply = captured["confirmation"]
+    changed_quote = offer.evidence[0].model_copy(update={"quote": "unrelated member"})
+    changed = offer.model_copy(update={"evidence": [changed_quote, *offer.evidence[1:]]})
+    with pytest.raises(ValueError, match="original evidence differ"):
+        observation._matching_candidate(offer, changed, reply.candidate_id)
+
+    observation._baseline_sources(tmp_path)
+    metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src")
+    assert tuple(network.urls) == requests
+    assert len(requests) == metrics["http_requests"] == 8
+    assert metrics["both_called_c"] and metrics["minimum_achieved"] and metrics["recommended_achieved"]
+    assert [metrics[version]["personal_claims"] for version in ("before", "after")] == [3, 4]
+    assert [metrics[version]["organization_claims"] for version in ("before", "after")] == [1, 8]
+    assert metrics["retained_facts"] == 4
+    assert metrics["retained_evidence"] == 9

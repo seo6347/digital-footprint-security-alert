@@ -1,17 +1,19 @@
 
 """Prepare current ST4 context and validate proposals before producing public facts."""
 
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
+from html import unescape
 import re
 from typing import Literal
-from unicodedata import normalize
+from unicodedata import category, normalize
 from urllib.parse import unquote
 
 from dfsa.contracts.v03 import EntityKind, ExplorationPurpose, RelationKind, TemporalMeaning
 from dfsa.modules.explorer.runner_v03 import LinkRef
 
-from ._evidence_v03 import Span, contains_contact
+from ._evidence_v03 import _PHONE, Span, contains_contact
 from ._structure import _HEADINGS, _normalize, _person
 from .identity_v2 import _field, _known_display_name, contains_name, index_document, organization_subtype
 from .membership_v03 import (
@@ -48,11 +50,15 @@ _PERSONAL_SECTION = re.compile(
 )
 _DATE = r"[0-9]{4}(?:-[0-9]{1,2}(?:-[0-9]{1,2})?)?"
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z가-힣])")
+_ORGANIZATION_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _ABBREVIATION_END = re.compile(
     r"\b(?:(?:[a-z]\.)+|(?:dr|mrs?|ms|prof|sr|jr|st|vs|etc|fig|no|dept|"
     r"jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.)$", re.I
 )
 _REPORTED_INTRO_END = re.compile(r"\b(?:as follows|in (?:her|his|their) own words)[.!?]$", re.I)
+_ORGANIZATION_REPORTED_END = re.compile(
+    r"(?:\b(?:said|wrote|reported|stated|quoted|recalled|explained)|(?:말했습니다|전했습니다|밝혔습니다))[.!?]$", re.I,
+)
 _LEADING_INITIALISM = re.compile(r"^(?:[A-Z]\.){2,}\s+")
 _EXAMPLE_FRAME = re.compile(
     r"^\s*(?:for example|example only|hypothetical|fictional|illustrative|sample (?:biography|profile)|"
@@ -63,7 +69,7 @@ _UNSAFE_CONTEXT = re.compile(
     r"(?<![\w])(?:\.\.?/|/)[\w-]|"
     r"%[0-9a-f]{2}|&(?:#\w+|[a-z][a-z0-9]+);|[<>{}\\]|"
     r"\b(?:e-?mail|phone|mobile|contact|password|credential|secret|api[ -]?key|token|"
-    r"bearer|ignore|override|instruction|prompt|execute|system message|tool call|"
+    r"bearer|ignore|disregard|override|instructions?|prompt|execute|system message|tool call|"
     r"ssn|home address|social security|date of birth|born|lives at|married|spouse|children|"
     r"husband|wife|family|friends?|medical|patient|passport|bank account)\b|"
     r"(?:\[|\()(?:at|dot)(?:\]|\))|"
@@ -114,6 +120,7 @@ _LAB_INTRODUCTION = re.compile(
     re.I,
 )
 _LAB_ACTIVITY = re.compile(r"(?P<actor>.+?) (?:develops?|maintains?|runs?) (?P<value>.+)", re.I)
+_KOREAN_SENTENCE_END = re.compile(r"(?:습니다|습니까|한다|이다|있다|없다)$")
 _LAB_AFFILIATION = {"is part of", "are part of", "is affiliated with", "are affiliated with", "belongs to", "belong to"}
 _LAB_SELF = {"our lab", "our laboratory", "this lab", "this laboratory"}
 _KOREAN_LAB_SELF = {"우리 연구실", "저희 연구실", "이 연구실", "본 연구실"}
@@ -160,6 +167,7 @@ class Unit:
     heading: str | None = field(default=None, repr=False)
     organization_basis: Literal["named", "statement", "supported_field"] | None = None
     research_item: bool = False
+    past_role_section: bool = False
 
     @property
     def evidence(self):
@@ -239,7 +247,7 @@ def _scope_outline(tree, anchor, headings):
     return tuple(ancestor_headings + list(_scope_headings(tree, anchor, headings)))
 
 
-def _segments(page, refs, text, actor):
+def _segments(page, refs, text, actor, *, organization=False):
     """Split only where a separate statement is anchored to the current scope."""
     if _EXAMPLE_FRAME.match(text):
         return ()
@@ -253,10 +261,16 @@ def _segments(page, refs, text, actor):
         rf"|(?:우리|저희|이|본) 연구실{named})", re.I,
     )
     slices, left = [], 0
-    for match in _SENTENCE_BREAK.finditer(text):
+    boundaries = _ORGANIZATION_SENTENCE_BREAK if organization else _SENTENCE_BREAK
+    for match in boundaries.finditer(text):
         right = match.start()
-        if (not independent.match(text, match.end()) or _ABBREVIATION_END.search(text, left, right)
-                or _REPORTED_INTRO_END.search(text, left, right)):
+        if _ABBREVIATION_END.search(text, left, right):
+            continue
+        reported = _REPORTED_INTRO_END.search(text, left, right)
+        if organization:
+            if reported or _ORGANIZATION_REPORTED_END.search(text, left, right):
+                return ()
+        elif reported or not independent.match(text, match.end()):
             continue
         slices.append((left, right))
         left = match.end()
@@ -335,13 +349,27 @@ def _other_lab_heading(value, expected):
 
 def _other_lab_sections(tree, headings, expected):
     sections = set()
+    labels = defaultdict(list)
+    for heading in headings:
+        if ident := dict(tree.blocks[heading.block_id].attributes).get("id"):
+            labels[ident].append(heading.value)
     for heading in headings:
         if not _other_lab_heading(heading.value, expected):
             continue
         section = next((bid for bid in tree.paths[heading.block_id]
-                        if tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS), None)
+                        if tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS | {"div"}), None)
         if section is not None:
             sections.add(section)
+    for block in tree.blocks.values():
+        if block.tag not in _LAB_CONTENT_SECTIONS | _EDITORIAL_CONTAINERS | {"div", "nav"}:
+            continue
+        attrs = dict(block.attributes)
+        names = [_normalize(attrs.get("aria-label") or "")]
+        for ident in (attrs.get("aria-labelledby") or "").split():
+            if len(labels[ident]) == 1:
+                names.extend(labels[ident])
+        if any(_other_lab_heading(name, expected) or _NONFACT_SECTION.fullmatch(name) for name in names):
+            sections.add(block.block_id)
     return sections
 
 
@@ -586,6 +614,7 @@ def _personal_units(pages, trees, owned, selected, context):
             if tree.blocks[unit.block_id].tag in _HEADINGS:
                 continue
             outline = _scope_outline(tree, unit.block_id, headings)
+            past_role_section = any(_PAST.search(item.value) for item in outline)
             title = next((item for item in outline
                           if _INTEREST.fullmatch(item.value) or _PERSONAL_SECTION.fullmatch(item.value)), None)
             # A heading can prove a separately owned sibling's meaning, but never its ownership.
@@ -600,7 +629,8 @@ def _personal_units(pages, trees, owned, selected, context):
             for sentence, spans in _segments(page, refs, text, context.subject_name):
                 yield Unit("personal", sentence, spans, support, title.value if title else "",
                            ownership_id, declared=attribute if spans == refs else None,
-                           heading=_text(page, title) if title else None)
+                           heading=_text(page, title) if title else None,
+                           past_role_section=past_role_section)
         for address in selected.addresses:
             if (address.exact_eligible and _safe_exact_quote(address, selected.region.names)
                     and all(validate_region_evidence(page, region, span) for span in address.refs)):
@@ -623,11 +653,10 @@ def _organization_field_scope(tree, block_id, heading_id, heading_parents):
         role = _normalize(attrs.get("role") or "")
         if (bid in heading_parents or role in {"article", "group", "region"}
                 or attrs.get("aria-label") or attrs.get("aria-labelledby")):
-            division = bid
-            break
-        if role not in {"none", "presentation"}:
-            # Layout within one branch can share proof. Peer branches under
-            # the heading need their own proof.
+            return heading_id, section_root, bid
+        if "intro" in (attrs.get("class") or "").casefold().split():
+            return heading_id, section_root, bid
+        if division is None and role not in {"none", "presentation"}:
             division = bid
     return heading_id, section_root, division
 
@@ -637,10 +666,10 @@ def _research_list_item(tree, unit, heading, groups):
     item = path[0]
     if tree.blocks[item].tag == "p" and len(path) >= 2 and tree.blocks[path[1]].tag == "li":
         item = path[1]
-        if len(groups[unit.block_id]) != 1 or any(
-            groups.get(bid) for bid in tree.descendants[item] - {unit.block_id}
-        ):
-            return False
+    if len(groups[unit.block_id]) != 1 or any(
+        groups.get(bid) for bid in tree.descendants[item] - {unit.block_id}
+    ):
+        return False
     path = tree.paths[item]
     return (len(path) >= 3 and tree.blocks[item].tag == "li" and tree.blocks[path[1]].tag in {"ul", "ol"}
             and all(tree.blocks[bid].tag not in {"li", "ul", "ol"} for bid in path[2:])
@@ -734,7 +763,7 @@ def _organization_units(pages, trees, official, owned, context):
                 continue
             if section and not named:
                 field_scope = _organization_field_scope(tree, unit.block_id, section.block_id, heading_parents)
-            for sentence, spans in _segments(page, refs, text, context.lab_name):
+            for sentence, spans in _segments(page, refs, text, context.lab_name, organization=True):
                 declaration = _organization_statement(_defined_value(sentence), context.lab_name, section_label)
                 if declaration and declaration[0] == "name":
                     if not about_page or (section_label and not (named or _ABOUT.fullmatch(section_label))):
@@ -845,18 +874,69 @@ def _professional_value(value, context, *, explicit_interest=False):
     return len(words) <= 1 and (not words or topic.startswith(words[0]))
 
 
+def _gateway_text(value):
+    return normalize("NFKC", unescape(unquote(unescape(value)))).casefold()
+
+
+def _compact_gateway(value):
+    return "".join(char for char in _gateway_text(value) if not char.isspace() and category(char) != "Cf")
+
+
+def gateway_exclusions(context, email, api_key=""):
+    """Check contiguous payload fragments before dropping any individual unit."""
+    sensitive = {_compact_gateway(value) for value in (email, api_key, *context.other_names) if value}
+    sensitive.discard("")
+    split = set()
+
+    def check(parts, *, compacted):
+        offsets = [0]
+        for part in parts:
+            offsets.append(offsets[-1] + len(part))
+        text = "".join(parts)
+        matches = (
+            (match for value in sensitive for match in re.finditer(re.escape(value), text))
+            if compacted else
+            (match for pattern in (_PHONE, _OBFUSCATED_EMAIL) for match in pattern.finditer(text))
+        )
+        for match in matches:
+            first = bisect_right(offsets, match.start()) - 1
+            last = bisect_left(offsets, match.end()) - 1
+            if first != last:
+                split.update(range(first, last + 1))
+
+    texts = tuple(_compact_gateway(unit.text) for unit in context.units)
+    check(texts, compacted=True)
+    check([_gateway_text(unit.text) + " " for unit in context.units], compacted=False)
+    reasons = []
+    for index, (unit, text) in enumerate(zip(context.units, texts, strict=True)):
+        heading = _compact_gateway(unit.heading or "")
+        if index in split or (heading and any(
+            (value in heading + text or value in text + heading)
+            and value not in text and value not in heading for value in sensitive
+        )):
+            reasons.append("gateway_split_sensitive_value")
+        else:
+            reasons.append(gateway_exclusion(unit, context, email, api_key))
+    return reasons
+
+
 def gateway_exclusion(unit, context, email, api_key=""):
     """Check both payload fields before batching without recording their values."""
     value = unit.text.strip()
     if not value or unit.local is not None:
         return "gateway_empty_or_local_fact"
+    secrets = tuple(compact for token in (email, api_key) if (compact := _compact_gateway(token)))
     for part in (value, unit.heading or ""):
-        checked = unquote(normalize("NFKC", part)).casefold()
-        if ((email and email.casefold() in checked) or (api_key and api_key.casefold() in checked)):
+        checked = _gateway_text(part)
+        compact = _compact_gateway(part)
+        if any(secret in compact for secret in secrets):
             return "gateway_sensitive_value"
-        if contains_name(part, context.other_names):
+        if contains_name(checked, context.other_names) or any(
+            alias in compact for name in context.other_names if len(alias := _compact_gateway(name)) >= 4
+        ):
             return "gateway_other_person"
-    if (_private_text(value) and _join_event(unit, context, _defined_value(value)) is None
+    if ((_private_text(value) or _private_text(_gateway_text(value)))
+            and _join_event(unit, context, _defined_value(value)) is None
             or re.match(r"^(?:lab director|lab lead|principal investigator)\s*[:：]", value, re.I)):
         return "gateway_unsafe_text"
     if unit.heading:
@@ -888,10 +968,6 @@ def gateway_exclusion(unit, context, email, api_key=""):
     return None
 
 
-def shareable(unit, context, email):
-    return gateway_exclusion(unit, context, email) is None
-
-
 def _date(value):
     parts = value.split("-")
     return "-".join([parts[0], *(part.zfill(2) for part in parts[1:])])
@@ -920,8 +996,7 @@ def _organization_statement(text, lab_name, section):
         actor = _normalize(actor)
         return bool((lab_name and actor == _normalize(lab_name))
                     or actor in (_KOREAN_LAB_SELF if korean else _LAB_SELF)
-                    or (actor in {"we", "our research"} and _ABOUT.fullmatch(section))
-                    or (actor == "our research" and _RESEARCH.fullmatch(section)))
+                    or (actor == "we" and _ABOUT.fullmatch(section)))
 
     if intro := _LAB_INTRODUCTION.fullmatch(text):
         name = intro["english"] or intro["korean"]
@@ -952,7 +1027,10 @@ def _organization_statement(text, lab_name, section):
     if match is None:
         return None
     verb = match["verb"].casefold()
-    if not institutional(match["actor"]):
+    research_subject = (_normalize(match["actor"]) == "our research"
+                        and verb in {"focuses on", "focus on"}
+                        and (_ABOUT.fullmatch(section) or _RESEARCH.fullmatch(section)))
+    if not (institutional(match["actor"]) or research_subject):
         return None
     if verb in {"is not part of", "are not part of", "is not affiliated with", "are not affiliated with",
                 "does not belong to", "do not belong to"}:
@@ -1008,7 +1086,9 @@ def _rule_facts(unit, context):
         elif statement and statement[0] == "research_field":
             topic = statement[1]
         else:
-            topic = text if _RESEARCH.fullmatch(unit.section) and (
+            topic = text if not (
+                _LAB_STATEMENT.fullmatch(text) or _LAB_ACTIVITY.fullmatch(text) or _KOREAN_SENTENCE_END.search(text)
+            ) and _RESEARCH.fullmatch(unit.section) and (
                 unit.organization_basis == "named" or unit.research_item
             ) else ""
         if _professional_value(topic, context):
@@ -1020,10 +1100,11 @@ def _rule_facts(unit, context):
             yield Fact("activity", statement[1])
         return
 
-    if label in {"role", "position", "jobtitle", "직책"} and _role(_normalize(value)):
-        yield Fact("role", _individual_role(value))
-    elif _role(_normalize(text)):
-        yield Fact("role", _individual_role(text))
+    if not unit.past_role_section:
+        if label in {"role", "position", "jobtitle", "직책"} and _role(_normalize(value)):
+            yield Fact("role", _individual_role(value))
+        elif _role(_normalize(text)):
+            yield Fact("role", _individual_role(text))
     if label in {"laboratory", "lab", "연구실", "university", "대학교", "affiliation", "소속"}:
         subtype = organization_subtype(label if label != "연구실" else "laboratory", value)
         if subtype in {"laboratory", "university"} and _institution(value, subtype):
@@ -1164,6 +1245,15 @@ def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
     rule_keys, gateway_keys = set(), set()
     validate(rules, rule_keys)
     validate(suggestions, gateway_keys)
+    current_slot = ("personal", "role", None)
+    if any(unit.local is not None and unit.local.kind == "role" for unit in context.units):
+        subject = re.escape(context.subject_name)
+        for unit in context.units:
+            if unit.scope != "personal" or unit.past_role_section:
+                continue
+            match = re.fullmatch(rf"(?:I am|{subject} is) an? (.+)", _defined_value(unit.text), re.I)
+            if match and _role(_normalize(match[1])):
+                singular[current_slot].add(_normalize(_individual_role(match[1])))
     conflicts = {slot for slot, values in singular.items() if len(values) > 1}
     diagnostics.omitted["conflict"] += len(conflicts)
     denied = set(_contradictions(context))

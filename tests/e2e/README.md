@@ -6,6 +6,14 @@ v0.1 검증만 실행하려면 저장소 루트에서 `python -m pytest tests/e2
 
 v0.1의 계약·Orchestrator 회귀 테스트와 fixture는 `tests/legacy/`에 있다. v0.2의 계약 및 네 단계 Mock 통합은 각각 `tests/contract/`, `tests/integration/`에서 검증한다. 기존 Windows CRLF 실패의 현재 위치는 `tests/modules/explorer/test_parsing.py`의 `test_raw_normalized_and_original_offsets`다. 아래 초기 기록에는 당시 경로와 결과를 보존했다.
 
+## v0.3 ST4 동일 원문 검증
+
+합성 HTTP 요청 순서, 후보 근거 동등성, 두 Rule-only 구현과 실제 Module C를 검증하려면 저장소 루트에서 `python -m pytest tests/e2e/test_context_recovery_offline.py`를 실행한다.
+
+별도 동의를 받은 ADSL 관측은 이 브랜치의 대화형 로컬 터미널에서 `python tests/e2e/live_context_recovery.py --observe`로 한 번 실행한다. 이름, 소속, 연구실 이메일은 화면에 표시하지 않고 입력받는다. 사용자가 후보 확인 화면에서 근거를 검토해 응답한다. 직접 URL 승인 경로와 기본 탐색 예산, robots, Pinned HTTPS를 사용하며 Gateway와 렌더러를 비활성화한다.
+
+탐색이 멈춘 경계에서 확보한 Snapshot과 링크·목적지 상태를 메모리에서 복사한다. 기준 커밋과 현재 브랜치를 각각 네트워크를 차단한 새 프로세스에서 실행한다. 확인 응답은 양쪽 후보와 원문 위치·인용이 모두 동등할 때 재사용한다. 출력은 고정 Snapshot B→C 비교이며 HTTP 재생 범위 밖이다. 비교 프로세스는 원문을 메모리로 전달하며, 집계 및 교육용 C 결과만 비교 출력에 포함한다. 후보 확인 화면에서 보이는 최소 근거는 로컬에서 검토한다.
+
 ## 초기 개발 기록 · Git 및 변경 범위
 
 - 작업 브랜치: `test/e2e-pipeline-v0.1`
