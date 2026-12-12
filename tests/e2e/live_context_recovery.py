@@ -13,16 +13,26 @@ import sys
 from tempfile import TemporaryDirectory
 from time import sleep
 from unicodedata import normalize
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BASELINE = "8826b1caf2eed4f1d6e594ec69dcd4ad76b3088e"
-APPROVED_SCOPE = "https://adsl.ssu.ac.kr/"
+BASELINE = "b23b41cd7b9bf506052d999dce2a1f7743b63ccb"
 OWNER = "local-context-recovery"
+ANALYSIS_PATH = "src/dfsa/modules/risk/"
+GOLD_TYPES = {
+    "name": ("identity", "name"), "university": ("affiliation", "university"),
+    "department": ("affiliation", None), "lead": ("relationship", "lab_lead"),
+    "research": ("interest", "research_field"), "project": ("activity", None), "activity": ("activity", None),
+}
 
 
-def _baseline_sources(destination):
-    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", BASELINE, "src/dfsa"], cwd=ROOT)
+def _baseline_sources(destination, *, revision=BASELINE, analysis_revision="HEAD"):
+    _export_sources(destination, revision, analysis_revision=analysis_revision)
+
+
+def _source_blobs(revision, path):
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision, path], cwd=ROOT)
     entries = []
     for row in tree.split(b"\0"):
         if row:
@@ -30,7 +40,15 @@ def _baseline_sources(destination):
             if name.endswith(b".py"):
                 entries.append((meta.split()[2], name.decode("utf-8")))
     if not entries:
-        raise ValueError("Baseline source tree unavailable")
+        raise ValueError("Git source tree unavailable")
+    return entries
+
+
+def _export_sources(destination, revision, *, analysis_revision=None):
+    entries = _source_blobs(revision, "src/dfsa")
+    if analysis_revision is not None:
+        entries = [(blob, name) for blob, name in entries if not name.startswith(ANALYSIS_PATH)]
+        entries.extend(_source_blobs(analysis_revision, ANALYSIS_PATH))
     stream = subprocess.run(
         ["git", "cat-file", "--batch"], cwd=ROOT, check=True, capture_output=True,
         input=b"\n".join(blob for blob, _ in entries) + b"\n",
@@ -47,6 +65,24 @@ def _baseline_sources(destination):
         target.write_bytes(stream[start:offset - 1])
 
 
+def _observation_sources(directory, expected_sha):
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if expected_sha != sha:
+        raise ValueError("Expected observation SHA must equal HEAD")
+    runner = Path(__file__).resolve()
+    committed = subprocess.check_output(
+        ["git", "show", f"{sha}:{runner.relative_to(ROOT).as_posix()}"], cwd=ROOT,
+    )
+    if runner.read_bytes().replace(b"\r\n", b"\n") != committed:
+        raise ValueError("The observation runner differs from its Git revision")
+    baseline, revised = directory / "baseline", directory / "revised"
+    _baseline_sources(baseline, analysis_revision=sha)
+    _export_sources(revised, sha)
+    baseline, revised = baseline / "src", revised / "src"
+    _require_same_analysis(baseline, revised)
+    return sha, baseline, revised
+
+
 def _checkpoint(exploration, report):
     # Record after advance() returns. The live run keeps its own structures.
     if exploration.documents.metadata() != (report.sources, report.snapshots):
@@ -58,7 +94,7 @@ def _checkpoint(exploration, report):
     ))
 
 
-def _observe(service_type, identity, choose):
+def _observe(service_type, identity, choose, *, scope):
     from dfsa.contracts.v03 import ConfirmationResponse, SubjectInput
 
     class ObservedService(service_type):
@@ -71,10 +107,10 @@ def _observe(service_type, identity, choose):
             super()._finish(entry, exploration, profiling, analysis, errors=errors)
             self.observed = current
 
-    service = ObservedService(approved_scopes=(APPROVED_SCOPE,), gateway=None, synthetic_renderer=None)
+    service = ObservedService(approved_scopes=(scope,), gateway=None, synthetic_renderer=None)
     view = service.start(SubjectInput(**identity), owner=OWNER, discover=False)
     view = service.approve(
-        view.state.request_id, {"origin": "direct_url", "scope_url": APPROVED_SCOPE},
+        view.state.request_id, {"origin": "direct_url", "scope_url": scope},
         owner=OWNER, revision=view.state.revision,
     )
     confirmation = None
@@ -189,6 +225,8 @@ def _evaluate(observation):
         raise ValueError("A separate confirmation is required")
     context = response.context
     context.validate_against(subject, approval, snapshots)
+    if not state._current_records(state._pages(), context.evidence):
+        raise ValueError("A published evidence record does not match its original snapshot")
     analysis = None
     if context.has_context():
         analysis_request = AnalysisRequest(
@@ -197,7 +235,33 @@ def _evaluate(observation):
         )
         analysis = run_analysis(analysis_request)
         analysis.validate_against(analysis_request)
-    return context, analysis, state.context_diagnostics, len(sources), len(snapshots)
+    trace = _trace(state) if observation.get("review") else None
+    return context, analysis, state.context_diagnostics, len(sources), len(snapshots), trace
+
+
+def _trace(state):
+    from dfsa.contracts.v03 import ExplorationPurpose
+    from dfsa.modules.profiling._context_v03 import TAXONOMY, _official_pages, index_document, rule_proposals
+    from dfsa.modules.profiling.pipeline_v03 import _context_input
+
+    pages, _, prepared = _context_input(state)
+    trees = {sid: index_document(page.document) for sid, page in pages.items()}
+    request = state.exploration_request(ExplorationPurpose.ORGANIZATION_CONTEXT)
+    frontier = _official_pages(pages, trees, state.exploration.main_snapshot_id(), state.exploration, request)
+
+    def locations(units):
+        return {(span.snapshot_id, span.text_id) for unit in units if unit.scope == "organization" for span in unit.refs}
+
+    rules = {}
+    for proposal in rule_proposals(prepared):
+        exposure, subtype = TAXONOMY.get(proposal.kind, (None, None))
+        for location in locations(proposal.citations):
+            rules.setdefault(location, set()).add((exposure, subtype, _fact_value(proposal.value), proposal.temporal))
+    return set(frontier.pages), locations(prepared.units), rules
+
+
+def _fact_value(value):
+    return " ".join(normalize("NFKC", value).casefold().split())
 
 
 def _claim_keys(context):
@@ -208,8 +272,8 @@ def _claim_keys(context):
             getattr(claim.content, "type", None), getattr(claim.content, "subtype", None),
             getattr(claim.content, "label", "").casefold(),
             claim.content.value if getattr(claim.content, "subtype", None) == "email" else
-            " ".join(normalize("NFKC", claim.content.value).casefold().split()),
-            claim.temporal.model_dump_json() if claim.temporal else None,
+            _fact_value(claim.content.value),
+            (claim.temporal.kind, claim.temporal.start, claim.temporal.end) if claim.temporal else None,
         )
         for claim in context.claims
     }
@@ -240,11 +304,13 @@ def _analysis_key(context, analysis):
 
 
 def _metrics(evaluation, requests):
-    context, analysis, diagnostics, sources, snapshots = evaluation
+    context, analysis, diagnostics, sources, snapshots, _ = evaluation
     facts = Counter(item[0] for item in set(_claim_keys(context).values()))
     graph = analysis.relationship_graph if analysis else None
     profile = analysis.personal_profile if analysis else None
     organization = analysis.organization_context if analysis else None
+    awareness = analysis.security_risk_awareness if analysis else []
+    recommendations = analysis.security_recommendations if analysis else []
     return dict(
         sources=sources, snapshots=snapshots, ownerships=len(context.ownerships),
         membership=context.membership.method or context.membership.status,
@@ -254,14 +320,15 @@ def _metrics(evaluation, requests):
         rule_candidates=diagnostics.rule_candidates, omissions=dict(+diagnostics.omitted),
         personal_claims=facts["personal"], organization_claims=facts["organization"],
         relations=len(context.relations), evidence=len(context.evidence),
+        personal_relations=sum(edge.from_id == context.membership.subject_id for edge in context.relations),
+        personal_evidence=len(_personal_evidence(context)),
+        organization_relations=sum(edge.from_id == context.membership.laboratory_id for edge in context.relations),
         graph_nodes=len(graph.nodes) if graph else 0, graph_edges=len(graph.edges) if graph else 0,
         facts_per_request=sum(facts.values()) / requests if requests else None,
         c_personal_refs=[len(profile.claim_ids), len(profile.relation_ids)] if profile else None,
         c_organization_refs=[len(organization.claim_ids), len(organization.relation_ids)] if organization else None,
-        risk_awareness=[(item.title, item.explanation, item.safety_checks)
-                        for item in analysis.security_risk_awareness] if analysis else [],
-        recommendations=[(item.title, item.description)
-                         for item in analysis.security_recommendations] if analysis else [],
+        risk_awareness=dict(Counter(item.audience for item in awareness)),
+        recommendations=dict(Counter(item.audience for item in recommendations)),
     )
 
 
@@ -281,8 +348,69 @@ def _worker(source):
     pickle.dump(output, sys.stdout.buffer)
 
 
-def _compare(observation, live_result, baseline, revised):
-    captured = pickle.dumps(observation)
+def _personal_evidence(context):
+    ids = set(context.membership.evidence_ids)
+    for ownership in context.ownerships:
+        ids.update(ownership.evidence_ids)
+        ids.update(ownership.region_evidence_ids)
+    for claim in context.claims:
+        if claim.owner_id == context.membership.subject_id:
+            ids.update(claim.evidence_ids)
+    for relation in context.relations:
+        if relation.from_id == context.membership.subject_id:
+            ids.update(relation.evidence_ids)
+    return {_locator(item) for item in context.evidence if item.evidence_id in ids}
+
+
+def _facts_with_added_evidence(before, after):
+    def by_fact(context):
+        keys = _claim_keys(context)
+        evidence = {item.evidence_id: _locator(item) for item in context.evidence}
+        return {keys[claim.claim_id]: {evidence[key] for key in claim.evidence_ids}
+                for claim in context.claims if keys[claim.claim_id][0] == "organization"}
+
+    old, new = by_fact(before), by_fact(after)
+    return sum(bool(new[key] - old[key]) for key in old.keys() & new.keys())
+
+
+def _gold_diagnostics(gold, facts, trace):
+    official, prepared, rules = trace
+    omissions = {}
+    for number, (fact, evidence) in enumerate(gold.items(), 1):
+        if fact in facts:
+            continue
+        locations = {item for item in evidence if item[0] in official}
+        if not locations:
+            reason = "C_inheritance"
+        elif not locations.intersection(prepared):
+            reason = "D_or_E_heading_region_or_attribution"
+        elif any((*fact[2:4], *fact[-2:]) in rules.get(location, ()) for location in locations):
+            reason = "H_rule_value_proposed_but_not_published"
+        elif locations.intersection(rules):
+            reason = "F_different_rule_value_or_time"
+        else:
+            reason = "F_or_G_semantics_or_rule_generation"
+        omissions[number] = reason
+    return omissions
+
+
+def _require_same_analysis(baseline, revised):
+    def analysis_sources(source):
+        risk = source / "dfsa" / "modules" / "risk"
+        return {path.relative_to(risk): path.read_bytes().replace(b"\r\n", b"\n") for path in risk.rglob("*.py")}
+
+    before = analysis_sources(baseline)
+    if not before or before != analysis_sources(revised):
+        raise ValueError("Fixed-document comparison requires the same Module C sources")
+
+
+def _compare(observation, live_result, baseline, revised, *, organization_gold=None, complete=True):
+    from dfsa.contracts.v03 import DFSAResult
+
+    DFSAResult.model_validate_json(live_result.model_dump_json())
+    _require_same_analysis(baseline, revised)
+    review = organization_gold if isinstance(organization_gold, dict) else None
+    captured = pickle.dumps({**observation, "review": bool(review)})
 
     def run(source):
         # The worker only unpickles a checkpoint created in this process and
@@ -309,30 +437,141 @@ def _compare(observation, live_result, baseline, revised):
     old, new = (set(_claim_keys(context).values()) for context, *_ in (before, after))
     requests = observation["requests"]
     previous, revised_metrics = _metrics(before, requests), _metrics(after, requests)
+    for metrics, facts, evaluation in ((previous, old, before), (revised_metrics, new, after)):
+        organization = {fact for fact in facts if fact[0] == "organization"}
+        matches = len(organization.intersection(organization_gold)) if organization_gold is not None else None
+        precision = matches / len(organization) if complete and matches is not None and organization else None
+        recall = matches / len(organization_gold) if complete and matches is not None and organization_gold else None
+        metrics["organization_precision"] = precision
+        metrics["organization_recall"] = recall
+        f1 = None
+        if precision is not None and recall is not None:
+            f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        metrics["organization_f1"] = f1
+        metrics["gold_matches"] = matches
+        if review:
+            cases = _gold_diagnostics(review, facts, evaluation[-1])
+            metrics["gold_omissions"] = dict(Counter(cases.values()))
+            metrics["gold_omissions_by_row"] = cases
     minimum = dict(personal_claims=2, organization_claims=2, relations=3, graph_nodes=4, graph_edges=3)
     recommended = dict(personal_claims=3, organization_claims=3, relations=4, gateway_eligible_units=1)
+    before_analysis, after_analysis = (_analysis_key(*data[:2]) for data in (before, after))
     return dict(
         comparison="fixed_snapshot_b_to_c", http_requests=requests,
         before=previous, after=revised_metrics, both_called_c=before[1] is not None and after[1] is not None,
-        minimum_achieved=all(revised_metrics[key] >= count for key, count in minimum.items()),
+        minimum_counts_met=all(revised_metrics[key] >= count for key, count in minimum.items()),
         recommended_achieved=all(revised_metrics[key] >= count for key, count in recommended.items()),
+        security_outputs_changed=(before_analysis[-2:] if before_analysis else ((), ()))
+        != (after_analysis[-2:] if after_analysis else ((), ())),
         retained_facts=len(old & new),
+        retained_personal_facts=sum(fact[0] == "personal" for fact in old & new),
+        added_organization_facts=sum(fact[0] == "organization" for fact in new - old),
+        organization_facts_with_additional_evidence=_facts_with_added_evidence(before[0], after[0]),
+        previous_personal_evidence=len(_personal_evidence(before[0])),
+        retained_personal_evidence=len(_personal_evidence(before[0]) & _personal_evidence(after[0])),
         added_fact_types=sorted((scope, kind, typ or "", subtype or "") for scope, kind, typ, subtype, *_ in new - old),
         retained_evidence=len({_locator(item) for item in before[0].evidence}
                               & {_locator(item) for item in after[0].evidence}),
     )
 
 
+def _review_snapshots(observation):
+    """Let the local reviewer record ground truth before either replay is shown."""
+    from dfsa.contracts.v03 import TemporalMeaning
+    from dfsa.modules.explorer._frontier_v03 import looks_personal
+    from dfsa.modules.profiling._context_v03 import _private_text
+    from dfsa.modules.profiling._evidence_v03 import SnapshotEvidence
+
+    final = observation["final"]
+    records = [record for record in final["store"].sources.values() if not looks_personal(record.snapshot.final_url)]
+    pages = [SnapshotEvidence(record.snapshot, verified=record.verified) for record in records]
+    gold = {}
+
+    def safe(value):
+        return "".join(char if char.isprintable() else " " for char in value)
+
+    def page_at(number):
+        if type(number) is not int or not 1 <= number <= len(pages):
+            raise ValueError("Invalid page number")
+        return pages[number - 1]
+
+    def original(page, index):
+        if type(index) is not int or not 0 <= index < len(page.document.texts):
+            raise ValueError("Invalid text number")
+        span = page.text(index)
+        if not page.validate(span) or page.has_inline_exclusions((index,)) or _private_text(span.quote):
+            raise ValueError("Original text is unavailable for this review")
+        return span
+
+    for number, page in enumerate(pages, 1):
+        path = urlsplit(page.snapshot.final_url).path
+        print(f"{number} {safe(path)} ({len(page.document.blocks)} blocks)")
+    frontier = final["frontier"]
+    candidates = {
+        link.url for page in pages for link in frontier._links.get(page.document.source_id, ())
+        if link.classification.roles & {"about", "research", "projects", "news", "org_detail"}
+        and not link.classification.unrelated and not looks_personal(link.url)
+        and not frontier.blocked(link.url) and frontier.visible_alias(link.url) is None
+    }
+    for url in sorted(candidates):
+        print("Observed organization link without a visible destination", safe(urlsplit(url).path),
+              "(attempted)" if url in final["visited"] or url in final["outcomes"] else "(not fetched)")
+
+    print("Use b PAGE FIRST_BLOCK [LAST_BLOCK], g to add a supported fact, c for complete gold, or p for partial gold.")
+    while True:
+        command, *args = input("Local snapshot review > ").strip().split() or ["p"]
+        try:
+            if command in {"c", "p"} and not args:
+                return gold, command == "c"
+            if command == "b" and len(args) in {2, 3}:
+                number, first, *last = map(int, args)
+                page = page_at(number)
+                end = last[0] if last else first
+                if not 0 <= first <= end < min(first + 20, len(page.document.blocks)):
+                    raise ValueError("Invalid block range")
+                for block in page.document.blocks[first:end + 1]:
+                    print(f"Block {block.block_id} <{block.tag}> parent={block.parent_id}")
+                    for index, item in enumerate(page.document.texts):
+                        if item.block_id == block.block_id and item.raw_text.strip():
+                            try:
+                                span = original(page, index)
+                            except ValueError:
+                                continue
+                            print(f"  Text {index} [{span.start}:{span.end}] {safe(span.quote)[:360]}")
+                continue
+            if command != "g" or args:
+                raise ValueError("Unknown review command")
+            row = json.loads(getpass('Fact JSON with category, value, page, texts, basis, and optional temporal: '))
+            exposure, subtype = GOLD_TYPES[row["category"]]
+            value, basis = row["value"], row["basis"]
+            if not value.strip() or _private_text(value) or not basis.strip():
+                raise ValueError("A safe fact value and local attribution basis are required")
+            page = page_at(row["page"])
+            if not isinstance(row["texts"], list) or not row["texts"]:
+                raise ValueError("A fact requires original text references")
+            spans = [original(page, index) for index in row["texts"]]
+            temporal = None
+            if row.get("temporal") is not None:
+                date = TemporalMeaning.model_validate(row["temporal"])
+                temporal = date.kind, date.start, date.end
+            key = ("organization", "taxonomy", exposure, subtype, "", _fact_value(value), temporal)
+            gold.setdefault(key, set()).update((span.snapshot_id, span.text_id) for span in spans)
+            print(f"Recorded local fact {tuple(gold).index(key) + 1}")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            print("Entry could not be used. Check the local command and evidence references.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--observe", action="store_true", help="Use only after approving one ADSL observation")
+    parser.add_argument("--observe", action="store_true", help="Run one separately consented observation")
+    parser.add_argument("--site-url", required=True, help="The exact, separately approved HTTPS scope")
+    parser.add_argument("--expected-sha", required=True, help="Full Git SHA of the product code to run")
+    parser.add_argument("--review-snapshots", action="store_true", help="Review local evidence before showing metrics")
     options = parser.parse_args()
     if not options.observe:
         parser.error("The approved observation requires --observe")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("Use an interactive local terminal for subject input and member confirmation")
-    sys.path.insert(0, str(ROOT / "src"))
-    from dfsa.service.orchestrator_v03 import OrchestratorV03
 
     def choose(offer):
         evidence = {item.evidence_id: item.quote for item in offer.evidence}
@@ -348,15 +587,25 @@ def main():
                 return action, offer.candidates[int(number) - 1].candidate_id
 
     with TemporaryDirectory(prefix="dfsa-st4-source-") as directory:
-        baseline = Path(directory)
-        _baseline_sources(baseline)
-        identity = dict(name=getpass("Name: "), organization=getpass("University: "), email=getpass("Lab email: "))
         try:
-            observation, result = _observe(OrchestratorV03, identity, choose)
-            metrics = _compare(observation, result, baseline / "src", ROOT / "src")
-        except (ValueError, subprocess.TimeoutExpired, KeyboardInterrupt, EOFError):
+            sha, baseline, revised = _observation_sources(Path(directory), options.expected_sha)
+            sys.path.insert(0, str(revised))
+            import dfsa
+            from dfsa.service import orchestrator_v03
+
+            if Path(dfsa.__file__).resolve().parent != revised / "dfsa":
+                raise ValueError("Product imports do not match the verified Git source tree")
+            if not Path(orchestrator_v03.__file__).resolve().is_relative_to(revised):
+                raise ValueError("The observation service is outside the verified source tree")
+            identity = dict(name=getpass("Name: "), organization=getpass("University: "), email=getpass("Lab email: "))
+            observation, result = _observe(
+                orchestrator_v03.OrchestratorV03, identity, choose, scope=options.site_url,
+            )
+            gold, complete = _review_snapshots(observation) if options.review_snapshots else (None, False)
+            metrics = _compare(observation, result, baseline, revised, organization_gold=gold, complete=complete)
+        except (ValueError, subprocess.SubprocessError, KeyboardInterrupt, EOFError, OSError):
             raise SystemExit("Observation or controlled comparison stopped at a local verification boundary.") from None
-        print(json.dumps(metrics, ensure_ascii=False, indent=2))
+        print(json.dumps({"observed_sha": sha, "baseline_sha": BASELINE, **metrics}, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
