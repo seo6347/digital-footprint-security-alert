@@ -93,12 +93,14 @@ class SerpApiProvider:
             )
 
         params = {
-            "engine": "google",
-            "q": query.strip(),
-            "hl": "ko",
-            "gl": "kr",
-            "api_key": self._api_key,
-        }
+    "engine": "google",
+    "q": query,
+    "api_key": self.api_key,
+    "google_domain": "google.co.kr",
+    "gl": "kr",
+    "hl": "ko",
+    "num": 10,
+}
         if self._no_cache:
             params["no_cache"] = "true"
 
