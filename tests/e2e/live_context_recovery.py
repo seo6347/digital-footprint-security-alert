@@ -16,13 +16,13 @@ from unicodedata import normalize
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BASELINE = "8826b1caf2eed4f1d6e594ec69dcd4ad76b3088e"
+BASELINE = "b23b41cd7b9bf506052d999dce2a1f7743b63ccb"
 APPROVED_SCOPE = "https://adsl.ssu.ac.kr/"
 OWNER = "local-context-recovery"
 
 
-def _baseline_sources(destination):
-    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", BASELINE, "src/dfsa"], cwd=ROOT)
+def _baseline_sources(destination, *, revision=BASELINE):
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision, "src/dfsa"], cwd=ROOT)
     entries = []
     for row in tree.split(b"\0"):
         if row:
@@ -209,7 +209,7 @@ def _claim_keys(context):
             getattr(claim.content, "label", "").casefold(),
             claim.content.value if getattr(claim.content, "subtype", None) == "email" else
             " ".join(normalize("NFKC", claim.content.value).casefold().split()),
-            claim.temporal.model_dump_json() if claim.temporal else None,
+            (claim.temporal.kind, claim.temporal.start, claim.temporal.end) if claim.temporal else None,
         )
         for claim in context.claims
     }
@@ -254,6 +254,7 @@ def _metrics(evaluation, requests):
         rule_candidates=diagnostics.rule_candidates, omissions=dict(+diagnostics.omitted),
         personal_claims=facts["personal"], organization_claims=facts["organization"],
         relations=len(context.relations), evidence=len(context.evidence),
+        organization_relations=sum(edge.from_id == context.membership.laboratory_id for edge in context.relations),
         graph_nodes=len(graph.nodes) if graph else 0, graph_edges=len(graph.edges) if graph else 0,
         facts_per_request=sum(facts.values()) / requests if requests else None,
         c_personal_refs=[len(profile.claim_ids), len(profile.relation_ids)] if profile else None,
@@ -281,7 +282,27 @@ def _worker(source):
     pickle.dump(output, sys.stdout.buffer)
 
 
-def _compare(observation, live_result, baseline, revised):
+def _personal_evidence(context):
+    ids = set(context.membership.evidence_ids)
+    for ownership in context.ownerships:
+        ids.update(ownership.evidence_ids)
+        ids.update(ownership.region_evidence_ids)
+    for claim in context.claims:
+        if claim.owner_id == context.membership.subject_id:
+            ids.update(claim.evidence_ids)
+    for relation in context.relations:
+        if relation.from_id == context.membership.subject_id:
+            ids.update(relation.evidence_ids)
+    return {_locator(item) for item in context.evidence if item.evidence_id in ids}
+
+
+def _compare(observation, live_result, baseline, revised, *, organization_gold=None):
+    def analysis_sources(source):
+        risk = source / "dfsa" / "modules" / "risk"
+        return {path.relative_to(risk): path.read_bytes().replace(b"\r\n", b"\n") for path in risk.rglob("*.py")}
+
+    if analysis_sources(baseline) != analysis_sources(revised):
+        raise ValueError("Fixed-document comparison requires the same Module C sources")
     captured = pickle.dumps(observation)
 
     def run(source):
@@ -309,6 +330,11 @@ def _compare(observation, live_result, baseline, revised):
     old, new = (set(_claim_keys(context).values()) for context, *_ in (before, after))
     requests = observation["requests"]
     previous, revised_metrics = _metrics(before, requests), _metrics(after, requests)
+    for metrics, facts in ((previous, old), (revised_metrics, new)):
+        organization = {fact for fact in facts if fact[0] == "organization"}
+        matches = len(organization & organization_gold) if organization_gold is not None else None
+        metrics["organization_precision"] = matches / len(organization) if matches is not None and organization else None
+        metrics["organization_recall"] = matches / len(organization_gold) if matches is not None and organization_gold else None
     minimum = dict(personal_claims=2, organization_claims=2, relations=3, graph_nodes=4, graph_edges=3)
     recommended = dict(personal_claims=3, organization_claims=3, relations=4, gateway_eligible_units=1)
     return dict(
@@ -317,6 +343,9 @@ def _compare(observation, live_result, baseline, revised):
         minimum_achieved=all(revised_metrics[key] >= count for key, count in minimum.items()),
         recommended_achieved=all(revised_metrics[key] >= count for key, count in recommended.items()),
         retained_facts=len(old & new),
+        retained_personal_facts=sum(fact[0] == "personal" for fact in old & new),
+        previous_personal_evidence=len(_personal_evidence(before[0])),
+        retained_personal_evidence=len(_personal_evidence(before[0]) & _personal_evidence(after[0])),
         added_fact_types=sorted((scope, kind, typ or "", subtype or "") for scope, kind, typ, subtype, *_ in new - old),
         retained_evidence=len({_locator(item) for item in before[0].evidence}
                               & {_locator(item) for item in after[0].evidence}),
