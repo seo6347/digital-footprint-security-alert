@@ -11,7 +11,7 @@ from pydantic import Field
 
 from dfsa.contracts.v03 import ErrorDetail
 
-from ._context_v03 import ContextDiagnostics, Kind, PreparedContext, Proposal, Unit, shareable
+from ._context_v03 import ContextDiagnostics, Kind, PreparedContext, Proposal, Unit, gateway_exclusion
 from .llm_adapter import DEFAULT_TOKENS, MAX_REQUEST_BYTES, LLMClient, MindlogicSession, encode_request
 from .llm_tasks import CandidateModel
 
@@ -133,10 +133,10 @@ class ContextGateway:
         grouped = {"personal": [], "organization": []}
         api_key = os.getenv("DFSA_LLM_API_KEY", "").strip()
         for unit in context.units:
-            if shareable(unit, context, email) and (not api_key or api_key not in unit.text):
-                grouped[unit.scope].append(unit)
+            if reason := gateway_exclusion(unit, context, email, api_key):
+                diagnostics.omitted[reason] += 1
             else:
-                diagnostics.omitted["gateway_private_or_ambiguous"] += 1
+                grouped[unit.scope].append(unit)
         if not any(grouped.values()):
             return GatewayResult(diagnostics=diagnostics)
         try:
