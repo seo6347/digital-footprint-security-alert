@@ -72,8 +72,9 @@ def test_preserve_request_metadata(full_request):
 
 
 def test_complete_output(full_request):
-    response = run_analysis(full_request)
-
+    response = analysis_v03.run_baseline_analysis(
+        full_request
+    )
     assert len(
         response.personal_profile.claim_ids
     ) == 10
