@@ -95,6 +95,17 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/modules/risk/rules_v03.py` | 개인 Claim·Relation 기반 Rule Matching | 🟡 |
 | `src/dfsa/modules/risk/awareness_v03.py` | 근거 참조 기반 보안 위험 설명 | 🟡 |
 | `src/dfsa/modules/risk/recommendations_v03.py` | 개인화 및 일반 보안 대응 방안 생성 | 🟡 |
+| `src/dfsa/modules/risk/temporal_v03.py` | 날짜 정밀도 및 시간 의미 분석 | 🟡 |
+| `src/dfsa/modules/risk/context_v03.py` | 검증된 개인 Claim·Relation 문맥 분석 | 🟡 |
+| `src/dfsa/modules/risk/evidence_v03.py` | Claim·Relation·Evidence·Snapshot·Source 참조 추적 | 🟡 |
+| `src/dfsa/modules/risk/context_rules_v03.py` | 복합 문맥 및 시간 의미 기반 Rule Matching | 🟡 |
+| `src/dfsa/modules/risk/context_awareness_v03.py` | 문맥 기반 보안 위험 설명 생성 | 🟡 |
+| `src/dfsa/modules/risk/context_recommendations_v03.py` | 문맥 기반 보안 대응 방안 생성 | 🟡 |
+| `src/dfsa/modules/risk/deduplication_v03.py` | 중복 출력 제거 및 근거 참조 보존 | 🟡 |
+| `src/dfsa/modules/risk/security_merge_v03.py` | 관련 보안 분석 결과 그룹화 | 🟡 |
+| `src/dfsa/modules/risk/semantic_merge_v03.py` | 규칙별 보안 의미 통합 및 중복 제거 | 🟡 |
+| `src/dfsa/modules/risk/enhancement_v03.py` | 문맥 기반 고도화 분석 및 결과 검증 | 🟡 |
+| `src/dfsa/modules/risk/analysis_v03.py` | Module C v0.3 분석 진입점 (`run_analysis`), 기존 분석 및 고도화 Fallback — 강영림 담당 | 🟡 |
 | `src/dfsa/service/`                  | 서동균 담당 상위 Pipeline service                         | 🟡       |
 | `src/dfsa/service/__init__.py`       | Public `run_pipeline` import 진입점                      | 🟡       |
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |
