@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from runpy import run_path
+import json
 
 import pytest
 
@@ -266,11 +267,10 @@ def test_observation_compares_independent_workers_with_fixed_snapshots(monkeypat
             super().__init__(network_factory=lambda: network, clock=clock, wall_clock=clock.utc,
                              wait=clock.wait, **kwargs)
 
-    monkeypatch.setattr(observation, "APPROVED_SCOPE", MAIN)
     monkeypatch.setattr(observation, "sleep", clock.wait)
     identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
     captured, result = observation._observe(
-        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id),
+        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id), scope=MAIN,
     )
     requests = tuple(network.urls)
     checkpoint, offer, reply = captured["confirmation"]
@@ -283,7 +283,7 @@ def test_observation_compares_independent_workers_with_fixed_snapshots(monkeypat
     metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src")
     assert tuple(network.urls) == requests
     assert len(requests) == metrics["http_requests"] == 8
-    assert metrics["both_called_c"] and metrics["minimum_achieved"] and metrics["recommended_achieved"]
+    assert metrics["both_called_c"] and metrics["minimum_counts_met"] and metrics["recommended_achieved"]
     assert [metrics[version]["personal_claims"] for version in ("before", "after")] == [3, 4]
     assert [metrics[version]["organization_claims"] for version in ("before", "after")] == [1, 8]
     assert metrics["retained_facts"] == 4
@@ -335,7 +335,7 @@ def organization_site():
     return routes
 
 
-def test_organization_recovery_compares_pr40_on_identical_snapshots(monkeypatch, tmp_path):
+def test_organization_recovery_compares_pr40_on_identical_snapshots(monkeypatch, tmp_path, capsys):
     import live_context_recovery as observation
 
     _, wire, clock = ST5["setup"](organization_site())
@@ -345,11 +345,10 @@ def test_organization_recovery_compares_pr40_on_identical_snapshots(monkeypatch,
             super().__init__(network_factory=lambda: wire, clock=clock, wall_clock=clock.utc,
                              wait=clock.wait, **kwargs)
 
-    monkeypatch.setattr(observation, "APPROVED_SCOPE", MAIN)
     monkeypatch.setattr(observation, "sleep", clock.wait)
     identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
     captured, result = observation._observe(
-        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id),
+        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id), scope=MAIN,
     )
     requests = tuple(wire.urls)
     assert facts(result, "organization") == ORGANIZATION_GOLD
@@ -357,21 +356,53 @@ def test_organization_recovery_compares_pr40_on_identical_snapshots(monkeypatch,
         ("identity", "name", "Alex Kim", None), ("identity", "role", "Undergraduate Student", None),
     }
     ST5["assert_contract"](result)
-    gold = {
-        ("organization", "taxonomy", kind, subtype, "", value.casefold(), temporal)
-        for kind, subtype, value, temporal in ORGANIZATION_GOLD
-    }
+    from dfsa.modules.explorer._frontier_v03 import looks_personal
+
+    documents = [record.snapshot.document for record in captured["final"]["store"].sources.values()
+                 if not looks_personal(record.snapshot.final_url)]
+    categories = {value: key for key, value in observation.GOLD_TYPES.items()}
+    gold_inputs = []
+    for kind, subtype, value, temporal in sorted(ORGANIZATION_GOLD, key=lambda fact: fact[2]):
+        page, index = next((page, index) for page, document in enumerate(documents, 1)
+                           for index, text in enumerate(document.texts) if value.casefold() in text.raw_text.casefold())
+        row = dict(category=categories[kind, subtype], value=value, page=page, texts=[index], basis="Official section")
+        if temporal:
+            row["temporal"] = dict(zip(("kind", "start", "end"), temporal, strict=True))
+        gold_inputs.append(json.dumps(row))
+    commands = iter([*["g"] * len(gold_inputs), "c"])
+    inputs = iter(gold_inputs)
+    monkeypatch.setattr("builtins.input", lambda _: next(commands))
+    monkeypatch.setattr(observation, "getpass", lambda _: next(inputs))
+    gold, complete = observation._review_snapshots(captured)
+    assert complete and len(gold) == len(ORGANIZATION_GOLD)
+    assert "Recorded local fact 8" in capsys.readouterr().out
     observation._baseline_sources(tmp_path)
     metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src",
                                    organization_gold=gold)
     assert tuple(wire.urls) == requests
-    assert metrics["minimum_achieved"]
+    assert len(requests) == metrics["http_requests"] == 8
+    assert metrics["minimum_counts_met"]
     assert metrics["retained_personal_facts"] == 2
     assert metrics["retained_personal_evidence"] == metrics["previous_personal_evidence"] > 0
     assert metrics["before"]["organization_claims"] == 0
     assert metrics["before"]["organization_recall"] == 0
+    assert sum(metrics["before"]["gold_omissions"].values()) == 8
+    assert set(metrics["before"]["gold_omissions_by_row"]) == set(range(1, 9))
+    assert metrics["after"]["gold_omissions"] == {}
     assert metrics["after"]["organization_precision"] == metrics["after"]["organization_recall"] == 1
+    assert metrics["after"]["organization_f1"] == 1
+    assert metrics["added_organization_facts"] == 8
+    assert metrics["organization_facts_with_additional_evidence"] == 0
+    assert [metrics[side]["organization_units"] for side in ("before", "after")] == [1, 13]
+    assert [metrics[side]["sources"] for side in ("before", "after")] == [7, 7]
+    assert [metrics[side]["snapshots"] for side in ("before", "after")] == [7, 7]
+    assert [metrics[side]["relations"] for side in ("before", "after")] == [1, 6]
+    assert [metrics[side]["organization_relations"] for side in ("before", "after")] == [0, 5]
+    assert [metrics[side]["personal_evidence"] for side in ("before", "after")] == [4, 4]
+    assert [metrics[side]["evidence"] for side in ("before", "after")] == [4, 20]
     assert metrics["after"]["c_organization_refs"] == [8, 5]
+    assert not metrics["security_outputs_changed"]
+    assert [metrics["before"][key] for key in ("graph_nodes", "graph_edges")] == [2, 1]
     assert [metrics["after"][key] for key in ("graph_nodes", "graph_edges")] == [7, 6]
 
 
@@ -424,3 +455,86 @@ def test_competing_named_publishers_preserve_only_independently_attributed_pages
     result = ST5["drive"](service, ST5["approve"](service, started), clock).result
     ST5["assert_contract"](result)
     assert facts(result, "organization") == {("activity", None, "storage reliability", None)}
+
+
+def test_partner_heading_cannot_name_the_approved_lab():
+    routes = {
+        MAIN: ('<h1>Welcome</h1><nav><a href="research">Research</a></nav>'
+               '<div class="partner-card"><h1>Partner Systems Lab</h1></div>'),
+        RESEARCH: '<h1>Research Areas</h1><ul><li>Distributed Systems</li></ul>',
+    }
+    service, _, clock = ST5["setup"](routes)
+    started = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+    ST5["assert_contract"](result)
+    assert facts(result, "organization") == {("interest", "research_field", "Distributed Systems", None)}
+
+
+def test_closed_project_fields_are_not_published_as_current_activity():
+    routes = {
+        MAIN: '<h1>Welcome</h1><nav><a href="projects">Projects</a></nav>',
+        PROJECTS: ('<h1>Projects</h1><p>Project: storage reliability</p>'
+                   '<p>Project: completed fault analysis</p><p>Project: cancelled robotics</p>'
+                   '<p>Our lab completed a database benchmark in 2022.</p>'),
+    }
+    service, _, clock = ST5["setup"](routes)
+    started = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+    ST5["assert_contract"](result)
+    assert facts(result, "organization") == {
+        ("activity", None, "storage reliability", None),
+        ("activity", None, "Completed a database benchmark", ("event", "2022", None)),
+    }
+
+
+@pytest.mark.parametrize("independent_path", [False, True])
+def test_nested_conflicting_publisher_cannot_pass_context_to_descendants(independent_path):
+    direct = '<a href="research">Research</a>' if independent_path else ''
+    routes = {
+        MAIN: f'<h1>Civic Systems Lab</h1><nav><a href="about">About</a>{direct}</nav>',
+        ABOUT: ('<main><h1>About</h1><div class="intro"><p>Our lab is called Different Lab.</p></div>'
+                '<nav><a href="research">Research</a></nav></main>'),
+        RESEARCH: '<h1>Research Areas</h1><ul><li>Distributed Systems</li></ul>',
+    }
+    service, wire, clock = ST5["setup"](routes)
+    started = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+    ST5["assert_contract"](result)
+    assert (RESEARCH in wire.urls) == independent_path
+    expected = {("identity", "name", "Civic Systems Lab", None)}
+    if independent_path:
+        expected.add(("interest", "research_field", "Distributed Systems", None))
+    assert facts(result, "organization") == expected
+
+
+@pytest.mark.parametrize("independent_path", [False, True])
+def test_fixed_snapshot_does_not_inherit_through_a_stale_link(monkeypatch, independent_path):
+    import live_context_recovery as observation
+    from dfsa.modules.explorer.runner_v03 import LinkRef
+
+    direct = '<a href="research">Research</a>' if independent_path else ''
+    routes = {
+        MAIN: f'<h1>Welcome</h1><nav><a href="about">About</a>{direct}</nav>',
+        ABOUT: '<h1>About</h1><nav><a href="research">Research</a></nav>',
+        RESEARCH: '<h1>Research Areas</h1><ul><li>Distributed Systems</li></ul>',
+    }
+    _, wire, clock = ST5["setup"](routes)
+
+    class OfflineService(orchestrator_v03.OrchestratorV03):
+        def __init__(self, **kwargs):
+            super().__init__(network_factory=lambda: wire, clock=clock, wall_clock=clock.utc,
+                             wait=clock.wait, **kwargs)
+
+    monkeypatch.setattr(observation, "sleep", clock.wait)
+    identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
+    captured, live = observation._observe(
+        OfflineService, identity, lambda _: pytest.fail("Unexpected member confirmation"), scope=MAIN,
+    )
+    assert facts(live, "organization") == {("interest", "research_field", "Distributed Systems", None)}
+    final = captured["final"]
+    about_id = next(record.snapshot.snapshot_id for record in final["store"].sources.values()
+                    if record.snapshot.final_url == ABOUT)
+    del final["frontier"]._classifications[LinkRef(about_id, 0)]
+    context, _, _, sources, snapshots, _ = observation._evaluate(captured)
+    assert sources == snapshots == 3
+    assert {claim.content.value for claim in context.claims} == ({"Distributed Systems"} if independent_path else set())

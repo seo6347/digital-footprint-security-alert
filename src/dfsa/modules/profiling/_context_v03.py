@@ -99,7 +99,8 @@ _NONFACT_SECTION = re.compile(
 )
 _NONCURRENT_ORGANIZATION = re.compile(
     r"\b(?:planned|proposed|upcoming|previous(?:ly)?|historical|formerly|formerly known|archived|past|"
-    r"no longer|plans?|intends?|aims?|seeks?|expected|tentative)\b", re.I,
+    r"completed|concluded|cancell?ed|discontinued|retired|no longer|plans?|intends?|aims?|seeks?|"
+    r"expected|tentative)\b", re.I,
 )
 _LAB_STATEMENT = re.compile(
     r"(?P<actor>.+?) (?P<verb>(?:does|do) not (?:research|study|focus on|conduct research on)|"
@@ -331,7 +332,8 @@ def _lab_title(page):
 
 def _lab_headings(page, tree):
     title = _normalize(_lab_title(page) or "")
-    for heading in tree.units:
+    headings = [unit for unit in tree.units if tree.blocks[unit.block_id].tag in _HEADINGS]
+    for heading in headings:
         tag = tree.blocks[heading.block_id].tag
         if tag not in {"h1", "h2"} or any(
             _person(tree.blocks[bid]) or tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS
@@ -343,6 +345,12 @@ def _lab_headings(page, tree):
                 or _private_text(name)):
             continue
         if tag == "h2" and _normalize(name) != title:
+            continue
+        expected = _normalize(name)
+        excluded = _other_lab_sections(tree, headings, expected)
+        if (any(bid in excluded or tree.blocks[bid].tag == "aside" for bid in tree.paths[heading.block_id])
+                or any(_foreign_heading(page, item, expected)
+                       for item in _scope_outline(tree, heading.block_id, headings))):
             continue
         spans = _refs(page, heading.indices)
         if (spans and not page.has_inline_exclusions(heading.indices)
@@ -374,17 +382,23 @@ def _publisher_names(page, tree):
                for bid in path):
             continue
         outline = _scope_outline(tree, unit.block_id, headings)
-        if not outline or not _ABOUT.fullmatch(outline[0].value) or any(
-            _foreign_heading(page, item, expected) for item in outline
+        if any(
+            _foreign_heading(page, item, expected) or _PAST.search(item.value)
+            or _NONCURRENT_ORGANIZATION.search(item.value) for item in outline
         ):
             continue
-        heading = outline[0]
-        if (tree.blocks[unit.block_id].parent_id != tree.blocks[heading.block_id].parent_id
-                or not _article_attributed(tree, unit.block_id, heading)):
+        heading = outline[0] if outline else None
+        if heading is None:
+            if not any(tree.blocks[bid].tag == "main" for bid in path):
+                continue
+        elif heading.value != expected and not _ABOUT.fullmatch(heading.value):
+            continue
+        if not _article_attributed(tree, unit.block_id, heading):
             continue
         refs = _refs(page, unit.indices)
         text = _text(page, unit)
-        if not refs or page.has_inline_exclusions(unit.indices) or _QUOTED_PASSAGE.search(text):
+        if (not refs or page.has_inline_exclusions(unit.indices) or _QUOTED_PASSAGE.search(text)
+                or any(not page.validate(span) or _exclude_unit(tree, span.block_id) for span in refs)):
             continue
         for sentence, _ in _segments(page, refs, text, None, organization=True):
             if intro := _LAB_INTRODUCTION.fullmatch(_defined_value(sentence)):
@@ -636,10 +650,13 @@ def _different_publisher(page, tree, lab_name, names=None):
     if len(names) > 1 or (expected and names and expected not in names):
         return True
     expected = expected or next(iter(names), None)
-    headings = [unit for unit in tree.units if tree.blocks[unit.block_id].tag in {"h1", "h2"}]
+    headings = [unit for unit in tree.units if tree.blocks[unit.block_id].tag in _HEADINGS]
+    excluded = _other_lab_sections(tree, headings, expected)
     for unit in headings:
         tag = tree.blocks[unit.block_id].tag
-        if (any(tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS for bid in tree.paths[unit.block_id])
+        if (tag not in {"h1", "h2"}
+                or any(tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS or bid in excluded
+                       for bid in tree.paths[unit.block_id])
                 or _organization_section(unit.value)
                 or unit.value == expected):
             continue
