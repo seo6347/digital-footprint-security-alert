@@ -174,6 +174,11 @@ _CARD_TOPIC_CUE = re.compile(
 _RESEARCH_WORD = re.compile(r"[^\W\d_]{4,}")
 _RESEARCH_METHOD = re.compile(r"\b(?:using|via|through|by applying|in order to)\b", re.I)
 _RESEARCH_SELF = re.compile(r"(?:we|our research)\b", re.I)
+_TOPIC_TITLE_CONNECTOR = re.compile(r"\b(?:of|for|in)\b")
+_TOPIC_TITLE_WORD = re.compile(r"[a-z]{3,}(?:tion|ment|ics|ity|logy|ific|ive|atory|ory)")
+_CARD_NAME_PART = r"[A-Z][a-z]+(?:[.'’\-][A-Z]?[a-z]+)*"
+_CARD_DISPLAY_NAME = re.compile(rf"(?<!\w){_CARD_NAME_PART}(?:\s+{_CARD_NAME_PART})+\b")
+_CARD_OTHER_OWNER = re.compile(r"\b(?:partner[s']?|external|visiting|their)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -837,7 +842,27 @@ def _research_list_item(tree, unit, heading, groups):
             and tree.blocks[heading.block_id].parent_id == path[2])
 
 
-def _research_cards(page, tree, publisher, owned_blocks):
+def _topic_title_form(title):
+    """Require positive topic syntax before a low-overlap card can supply a title fact."""
+    words = _RESEARCH_WORD.findall(title)
+    markers = sum(bool(_TECHNICAL_WORD.fullmatch(word) or _TOPIC_TITLE_WORD.fullmatch(word)) for word in words)
+    return bool(markers >= 2 or (markers and len(words) >= 3 and words[-1].endswith("s"))
+                or (markers and _TOPIC_TITLE_CONNECTOR.search(title)))
+
+
+def _card_self_research(page, descriptions, publisher, section):
+    for _, text, refs in descriptions:
+        for sentence, spans in _segments(page, refs, text, publisher, organization=True):
+            statement = _defined_value(sentence)
+            if statement.endswith(("?", "!")) or _ORGANIZATION_SENTENCE_BREAK.search(statement):
+                continue
+            declaration = _organization_statement(statement, publisher, section)
+            if declaration and declaration[0] == "research_field":
+                return spans
+    return ()
+
+
+def _research_cards(page, tree, publisher, owned_blocks, personal_names):
     """Recognize bounded H3 topics under an official H2 using their own descriptions."""
     expected = _normalize(publisher) if publisher else None
     headings, groups = _document_units(tree)
@@ -886,23 +911,40 @@ def _research_cards(page, tree, publisher, owned_blocks):
         if (not refs or not support or _private_text(text) or _QUOTED_PASSAGE.search(text)
                 or _NONCURRENT_ORGANIZATION.search(text)):
             continue
-        descriptions = [unit for bid in tree.descendants[card_id]
+        descriptions = [unit for bid in sorted(tree.descendants[card_id])
                         if tree.blocks[bid].tag == "p" and tree.blocks[bid].parent_id == card_id
                         for unit in groups[bid] if unit.block_id > title.block_id]
-        title_words = words(title.value)
         person_subject = re.compile(
             rf"^{re.escape(title.value)}(?:['’]s\b| (?:studies|researches|investigates|examines|"
             r"works|joined|earned|graduated|received|contributed|shared)\b)"
         )
-        if any(_CARD_PERSON_CUE.search(unit.value) or _QUOTED_PASSAGE.search(_text(page, unit))
-               or person_subject.match(unit.value)
-               for unit in descriptions):
+        other_names = personal_names - {title.value}
+        local_labels = _LAB_SELF | {expected, "our research", title.value}
+        raw_descriptions = [(unit, _text(page, unit)) for unit in descriptions]
+        if any(_CARD_PERSON_CUE.search(unit.value) or _CARD_OTHER_OWNER.search(unit.value)
+               or _QUOTED_PASSAGE.search(description) or person_subject.match(unit.value)
+               or contains_name(unit.value, other_names)
+               or any(_normalize(name.group()) not in local_labels for name in _CARD_DISPLAY_NAME.finditer(description))
+               for unit, description in raw_descriptions):
             continue
-        if any(len(title_words & words(unit.value)) >= 2 and _CARD_TOPIC_CUE.search(unit.value) and original(unit)
-               and not _private_text(_text(page, unit)) and not _NONCURRENT_ORGANIZATION.search(unit.value)
-               and not _NEGATIVE_OR_PLANNED_KOREAN.search(unit.value) for unit in descriptions):
-            cards[title.block_id] = Unit("organization", text, refs, support, section.value,
-                                         organization_basis="structure", publisher=publisher)
+        usable = []
+        for unit, description in raw_descriptions:
+            if (_private_text(description) or _NONCURRENT_ORGANIZATION.search(unit.value)
+                    or _NEGATIVE_OR_PLANNED_KOREAN.search(unit.value)):
+                continue
+            if description_refs := original(unit):
+                usable.append((unit.value, description, description_refs))
+        title_words = words(title.value)
+        if not any(len(title_words & words(value)) >= 2 and _CARD_TOPIC_CUE.search(value)
+                   for value, _, _ in usable):
+            if len(usable) != len(descriptions) or not _topic_title_form(title.value):
+                continue
+            statement_refs = _card_self_research(page, usable, publisher, section.value)
+            if not statement_refs:
+                continue
+            support = (*support, *statement_refs)
+        cards[title.block_id] = Unit("organization", text, refs, support, section.value,
+                                     organization_basis="structure", publisher=publisher)
     return cards
 
 
@@ -1083,15 +1125,17 @@ def prepare_context(state, pages, owned, selected, *, links_only=False, profile_
     personal_blocks = defaultdict(set)
     for region in owned.values():
         personal_blocks[region.snapshot_id].update(region.blocks)
+    anchors = {key: _named_anchors(pages[key], tree, target) for key, tree in trees.items()}
+    names = {name for page_anchors in anchors.values() for _, _, aliases, _ in page_anchors.values() for name in aliases}
+    known_people = names | {target.normalized}
     research_cards = {
-        key: _research_cards(pages[key], trees[key], official.publisher, personal_blocks[key])
+        key: _research_cards(pages[key], trees[key], official.publisher, personal_blocks[key], known_people)
         for key, official in laboratory.pages.items()
     }
-    names, organization_other_names = set(), set()
+    organization_other_names = set()
     for key, tree in trees.items():
         page = pages[key]
-        for unit, _, aliases, _ in _named_anchors(page, tree, target).values():
-            names.update(aliases)
+        for unit, _, aliases, _ in anchors[key].values():
             if (unit.block_id not in research_cards.get(key, {})
                     and (key not in laboratory.pages or _project_title_container(page, tree, unit) is None)):
                 organization_other_names.update(aliases)

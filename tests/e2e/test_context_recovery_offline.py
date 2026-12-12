@@ -548,8 +548,58 @@ def test_research_cards_reach_c_with_title_and_parent_evidence(monkeypatch):
             assert {item.snapshot_id for item in citations} == snapshots
 
 
-@pytest.mark.parametrize("quote", ["Research Areas", "Coastal Habitat Patterns"])
-def test_research_cards_require_original_title_and_section(monkeypatch, quote):
+@pytest.mark.parametrize("forged_statement", [False, True])
+def test_research_card_self_statement_can_substitute_for_word_overlap(monkeypatch, forged_statement):
+    routes = research_card_site()
+    one = "We investigate archive use in volunteer groups."
+    zero = "Our research focuses on how sand moves between coastal inlets."
+    routes[ABOUT] = (
+        '<main><h2>Research Areas</h2><div>'
+        f'<div><h3>Participatory Archive Practices</h3><p>{one}</p></div>'
+        f'<div><h3>Comparative Estuary Migration</h3><p>{zero}</p></div>'
+        '<div><h3>Riley Brooks</h3><p>We study shoreline changes.</p></div>'
+        '<div><h3>Remi Lane Ellis</h3><p>Our research focuses on river channels.</p></div>'
+        '<div><h3>Frameworks for River Migration</h3><p>We study sediment movement.</p>'
+        '<p>Avery Stone contributed field notes.</p></div>'
+        '<div><h3>Models of Barrier Growth</h3><p>We study island formation with Parker Owen.</p></div>'
+        '<div><h3>Patterns of Marsh Drainage</h3><p>We study marsh drainage with Avery Stone.</p></div>'
+        '<div><h3>Models of Lagoon Evaporation</h3><p>We study salt ponds with jamie lee.</p></div>'
+        '<div class="partner-card"><h3>Models of Basin Evolution</h3><p>We study sediment movement.</p></div>'
+        '<div aria-label="External Research"><h3>Methods for Current Detection</h3>'
+        '<p>We study water velocity.</p></div>'
+        '<div><h3>Models of Snow Retention</h3></div><div><h4>Field notes</h4><p>We study winter storms.</p></div>'
+        '<div><h3>Dynamics of Seasonal Flooding</h3><p>We do not investigate storm frequency.</p></div>'
+        '<div><h3>Methods for Soil Remediation</h3><p>We will study groundwater.</p></div>'
+        '<div><h3>Models of Forest Cooling</h3><p>We study shade.</p><p>We plan to study forest cooling.</p></div>'
+        '<div><h3>Methods for Temperature Mapping</h3><p>A visitor said: “We study ridge temperatures.”</p></div>'
+        '<div><h3>Estuary Field Patterns</h3><p>Archive studies track fish abundance.</p></div>'
+        '</div></main>'
+    )
+    if forged_statement:
+        forge_research_card_quote(monkeypatch, zero)
+    result, diagnostics, _ = run_recovery(monkeypatch, routes)
+    expected = {"Participatory Archive Practices": one}
+    if not forged_statement:
+        expected["Comparative Estuary Migration"] = zero
+    assert facts(result, "organization") == {("interest", "research_field", title, None) for title in expected}
+    assert facts(result, "personal") == {
+        ("identity", "name", "Alex Kim", None), ("identity", "role", "Undergraduate Student", None),
+    }
+    assert result.context.membership.method == "user_confirmed"
+    assert diagnostics.gateway_calls == 0
+    edges = result.analysis.relationship_graph.edges
+    nodes = result.analysis.relationship_graph.nodes
+    assert len(nodes) == 2 + len(expected) and len(edges) == 1 + len(expected)
+    assert sum(edge.kind == "RESEARCHES" for edge in edges) == len(expected)
+    evidence = {item.evidence_id: item for item in result.context.evidence}
+    for claim in result.context.claims:
+        if claim.content.value in expected:
+            citations = [evidence[key] for key in claim.evidence_ids]
+            assert {item.quote for item in citations} == {claim.content.value, "Research Areas", expected[claim.content.value]}
+            assert len({item.snapshot_id for item in citations}) == 1
+
+
+def forge_research_card_quote(monkeypatch, quote):
     from dataclasses import replace
 
     from dfsa.modules.profiling import _context_v03
@@ -561,6 +611,11 @@ def test_research_cards_require_original_title_and_section(monkeypatch, quote):
                      for span in read_refs(page, indices))
 
     monkeypatch.setattr(_context_v03, "_refs", mismatched_offsets)
+
+
+@pytest.mark.parametrize("quote", ["Research Areas", "Coastal Habitat Patterns"])
+def test_research_cards_require_original_title_and_section(monkeypatch, quote):
+    forge_research_card_quote(monkeypatch, quote)
     result, _, _ = run_recovery(monkeypatch, research_card_site())
     observed = {value for _, _, value, _ in facts(result, "organization")}
     assert "Coastal Habitat Patterns" not in observed
