@@ -487,6 +487,86 @@ def test_closed_project_fields_are_not_published_as_current_activity():
     }
 
 
+def research_card_site():
+    routes = {
+        MAIN: '<h1>Welcome</h1><nav><a href="people">People</a><a href="about">About</a></nav>',
+        PEOPLE: recovery_site()[PEOPLE],
+        PROFILE: '<h1>Alex Kim</h1>',
+    }
+    routes[ABOUT] = (
+        '<main><div><p>We study freshwater ecosystems. We apply simulation to habitat restoration.</p></div>'
+        '<h2>Research Areas</h2><p>We investigate coastal flooding. Our research focuses on sediment transport. '
+        'We study watershed dynamics using survey recordings.</p>'
+        '<ul><li>soil chemistry</li></ul>'
+        '<div><section><div class="card"><h3>Coastal Habitat Patterns</h3>'
+        '<p>We examine how coastal habitats change over time.</p></div>'
+        '<section><h3>Urban Canopy Dynamics</h3><p>Urban canopy dynamics shape seasonal cooling.</p></section>'
+        '<div><h3>Jamie Lee</h3><p>Jamie Lee studies alpine ecology.</p></div>'
+        '<div class="card"><h3>Robin Taylor</h3><p>I study tidal cycles. Robin Taylor is a visiting researcher.</p></div>'
+        '<div><h3>Dana Morgan</h3><p>We study coastal habitats.</p></div>'
+        '<div><h3>Casey Morgan</h3><p>Casey Morgan is a PhD student.</p></div>'
+        '<div><h3>Reese Parker</h3><p>Reese Parker received a research award.</p></div>'
+        '<div class="profile card"><h3>Marine Habitat Mapping</h3><p>We investigate marine habitat mapping.</p></div>'
+        '<div aria-label="External Research"><h3>Coral Reef Adaptation</h3><p>We study coral reef adaptation.</p></div>'
+        '<div class="partner-card"><h3>Ocean Nutrient Cycles</h3><p>We study ocean nutrient cycles.</p></div>'
+        '<div><h3>River Delta Settlements</h3><p>A visitor said: “We study river delta settlements.”</p></div>'
+        '<div><h3>Wetland Habitat Restoration</h3><blockquote><p>We study wetland habitat restoration.</p></blockquote></div>'
+        '<div><h3>Forest Edge Dynamics</h3><p>We do not study forest edge dynamics.</p></div>'
+        '<div><h3>Planned Riparian Surveys</h3><p>We will study riparian surveys.</p></div>'
+        '<div><h3>Snow Melt Patterns</h3></div><div><p>We examine snow melt patterns.</p></div>'
+        '<div><h3>Polar Ice Patterns</h3><p>We study polar ice patterns.</p></div>'
+        '</section></div><p>We do not investigate polar ice patterns.</p>'
+        '<h2>People</h2><div><h3>Mountain Stream Ecology</h3><p>We study mountain stream ecology.</p></div>'
+        '<h2>Visitor Remarks</h2><div><h3>Lake Sediment Trends</h3><p>We study lake sediment trends.</p></div></main>'
+    )
+    return routes
+
+
+def test_research_cards_reach_c_with_title_and_parent_evidence(monkeypatch):
+    result, diagnostics, _ = run_recovery(monkeypatch, research_card_site())
+    topics = {
+        "Coastal Habitat Patterns", "Urban Canopy Dynamics", "soil chemistry",
+        "freshwater ecosystems", "coastal flooding", "sediment transport",
+    }
+    assert facts(result, "organization") == {("interest", "research_field", topic, None) for topic in topics}
+    assert facts(result, "personal") == {
+        ("identity", "name", "Alex Kim", None), ("identity", "role", "Undergraduate Student", None),
+    }
+    assert result.context.membership.method == "user_confirmed"
+    assert diagnostics.gateway_calls == 0
+    entities = {entity.entity_id: entity.label for entity in result.context.entities}
+    edges = [edge for edge in result.analysis.relationship_graph.edges if edge.kind == "RESEARCHES"]
+    assert {entities[edge.to_id] for edge in edges} == topics
+    assert all(edge.from_id == result.approval.laboratory_id for edge in edges)
+    sources = {item.source_id for item in result.exploration.sources if item.final_url == ABOUT}
+    snapshots = {item.snapshot_id for item in result.exploration.snapshots if item.source_id in sources}
+    evidence = {item.evidence_id: item for item in result.context.evidence}
+    for claim in result.context.claims:
+        if claim.content.value in {"Coastal Habitat Patterns", "Urban Canopy Dynamics"}:
+            citations = [evidence[key] for key in claim.evidence_ids]
+            assert {item.quote for item in citations} == {claim.content.value, "Research Areas"}
+            assert {item.snapshot_id for item in citations} == snapshots
+
+
+@pytest.mark.parametrize("quote", ["Research Areas", "Coastal Habitat Patterns"])
+def test_research_cards_require_original_title_and_section(monkeypatch, quote):
+    from dataclasses import replace
+
+    from dfsa.modules.profiling import _context_v03
+
+    read_refs = _context_v03._refs
+
+    def mismatched_offsets(page, indices):
+        return tuple(replace(span, start=span.start + 1) if span.quote == quote else span
+                     for span in read_refs(page, indices))
+
+    monkeypatch.setattr(_context_v03, "_refs", mismatched_offsets)
+    result, _, _ = run_recovery(monkeypatch, research_card_site())
+    observed = {value for _, _, value, _ in facts(result, "organization")}
+    assert "Coastal Habitat Patterns" not in observed
+    assert ("Urban Canopy Dynamics" in observed) == (quote != "Research Areas")
+
+
 @pytest.mark.parametrize("independent_path", [False, True])
 def test_nested_conflicting_publisher_cannot_pass_context_to_descendants(independent_path):
     direct = '<a href="research">Research</a>' if independent_path else ''
@@ -516,7 +596,8 @@ def test_fixed_snapshot_does_not_inherit_through_a_stale_link(monkeypatch, indep
     routes = {
         MAIN: f'<h1>Welcome</h1><nav><a href="about">About</a>{direct}</nav>',
         ABOUT: '<h1>About</h1><nav><a href="research">Research</a></nav>',
-        RESEARCH: '<h1>Research Areas</h1><ul><li>Distributed Systems</li></ul>',
+        RESEARCH: ('<main><h2>Research Areas</h2><ul><li>Distributed Systems</li></ul>'
+                   '<div><h3>Coastal Habitat Patterns</h3><p>We study how coastal habitats vary seasonally.</p></div></main>'),
     }
     _, wire, clock = ST5["setup"](routes)
 
@@ -530,11 +611,12 @@ def test_fixed_snapshot_does_not_inherit_through_a_stale_link(monkeypatch, indep
     captured, live = observation._observe(
         OfflineService, identity, lambda _: pytest.fail("Unexpected member confirmation"), scope=MAIN,
     )
-    assert facts(live, "organization") == {("interest", "research_field", "Distributed Systems", None)}
+    topics = {"Distributed Systems", "Coastal Habitat Patterns"}
+    assert facts(live, "organization") == {("interest", "research_field", topic, None) for topic in topics}
     final = captured["final"]
     about_id = next(record.snapshot.snapshot_id for record in final["store"].sources.values()
                     if record.snapshot.final_url == ABOUT)
     del final["frontier"]._classifications[LinkRef(about_id, 0)]
     context, _, _, sources, snapshots, _ = observation._evaluate(captured)
     assert sources == snapshots == 3
-    assert {claim.content.value for claim in context.claims} == ({"Distributed Systems"} if independent_path else set())
+    assert {claim.content.value for claim in context.claims} == (topics if independent_path else set())
