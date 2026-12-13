@@ -12,6 +12,7 @@ from dfsa.service import orchestrator_v03
 ST5 = run_path(str(Path(__file__).with_name("test_pipeline_v03_offline.py")))
 MAIN, PEOPLE, PROFILE, OWNER, SUBJECT = (ST5[key] for key in ("MAIN", "PEOPLE", "PROFILE", "OWNER", "SUBJECT"))
 ABOUT, RESEARCH, PROJECTS, NEWS = (MAIN + path for path in ("about", "research", "projects", "news"))
+PUBLICATIONS = MAIN + "publications"
 
 
 @pytest.fixture(autouse=True)
@@ -541,11 +542,248 @@ def test_research_cards_reach_c_with_title_and_parent_evidence(monkeypatch):
     sources = {item.source_id for item in result.exploration.sources if item.final_url == ABOUT}
     snapshots = {item.snapshot_id for item in result.exploration.snapshots if item.source_id in sources}
     evidence = {item.evidence_id: item for item in result.context.evidence}
+    descriptions = {
+        "Coastal Habitat Patterns": "We examine how coastal habitats change over time.",
+        "Urban Canopy Dynamics": "Urban canopy dynamics shape seasonal cooling.",
+    }
     for claim in result.context.claims:
-        if claim.content.value in {"Coastal Habitat Patterns", "Urban Canopy Dynamics"}:
+        if claim.content.value in descriptions:
             citations = [evidence[key] for key in claim.evidence_ids]
-            assert {item.quote for item in citations} == {claim.content.value, "Research Areas"}
+            assert {item.quote for item in citations} == {claim.content.value, "Research Areas", descriptions[claim.content.value]}
             assert {item.snapshot_id for item in citations} == snapshots
+
+
+TOPIC_DESCRIPTIONS = {
+    "Program Analysis": "This line of research examines how runtime traces expose defects.",
+    "Software Repository Mining": "This area studies software repository mining across GitHub projects.",
+    "Reliable Storage Systems": "Our work explores recovery from interrupted writes.",
+    "Automated Test Generation": "We investigate how execution traces reveal untested cases.",
+}
+
+
+def organization_preparation_site():
+    """Synthetic site combining branded headings, introductions, topic cards and site chrome."""
+    return {
+        MAIN: ('<title>Aster Systems Lab at Northbridge University</title>'
+               '<h1>Aster Systems Lab @ Northbridge University</h1>'
+               '<nav><a href="people">People</a><a href="publications">Publications</a>'
+               '<a href="about">About</a><a href="https://outside.example.org/papers">Publications</a></nav>'
+               '<footer><p>Aster Systems Lab at Northbridge University</p>'
+               '<p>Copyright 2024. All rights reserved.</p><p>Contact admin@example.org</p>'
+               '<nav><a href="legal">Legal</a></nav></footer>'),
+        PEOPLE: recovery_site()[PEOPLE],
+        PROFILE: ('<h1>Alex Kim</h1><section><h2>Activities</h2><p>Activity: campus workshop</p></section>'
+                  '<footer><p>Activity: peer mentoring</p><p>Role: Professor</p></footer>'),
+        ABOUT: ('<main><h1>About</h1>'
+                '<p>Our lab is a research laboratory at Northbridge University and is led by Dr. Mira Vale.</p>'
+                '<p>Our lab was previously led by Dr. Pat Moss.</p>'
+                '<p>Our lab is advised by Dr. Pat Moss.</p>'
+                '<p>Dr. Pat Moss is Alex Kim\'s advisor.</p>'
+                '<p>Our lab is a research laboratory at Borrowed University and is led by Dr. Pat Moss '
+                'with email pat@example.org.</p>'
+                '<p>Professor Jamie Lee teaches at Another University.</p>'
+                '<p>Cedar Lab is led by Dr. Blair Olsen.</p>'
+                '<section><h2>Research Areas</h2><div>'
+                + ''.join(f'<div class="card"><{tag}>{topic}</{tag}><p>{description}'
+                          + (' Contact admin@example.org.' if topic == "Automated Test Generation" else '')
+                          + '</p></div>' for (topic, description), tag in zip(
+                              TOPIC_DESCRIPTIONS.items(), ("h3", "h3", "h4", "h3"), strict=True,
+                          ))
+                + '<div><h3>Riley Brooks</h3><p>This area examines runtime traces.</p></div>'
+                '<div class="partner-card"><h3>Secure Database Engineering</h3>'
+                '<p>This area studies query optimization.</p></div>'
+                '<div><h3>Defect Prediction Models</h3><p>This area studies work by Jamie Lee.</p></div>'
+                '<div><h3>Casey Systems</h3><p>Casey Systems studies Casey systems design.</p></div>'
+                '<div><h3>Energy Capacity Modeling</h3><p>This area studies work by Q Doe.</p></div>'
+                '<div><h3>Code Review Automation</h3><p>This area studies GitHub @review-owner.</p></div>'
+                '<div><h3>Data Processing Systems</h3><p>This area studies GitHub owner/repo.</p></div>'
+                '<div><h3>Code Change Classification</h3><p>This area studies GitHub using an API key sample.</p></div>'
+                '<div><h3>Empirical Language Models</h3><p>This area will study patch generation.</p></div>'
+                '</div></section></main>'),
+        PUBLICATIONS: ('<main><h1>Publications</h1><h2>About</h2>'
+                       '<p>Our lab is led by Dr. Bailey Park.</p><p>Authors: Riley Brooks, Jamie Lee</p>'
+                       '<a href="publication-detail">About</a>'
+                       '<a href="https://outside.example.org/paper">Research</a></main>'),
+    }
+
+
+@pytest.mark.parametrize("member", [False, True])
+def test_organization_preparation_recovers_seven_facts_with_original_evidence(monkeypatch, member):
+    routes = organization_preparation_site()
+    if member:
+        result, diagnostics, urls = run_recovery(monkeypatch, routes)
+        assert result.context.membership.method == "user_confirmed"
+        assert facts(result, "personal") == {
+            ("identity", "name", "Alex Kim", None), ("identity", "role", "Undergraduate Student", None),
+            ("activity", None, "campus workshop", None),
+        }
+        assert diagnostics.gateway_calls == 0
+    else:
+        routes[MAIN] = routes[MAIN].replace('<a href="people">People</a>', '')
+        service, wire, clock = ST5["setup"](routes)
+        started = service.start(SUBJECT, owner=OWNER, discover=False).state
+        result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+        urls = tuple(wire.urls)
+        assert result.context.membership.status == "unverified"
+        assert result.analysis.personal_profile is None
+        assert facts(result, "personal") == set()
+    assert urls == (ST5["_EXPLORER"]["ROBOTS"], MAIN, *((PEOPLE, PROFILE) if member else ()), ABOUT, PUBLICATIONS)
+    ST5["assert_contract"](result)
+    assert facts(result, "organization") == {
+        ("identity", "name", "Aster Systems Lab", None),
+        ("affiliation", "university", "Northbridge University", None),
+        ("relationship", "lab_lead", "Dr. Mira Vale", None),
+        *(("interest", "research_field", title, None) for title in TOPIC_DESCRIPTIONS),
+    }
+    lab_id = result.approval.laboratory_id
+    entities = {entity.entity_id: entity.label for entity in result.context.entities}
+    assert entities[lab_id] == "Aster Systems Lab"
+    relations = {(edge.kind, edge.from_id, entities[edge.to_id]) for edge in result.context.relations}
+    expected_relations = {
+        ("PART_OF", lab_id, "Northbridge University"), ("LED_BY", lab_id, "Dr. Mira Vale"),
+        *(("RESEARCHES", lab_id, topic) for topic in TOPIC_DESCRIPTIONS),
+    }
+    if member:
+        expected_relations.add(("MEMBER_OF", result.context.membership.subject_id, entities[lab_id]))
+    assert relations == expected_relations
+    assert {edge.relation_id for edge in result.analysis.relationship_graph.edges} == {
+        edge.relation_id for edge in result.context.relations
+    }
+    evidence = {item.evidence_id: item for item in result.context.evidence}
+    sources = {source.source_id: source.final_url for source in result.exploration.sources}
+    snapshots = {item.snapshot_id: sources[item.source_id] for item in result.exploration.snapshots}
+    for claim in result.context.claims:
+        refs = [evidence[key] for key in claim.evidence_ids]
+        for ref in refs:
+            assert routes[snapshots[ref.snapshot_id]][ref.start:ref.end] == ref.quote
+        quotes = {ref.quote for ref in refs}
+        value = claim.content.value
+        if value in TOPIC_DESCRIPTIONS:
+            assert quotes == {value, "Research Areas", TOPIC_DESCRIPTIONS[value]}
+        if value == "Northbridge University":
+            assert {snapshots[ref.snapshot_id] for ref in refs} == {MAIN, ABOUT}
+            assert "Aster Systems Lab @ Northbridge University" in quotes
+            assert "Aster Systems Lab at Northbridge University" in quotes
+    assert all(address not in item.quote for item in evidence.values()
+               for address in ("admin@example.org", "pat@example.org"))
+    assert PUBLICATIONS not in {snapshots[item.snapshot_id] for item in evidence.values()}
+
+
+def test_seven_organization_facts_compare_both_baselines_on_one_capture(monkeypatch, tmp_path, capsys):
+    import live_context_recovery as observation
+
+    _, wire, clock = ST5["setup"](organization_preparation_site())
+
+    class OfflineService(orchestrator_v03.OrchestratorV03):
+        def __init__(self, **kwargs):
+            super().__init__(network_factory=lambda: wire, clock=clock, wall_clock=clock.utc, wait=clock.wait, **kwargs)
+
+    monkeypatch.setattr(observation, "sleep", clock.wait)
+    identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
+    captured, result = observation._observe(
+        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id), scope=MAIN,
+    )
+    requests = tuple(wire.urls)
+    primary, additional = tmp_path / "pr40", tmp_path / "intermediate"
+    observation._baseline_sources(primary)
+    observation._baseline_sources(additional, revision="920a44efad9d7b28a52ad56414f28eef13962aa5")
+    monkeypatch.setattr("builtins.input", lambda _: "0")
+    metrics = observation._compare(captured, result, primary / "src", observation.ROOT / "src",
+                                   additional=additional / "src", review_published=observation._review_published)
+
+    assert tuple(wire.urls) == requests == (ST5["_EXPLORER"]["ROBOTS"], MAIN, PEOPLE, PROFILE, ABOUT, PUBLICATIONS)
+    assert metrics["after"]["misattributed_organization_claims"] == 0
+    assert "Claim 7:" in capsys.readouterr().out
+    for comparison in (metrics, metrics["additional_improvement"]):
+        assert comparison["http_requests"] == 6
+        assert comparison["both_called_c"]
+        assert comparison["retained_personal_facts"] == 3
+        assert comparison["retained_personal_evidence"] == comparison["previous_personal_evidence"] == 6
+        fields = ("organization_claims", "organization_relations", "personal_claims", "personal_evidence",
+                  "graph_nodes", "graph_edges", "unverified_evidence")
+        assert tuple(comparison["before"][field] for field in fields) == (0, 0, 3, 6, 2, 1, 0)
+        assert tuple(comparison["after"][field] for field in fields) == (7, 6, 3, 6, 8, 7, 0)
+
+
+@pytest.mark.parametrize("forged", [False, True])
+def test_official_footer_recovers_only_adjacent_institution_fields(monkeypatch, forged):
+    routes = {
+        MAIN: ('<main><h1>Welcome</h1></main><footer><div><p>Aster Systems Lab</p>'
+               '<p>Department of Computing</p><p>Northbridge University</p></div>'
+               '<div class="partner-card"><p>Different Lab at Other University</p></div>'
+               '<address><p>Personal Lab at Borrowed University</p></address>'
+               '<article><footer><p>Article Lab at Other University</p></footer></article>'
+               '<p>Copyright 2024 Aster Systems Lab</p></footer>'
+               '<footer aria-label="Partners"><p>Aster Systems Lab at Northbridge University</p>'
+               '<p>Department of External Studies</p></footer>'),
+    }
+    if forged:
+        forge_research_card_quote(monkeypatch, "Northbridge University")
+    service, _, clock = ST5["setup"](routes)
+    started = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+    ST5["assert_contract"](result)
+    assert facts(result, "personal") == set()
+    assert facts(result, "organization") == (set() if forged else {
+        ("identity", "name", "Aster Systems Lab", None),
+        ("affiliation", None, "Department of Computing", None),
+        ("affiliation", "university", "Northbridge University", None),
+    })
+
+
+def test_verified_main_footer_prevents_other_lab_inheritance(monkeypatch):
+    routes = {
+        MAIN: ('<main><h1>Welcome</h1><nav><a href="about">About</a></nav></main>'
+               '<footer><p>Aster Systems Lab at Northbridge University</p></footer>'),
+        ABOUT: ('<title>Cedar Research Lab</title><main><h1>Cedar Research Lab</h1>'
+                '<section><h2>Research Areas</h2><ul><li>Distributed Systems</li></ul></section></main>'),
+    }
+    service, wire, clock = ST5["setup"](routes)
+    started = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+    assert wire.urls[-1] == ABOUT
+    assert facts(result, "organization") == {
+        ("identity", "name", "Aster Systems Lab", None),
+        ("affiliation", "university", "Northbridge University", None),
+    }
+    assert {item.quote for item in result.context.evidence} == {"Aster Systems Lab at Northbridge University"}
+
+
+@pytest.mark.parametrize(("branding", "university"), [
+    ("Aster Systems Lab at Northbridge University", "Northbridge University"),
+    ("Aster Systems Lab @ NORTH", None),
+])
+def test_visible_brand_does_not_infer_university_from_input(branding, university):
+    routes = {MAIN: f"<title>{branding}</title><h1>{branding}</h1>"}
+    service, _, clock = ST5["setup"](routes)
+    started = service.start(SUBJECT, owner=OWNER, discover=False).state
+    result = ST5["drive"](service, ST5["approve"](service, started), clock).result
+    expected = {("identity", "name", "Aster Systems Lab", None)}
+    if university:
+        expected.add(("affiliation", "university", university, None))
+    assert facts(result, "organization") == expected
+    assert {ref.quote for ref in result.context.evidence} == {branding}
+
+
+def test_live_observation_limits_transport_to_approved_pages(monkeypatch):
+    from live_context_recovery import _limited_observation
+    from dfsa.modules.explorer.fetch import FetchProblem
+    from dfsa.modules.explorer.transport import PinnedHTTPS
+
+    sent = []
+    monkeypatch.setattr(PinnedHTTPS, "request", lambda self, url, **kwargs: sent.append(url))
+    settings = _limited_observation(MAIN, (ABOUT, PUBLICATIONS))
+    transport = settings["network_factory"]()
+    approved = [ST5["_EXPLORER"]["ROBOTS"], MAIN, ABOUT, PUBLICATIONS]
+    for url in approved:
+        transport.request(url)
+    for url in (PEOPLE, ABOUT + "?redirect=1", "https://outside.example.org/paper"):
+        with pytest.raises(FetchProblem):
+            transport.request(url)
+    assert sent == approved
+    assert settings["limits"].max_requests == 4
+    with pytest.raises(ValueError):
+        _limited_observation(MAIN, ("https://outside.example.org/papers",))
 
 
 @pytest.mark.parametrize("forged_statement", [False, True])

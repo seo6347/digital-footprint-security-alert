@@ -8,6 +8,7 @@ from getpass import getpass
 from pathlib import Path
 import json
 import pickle
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -65,7 +66,7 @@ def _export_sources(destination, revision, *, analysis_revision=None):
         target.write_bytes(stream[start:offset - 1])
 
 
-def _observation_sources(directory, expected_sha):
+def _observation_sources(directory, expected_sha, *, baseline_revision=BASELINE):
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if expected_sha != sha:
         raise ValueError("Expected observation SHA must equal HEAD")
@@ -75,8 +76,10 @@ def _observation_sources(directory, expected_sha):
     )
     if runner.read_bytes().replace(b"\r\n", b"\n") != committed:
         raise ValueError("The observation runner differs from its Git revision")
+    if len(baseline_revision) != 40 or any(char not in "0123456789abcdef" for char in baseline_revision):
+        raise ValueError("Expected a full baseline commit SHA")
     baseline, revised = directory / "baseline", directory / "revised"
-    _baseline_sources(baseline, analysis_revision=sha)
+    _baseline_sources(baseline, revision=baseline_revision, analysis_revision=sha)
     _export_sources(revised, sha)
     baseline, revised = baseline / "src", revised / "src"
     _require_same_analysis(baseline, revised)
@@ -94,7 +97,31 @@ def _checkpoint(exploration, report):
     ))
 
 
-def _observe(service_type, identity, choose, *, scope):
+def _limited_observation(scope, page_urls):
+    from dfsa.modules.explorer._state_v03 import Limits
+    from dfsa.modules.explorer.fetch import FetchError, FetchProblem
+    from dfsa.modules.explorer.transport import PinnedHTTPS, SiteScope
+
+    site = SiteScope(scope)
+    pages = (scope, *page_urls)
+    if any(not site.contains(url) or urlsplit(url).query or urlsplit(url).fragment for url in pages):
+        raise ValueError("Each observation URL must be an exact page within the approved scope")
+    allowed = {site.prepare(url) for url in pages}
+    allowed.add(site.robots_url)
+    defaults = Limits()
+
+    class ObservationTransport(PinnedHTTPS):
+        def request(self, url, **kwargs):
+            if url not in allowed:
+                raise FetchProblem(FetchError.BLOCKED_URL, "URL is outside the observation page list")
+            return super().request(url, **kwargs)
+
+    return dict(network_factory=ObservationTransport, limits=Limits(
+        max_requests=min(len(allowed), defaults.max_requests), max_pages=min(len(pages), defaults.max_pages),
+    ))
+
+
+def _observe(service_type, identity, choose, *, scope, page_urls=()):
     from dfsa.contracts.v03 import ConfirmationResponse, SubjectInput
 
     class ObservedService(service_type):
@@ -107,7 +134,8 @@ def _observe(service_type, identity, choose, *, scope):
             super()._finish(entry, exploration, profiling, analysis, errors=errors)
             self.observed = current
 
-    service = ObservedService(approved_scopes=(scope,), gateway=None, synthetic_renderer=None)
+    settings = _limited_observation(scope, page_urls) if page_urls else {}
+    service = ObservedService(approved_scopes=(scope,), gateway=None, synthetic_renderer=None, **settings)
     view = service.start(SubjectInput(**identity), owner=OWNER, discover=False)
     view = service.approve(
         view.state.request_id, {"origin": "direct_url", "scope_url": scope},
@@ -320,6 +348,7 @@ def _metrics(evaluation, requests):
         rule_candidates=diagnostics.rule_candidates, omissions=dict(+diagnostics.omitted),
         personal_claims=facts["personal"], organization_claims=facts["organization"],
         relations=len(context.relations), evidence=len(context.evidence),
+        unverified_evidence=0,  # The worker rejects unverifiable published evidence.
         personal_relations=sum(edge.from_id == context.membership.subject_id for edge in context.relations),
         personal_evidence=len(_personal_evidence(context)),
         organization_relations=sum(edge.from_id == context.membership.laboratory_id for edge in context.relations),
@@ -383,13 +412,13 @@ def _gold_diagnostics(gold, facts, trace):
         if not locations:
             reason = "C_inheritance"
         elif not locations.intersection(prepared):
-            reason = "D_or_E_heading_region_or_attribution"
+            reason = "D_context_preparation_excluded_original_text"
         elif any((*fact[2:4], *fact[-2:]) in rules.get(location, ()) for location in locations):
             reason = "H_rule_value_proposed_but_not_published"
         elif locations.intersection(rules):
             reason = "F_different_rule_value_or_time"
         else:
-            reason = "F_or_G_semantics_or_rule_generation"
+            reason = "F_no_rule_proposal_for_original_text"
         omissions[number] = reason
     return omissions
 
@@ -404,7 +433,8 @@ def _require_same_analysis(baseline, revised):
         raise ValueError("Fixed-document comparison requires the same Module C sources")
 
 
-def _compare(observation, live_result, baseline, revised, *, organization_gold=None, complete=True):
+def _compare(observation, live_result, baseline, revised, *, organization_gold=None, complete=True,
+             additional=None, review_published=None):
     from dfsa.contracts.v03 import DFSAResult
 
     DFSAResult.model_validate_json(live_result.model_dump_json())
@@ -424,7 +454,7 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
             raise ValueError("Fixed-document evaluation could not verify its boundary")
         return pickle.loads(process.stdout)
 
-    before, after = run(baseline), run(revised)
+    after = run(revised)
     live = live_result.context
     if (live is None or set(_claim_keys(live).values()) != set(_claim_keys(after[0]).values())
             or {(e.snapshot_id, e.region_block_id) for e in live.ownerships}
@@ -434,8 +464,21 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
             != (after[0].membership.status, after[0].membership.method)
             or _analysis_key(live, live_result.analysis) != _analysis_key(*after[:2])):
         raise ValueError("Fixed-document result differs from the live B-to-C boundary")
+    before = run(baseline)
+    metrics = _comparison_metrics(before, after, observation["requests"], organization_gold, complete)
+    if additional is not None:
+        _require_same_analysis(additional, revised)
+        metrics["additional_improvement"] = _comparison_metrics(
+            run(additional), after, observation["requests"], organization_gold, complete,
+        )
+    if review_published is not None:
+        metrics["after"]["misattributed_organization_claims"] = review_published(after[0], observation)
+    return metrics
+
+
+def _comparison_metrics(before, after, requests, organization_gold, complete):
+    review = organization_gold if isinstance(organization_gold, dict) else None
     old, new = (set(_claim_keys(context).values()) for context, *_ in (before, after))
-    requests = observation["requests"]
     previous, revised_metrics = _metrics(before, requests), _metrics(after, requests)
     for metrics, facts, evaluation in ((previous, old, before), (revised_metrics, new, after)):
         organization = {fact for fact in facts if fact[0] == "organization"}
@@ -449,6 +492,7 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
             f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
         metrics["organization_f1"] = f1
         metrics["gold_matches"] = matches
+        metrics["organization_claims_outside_gold"] = len(organization) - matches if matches is not None else None
         if review:
             cases = _gold_diagnostics(review, facts, evaluation[-1])
             metrics["gold_omissions"] = dict(Counter(cases.values()))
@@ -476,7 +520,7 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
 
 
 def _review_snapshots(observation):
-    """Let the local reviewer record ground truth before either replay is shown."""
+    """Let the local reviewer record ground truth before replay results are shown."""
     from dfsa.contracts.v03 import TemporalMeaning
     from dfsa.modules.explorer._frontier_v03 import looks_personal
     from dfsa.modules.profiling._context_v03 import _private_text
@@ -499,7 +543,11 @@ def _review_snapshots(observation):
         if type(index) is not int or not 0 <= index < len(page.document.texts):
             raise ValueError("Invalid text number")
         span = page.text(index)
-        if not page.validate(span) or page.has_inline_exclusions((index,)) or _private_text(span.quote):
+        if not page.validate(span) or page.has_inline_exclusions((index,)):
+            raise ValueError("Original text is unavailable for this review")
+        screened = re.sub(r"(?<=\s)@(?=\s)", "at", span.quote)
+        screened = re.sub(r"\b((?:led|headed|directed) by) (?:Dr|Prof)\.?(?=\s)", r"\1", screened, flags=re.I)
+        if _private_text(screened, organization_research=True):
             raise ValueError("Original text is unavailable for this review")
         return span
 
@@ -544,7 +592,7 @@ def _review_snapshots(observation):
             row = json.loads(getpass('Fact JSON with category, value, page, texts, basis, and optional temporal: '))
             exposure, subtype = GOLD_TYPES[row["category"]]
             value, basis = row["value"], row["basis"]
-            if not value.strip() or _private_text(value) or not basis.strip():
+            if not value.strip() or _private_text(value, organization_research=exposure == "interest") or not basis.strip():
                 raise ValueError("A safe fact value and local attribution basis are required")
             page = page_at(row["page"])
             if not isinstance(row["texts"], list) or not row["texts"]:
@@ -561,17 +609,49 @@ def _review_snapshots(observation):
             print("Entry could not be used. Check the local command and evidence references.")
 
 
+def _review_published(context, observation):
+    """Review semantic attribution locally after the original evidence has been checked."""
+    evidence = {item.evidence_id: item for item in context.evidence}
+    snapshots = {record.snapshot.snapshot_id: urlsplit(record.snapshot.final_url).path
+                 for record in observation["final"]["store"].sources.values()}
+    claims = [claim for claim in context.claims if claim.owner_id == context.membership.laboratory_id]
+    for number, claim in enumerate(claims, 1):
+        print(f"Claim {number}: {claim.content.value!r}")
+        for key in claim.evidence_ids:
+            item = evidence[key]
+            print(f"  {snapshots[item.snapshot_id]!r} block {item.block_id} [{item.start}:{item.end}] {item.quote!r}")
+    while True:
+        reply = input("Enter misattributed claim numbers separated by spaces, 0 for none, or p to skip: ").strip()
+        if reply == "p":
+            return None
+        if reply == "0":
+            return 0
+        try:
+            numbers = {int(value) for value in reply.split()}
+        except ValueError:
+            continue
+        if numbers and all(1 <= number <= len(claims) for number in numbers):
+            return len(numbers)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observe", action="store_true", help="Run one separately consented observation")
     parser.add_argument("--site-url", required=True, help="The exact, separately approved HTTPS scope")
     parser.add_argument("--expected-sha", required=True, help="Full Git SHA of the product code to run")
+    parser.add_argument("--baseline-sha", default=BASELINE, help="Full Git SHA of the offline replay baseline")
+    parser.add_argument("--additional-baseline-sha", help="Full Git SHA for a separate improvement comparison")
+    parser.add_argument("--page-url", action="append", default=[],
+                        help="Restrict traffic to Main, robots.txt and these exact HTTPS URLs")
     parser.add_argument("--review-snapshots", action="store_true", help="Review local evidence before showing metrics")
     options = parser.parse_args()
     if not options.observe:
         parser.error("The approved observation requires --observe")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("Use an interactive local terminal for subject input and member confirmation")
+    for revision in (options.baseline_sha, options.additional_baseline_sha):
+        if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+            parser.error("Replay baselines must be full Git SHAs")
 
     def choose(offer):
         evidence = {item.evidence_id: item.quote for item in offer.evidence}
@@ -588,7 +668,14 @@ def main():
 
     with TemporaryDirectory(prefix="dfsa-st4-source-") as directory:
         try:
-            sha, baseline, revised = _observation_sources(Path(directory), options.expected_sha)
+            sha, baseline, revised = _observation_sources(Path(directory), options.expected_sha,
+                                                          baseline_revision=options.baseline_sha)
+            additional = None
+            if options.additional_baseline_sha:
+                extra = Path(directory) / "additional"
+                _baseline_sources(extra, revision=options.additional_baseline_sha, analysis_revision=sha)
+                additional = extra / "src"
+                _require_same_analysis(additional, revised)
             sys.path.insert(0, str(revised))
             import dfsa
             from dfsa.service import orchestrator_v03
@@ -599,13 +686,22 @@ def main():
                 raise ValueError("The observation service is outside the verified source tree")
             identity = dict(name=getpass("Name: "), organization=getpass("University: "), email=getpass("Lab email: "))
             observation, result = _observe(
-                orchestrator_v03.OrchestratorV03, identity, choose, scope=options.site_url,
+                orchestrator_v03.OrchestratorV03, identity, choose, scope=options.site_url, page_urls=options.page_url,
             )
             gold, complete = _review_snapshots(observation) if options.review_snapshots else (None, False)
-            metrics = _compare(observation, result, baseline, revised, organization_gold=gold, complete=complete)
+            metrics = _compare(
+                observation, result, baseline, revised, organization_gold=gold, complete=complete,
+                additional=additional, review_published=_review_published if options.review_snapshots else None,
+            )
         except (ValueError, subprocess.SubprocessError, KeyboardInterrupt, EOFError, OSError):
             raise SystemExit("Observation or controlled comparison stopped at a local verification boundary.") from None
-        print(json.dumps({"observed_sha": sha, "baseline_sha": BASELINE, **metrics}, ensure_ascii=False, indent=2))
+        if additional is not None:
+            metrics["additional_improvement"]["baseline_sha"] = options.additional_baseline_sha
+        print(json.dumps({
+            "observed_sha": sha, "baseline_sha": options.baseline_sha,
+            "exploration_mode": "limited_diagnostic" if options.page_url else "product_default",
+            **metrics,
+        }, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

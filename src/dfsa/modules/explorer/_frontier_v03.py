@@ -14,7 +14,8 @@ from .runner import _normalize, _person_cards
 
 _DIRECTORY = r"people|(?:lab |our )?(?:members|team)|meet the team|directory|구성원|연구실 구성원|팀"
 _ABOUT = r"about(?: us| the lab)?|lab|laboratory|contact(?: us)?|소개|연구실(?: 소개)?|연락처"
-_RESEARCH = r"(?:our )?research(?: areas| topics)?|publications|연구(?: 분야)?|논문"
+_PUBLICATIONS = re.compile(r"publications|논문")
+_RESEARCH = rf"(?:our )?research(?: areas| topics)?|연구(?: 분야)?|{_PUBLICATIONS.pattern}"
 _PROJECTS = r"(?:research )?projects?|프로젝트"
 _NEWS = r"(?:lab |latest )?news|updates|announcements|(?:연구실 )?소식|공지"
 _PUBLIC = {
