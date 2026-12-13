@@ -10,8 +10,9 @@ from typing import Literal
 from unicodedata import category, normalize
 from urllib.parse import unquote
 
+from dfsa._display_names import bilingual_name
 from dfsa.contracts.v03 import EntityKind, ExplorationPurpose, RelationKind, TemporalMeaning
-from dfsa.modules.explorer._frontier_v03 import _PUBLICATIONS
+from dfsa.modules.explorer._frontier_v03 import _DIRECTORY, _PUBLICATIONS
 from dfsa.modules.explorer.runner_v03 import LinkRef
 
 from ._evidence_v03 import _PHONE, Span, contains_contact
@@ -19,7 +20,7 @@ from ._structure import _HEADINGS, _normalize, _person, _property
 from .identity_v2 import _UNIVERSITY_NAME, _field, _known_display_name, contains_name, index_document, organization_subtype
 from .membership_v03 import (
     _LAB_NAME, _NONMEMBER_SECTION, _PAST, _ROSTER, _Target, _named_anchors, _role,
-    _safe_exact_quote, _scope_headings, heading_section,
+    _private_contact, _safe_exact_quote, _scope_headings, heading_section, personal_section,
 )
 from .ownership_v03 import validate_region_evidence
 
@@ -39,6 +40,7 @@ _RESEARCH = re.compile(
 _PROJECT = re.compile(r"(?:lab |our |research |current )?(?:projects?|activities)|(?:연구 )?프로젝트|연구 활동|연구 과제")
 _NEWS = re.compile(r"(?:lab |latest )?news|updates|announcements|(?:연구실 )?소식|공지(?:사항)?")
 _ORGANIZATION_SECTIONS = (_ABOUT, _RESEARCH, _PROJECT, _NEWS)
+_OFFICIAL_DIRECTORY = re.compile(_DIRECTORY)
 _LAB_CONTENT_SECTIONS = {"article", "section", "li", "td"}
 _PROJECT_CARD_MARKERS = {"project-card", "research-project", "research-project-card"}
 _EXTERNAL_REGION_MARKERS = {"partner", "partners", "partner-card", "collaborators", "collaborator-card",
@@ -50,6 +52,31 @@ _PERSONAL_SECTION = re.compile(
     r"education|teaching|약력|경력|개인 활동|논문"
 )
 _DATE = r"[0-9]{4}(?:-[0-9]{1,2}(?:-[0-9]{1,2})?)?"
+_PROFILE_PERIOD = re.compile(rf"(?P<value>.+?) (?:from )?(?P<start>{_DATE})\s*(?:to|[–—-])\s*(?P<end>{_DATE}|present)", re.I)
+_PROFILE_TIME = re.compile(rf"(?P<value>.+?)[ ,]+(?P<marker>since|in) (?P<start>{_DATE})", re.I)
+_ROLE_LABELS = {"role", "position", "job title", "jobtitle", "직책", "직위"}
+_PROSPECTIVE_ROLE = re.compile(r"\b(?:incoming|future|prospective|aspiring|would-be|soon-to-be)\b", re.I)
+_ROLE_TITLE = re.compile(
+    r"(?:[\w&-]+ ){0,5}(?:lecturer|engineer|scientist|analyst|associate|manager|designer|candidate|fellow|intern)"
+    r"|(?:[\w가-힣-]+ ){0,4}(?:연구원|교수|강사|인턴|엔지니어)", re.I,
+)
+_EDUCATION_LABELS = {"degree", "education", "학위", "학력"}
+_MAJOR_LABELS = {"major", "field of study", "전공"}
+_DEGREE = re.compile(
+    r"(?:b\.?s\.?c?\.?|b\.?a\.?|m\.?s\.?c?\.?|m\.?a\.?|ph\.?d\.?|"
+    r"bachelor(?:'s|’s)?|master(?:'s|’s)?|doctorate|학사|석사|박사)(?!\w)", re.I,
+)
+_CAREER_LABELS = {"career", "employment", "previous role", "경력", "근무 이력"}
+_WORKPLACE = re.compile(r"(?P<role>.+?)(?: at |, )(?P<institution>.+)", re.I)
+_SELF_ROLE = re.compile(r"am (?:currently )?(?:an? )?(?P<role>.+)", re.I)
+_STUDENT_AFFILIATION = (
+    r"(?P<role>(?:undergraduate|graduate|doctoral|ph\.?d\.?|master['’]s) student) at "
+    r"(?P<university>.+?)(?: who joined [\w .&'’()-]+ in [0-9]{4})?"
+)
+_SELF_EDUCATION = re.compile(r"(?:earned|received|completed) (?:an? |my )?(?P<education>.+)", re.I)
+_SELF_CAREER = re.compile(r"(?:worked|served) as (?:an? )?(?P<career>.+)", re.I)
+_SELF_INTEREST = re.compile(r"my research (?:focuses on|centers on|centres on) (?P<topic>.+)", re.I)
+_SELF_PARTICIPATION = re.compile(r"(?:took part in|presented at) (?P<event>.+)", re.I)
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z가-힣])")
 _ORGANIZATION_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _ABBREVIATION_END = re.compile(
@@ -180,6 +207,24 @@ _INTRODUCTION_LEADER = re.compile(
 _LEADER_INTRODUCTION = re.compile(
     r"(?P<leader>.+?) (?:leads|heads|directs|is the (?:director|principal investigator) of) (?P<actor>.+)", re.I,
 )
+_LEADER_TITLE = re.compile(r"^(?:professor|prof\.?|dr\.?)\s+", re.I)
+_INTRODUCTION_PASSIVE = re.compile(
+    r"(?:currently )?(?:led|headed|directed) by (?P<leader>.+?)(?: at (?P<affiliation>.+))?", re.I,
+)
+_INTRODUCTION_WITH_LAB_SUBJECT = re.compile(
+    r"(?P<introduction>(?:currently )?(?:led|headed|directed) by .+?),\s+"
+    r"(?:our|this) lab(?:oratory)?\s+.+", re.I,
+)
+_PI_HEADING = re.compile(r"(?:(?:co-)?principal investigators?|p\.?i\.?(?:s)?|연구실 책임자|공동 연구책임자|연구책임자)")
+_JOINT_PI_HEADING = re.compile(r"co-principal investigators?|principal investigators|pis|공동 연구책임자")
+_PI_ROLE = re.compile(
+    r"(?:(?:assistant |associate )?professor\s*(?:/|,|\(|–|—)\s*)?"
+    r"(?:principal investigator|p\.?i\.?|연구실 책임자|연구책임자)\)?", re.I,
+)
+_INSTITUTIONAL_ROLES = re.compile(
+    r"(?:researchers?|(?:research|undergraduate) interns?|(?:master['’]s|graduate|doctoral|ph\.?d\.?|undergraduate) students?"
+    r"|연구원|석사 ?과정|박사 ?과정|학부 인턴|학부생)"
+)
 _CARD_PERSON_CUE = re.compile(
     r"\b(?:I|me|my|he|she|his|her|biography|personal|visiting researcher|research interests|"
     r"said|wrote|reported|stated|quoted|presented|visitor|guest)\b|"
@@ -231,6 +276,8 @@ class Unit:
     past_role_section: bool = False
     publisher: str | None = field(default=None, repr=False)
     about_intro: bool = False
+    joint_leadership: tuple[str, int] | None = None
+    structured_item: bool = False
 
     @property
     def evidence(self):
@@ -602,7 +649,7 @@ def _organization_links(page, tree, snapshot_id, name_block, lab_name):
     for index, link in enumerate(page.document.links):
         label = _normalize(link.text)
         ancestors = [tree.blocks[bid] for bid in tree.paths[link.block_id]]
-        if (not (_organization_section(label) or _PUBLICATIONS.fullmatch(label))
+        if (not (_organization_section(label) or _OFFICIAL_DIRECTORY.fullmatch(label) or _PUBLICATIONS.fullmatch(label))
                 or index not in page.hrefs or _exclude_unit(tree, link.block_id)
                 or page.has_inline_exclusions(link.text_indices)
                 or any(_organization_person(block) or block.block_id in other_sections or block.tag == "aside"
@@ -650,12 +697,14 @@ def _official_pages(pages, trees, main_id, exploration, request):
 
     official = {main_id: _OrganizationPage(anchor, main_publisher)}
     queue = deque([main_id])
-    pending, publications = [], []
+    pending, directories, publications = [], [], []
     conflicts = set()
     publisher_names = {main_id: publishers}
     while queue:
         snapshot_id = queue.popleft()
         current = official[snapshot_id]
+        if current.incoming and all(_OFFICIAL_DIRECTORY.fullmatch(label) for label in current.incoming.values()):
+            continue
         page_anchor = current.anchor
         name_block = page_anchor[1] if page_anchor else None
         for ref, label in _organization_links(pages[snapshot_id], trees[snapshot_id], snapshot_id, name_block,
@@ -667,8 +716,9 @@ def _official_pages(pages, trees, main_id, exploration, request):
                 if observation.pending:
                     publications.append(ref)
                 continue
+            directory = bool(_OFFICIAL_DIRECTORY.fullmatch(label))
             if observation.pending:
-                pending.append(ref)
+                (directories if directory else pending).append(ref)
             destination = observation.snapshot_id
             if destination not in pages or destination in {main_id, snapshot_id}:
                 continue
@@ -676,7 +726,7 @@ def _official_pages(pages, trees, main_id, exploration, request):
             if destination not in publisher_names:
                 publisher_names[destination] = _publisher_names(page, dest_tree)
             names = publisher_names[destination]
-            if _different_publisher(page, dest_tree, current.publisher, names):
+            if _different_publisher(page, dest_tree, current.publisher, names, directory=directory):
                 conflicts.add(destination)
                 continue
             if destination not in official:
@@ -713,12 +763,18 @@ def _official_pages(pages, trees, main_id, exploration, request):
         if parent is not None and (parent_id == main_id or parent.incoming):
             dom_tree = trees[sid]
             names = _publisher_names(page, dom_tree)
-            if not _different_publisher(page, dom_tree, parent.publisher, names):
+            directory = bool(parent.incoming and all(_OFFICIAL_DIRECTORY.fullmatch(label)
+                                                     for label in parent.incoming.values()))
+            if not _different_publisher(page, dom_tree, parent.publisher, names, directory=directory):
                 publisher = next(iter(names.values()), parent.publisher)
                 official[sid] = _OrganizationPage(_main_lab(page, dom_tree), publisher, parent.incoming.copy())
             else:
                 conflicts.add(sid)
     current_pending = tuple(dict.fromkeys(ref for ref in pending if ref.snapshot_id in official))
+    if not current_pending and not any(
+        _OFFICIAL_DIRECTORY.fullmatch(label) for page in official.values() for label in page.incoming.values()
+    ):
+        current_pending = tuple(dict.fromkeys(ref for ref in directories if ref.snapshot_id in official))[:1]
     if not current_pending:
         current_pending = tuple(dict.fromkeys(ref for ref in publications if ref.snapshot_id in official))
     return _LaboratoryContext(laboratory_id, lab_name, official, current_pending,
@@ -739,7 +795,7 @@ def _reaches_main(pages, source, main_id, *, excluding):
     return False
 
 
-def _different_publisher(page, tree, lab_name, names=None):
+def _different_publisher(page, tree, lab_name, names=None, *, directory=False):
     expected = _normalize(lab_name) if lab_name else None
     if names is None:
         names = _publisher_names(page, tree)
@@ -754,6 +810,7 @@ def _different_publisher(page, tree, lab_name, names=None):
                 or any(tree.blocks[bid].tag in _LAB_CONTENT_SECTIONS or bid in excluded
                        for bid in tree.paths[unit.block_id])
                 or _organization_section(unit.value)
+                or directory and _OFFICIAL_DIRECTORY.fullmatch(unit.value)
                 or _publisher_heading(unit.value, expected)):
             continue
         if tag == "h2" and not any(tree.blocks[bid].tag == "header" for bid in tree.paths[unit.block_id]) and any(
@@ -807,7 +864,29 @@ def _roster_role(page, tree, heading_units, region, card, subject_name, other_na
     return value, direct, support
 
 
-def _personal_units(pages, trees, owned, selected, context):
+def _personal_field(page, tree, unit, groups, region):
+    statement = _field(tree, unit, groups)
+    if statement is None:
+        return None, ()
+    value, label, indices = statement.value, statement.label, statement.indices
+    if not label and tree.blocks[unit.block_id].tag == "td":
+        previous = tree.previous_siblings.get(unit.block_id)
+        if (previous is not None and tree.blocks[previous].tag == "th"
+                and previous not in tree.previous_siblings and unit.block_id not in tree.next_siblings
+                and len(groups[previous]) == 1 and len(groups[unit.block_id]) == 1):
+            label_unit, = groups[previous]
+            label = label_unit.value.rstrip(":：")
+            indices = label_unit.indices + unit.indices
+    support_indices = tuple(index for index in indices if index not in unit.indices)
+    support = _refs(page, support_indices)
+    if (not label or page.has_inline_exclusions(indices)
+            or any(_exclude_unit(tree, span.block_id) or not validate_region_evidence(page, region, span)
+                   for span in support)):
+        return None, ()
+    return (label, value), support
+
+
+def _personal_units(pages, trees, owned, selected, context, email):
     if selected is None:
         return
     cards = (selected.region, *selected.additional_regions)
@@ -844,7 +923,8 @@ def _personal_units(pages, trees, owned, selected, context):
             if unit.block_id not in region.blocks or _exclude_unit(tree, unit.block_id):
                 continue
             refs = _refs(page, unit.indices)
-            if not refs or not all(validate_region_evidence(page, region, span) for span in refs):
+            if (not refs or page.has_inline_exclusions(unit.indices)
+                    or not all(validate_region_evidence(page, region, span) for span in refs)):
                 continue
             text = _text(page, unit)
             if set(refs) <= anchors and not _private_text(text):
@@ -856,22 +936,30 @@ def _personal_units(pages, trees, owned, selected, context):
             outline = _scope_outline(tree, unit.block_id, headings)
             past_role_section = any(_PAST.search(item.value) for item in outline)
             title = next((item for item in outline
-                          if _INTEREST.fullmatch(item.value) or _PERSONAL_SECTION.fullmatch(item.value)), None)
+                          if personal_section(item.value) or _INTEREST.fullmatch(item.value)
+                          or _PERSONAL_SECTION.fullmatch(item.value)), None)
             # A heading can prove a separately owned sibling's meaning, but never its ownership.
             support = _refs(page, title.indices) if title else ()
             if support and not all(span.block_id in region.blocks or span in region.ownership_refs
                                    for span in support):
                 title, support = None, ()
-            statement = _field(tree, unit, groups)
-            attribute = None
-            if statement and statement.label and statement.indices == unit.indices:
-                attribute = statement.label, statement.value
+            attribute, field_support = _personal_field(page, tree, unit, groups, region)
+            structured = any(tree.blocks[bid].tag in {"li", "dd", "tr"} for bid in tree.paths[unit.block_id]
+                             if bid in region.blocks)
             for sentence, spans in _segments(page, refs, text, context.subject_name):
-                yield Unit("personal", sentence, spans, support, title.value if title else "",
+                evidence_support = (*support, *(field_support if spans == refs else ()))
+                yield Unit("personal", sentence, spans, evidence_support, title.value if title else "",
                            ownership_id, declared=attribute if spans == refs else None,
                            heading=_text(page, title) if title else None,
-                           past_role_section=past_role_section)
-        for address in selected.addresses:
+                           past_role_section=past_role_section, structured_item=structured)
+        addresses = selected.addresses
+        if region.inherited:
+            section_refs = tuple(span for span in region.ownership_refs if span.snapshot_id == region.snapshot_id)
+            if any(_normalize(span.quote) in {"contact me", "academic contact", "학술 연락처"} for span in section_refs):
+                contact_region = replace(selected.region, blocks=region.blocks, name_refs=section_refs)
+                addresses = tuple(address for address in page.addresses(allow_split_text=True)
+                                  if address.address == email and _private_contact(address, contact_region))
+        for address in addresses:
             if (address.exact_eligible and _safe_exact_quote(address, selected.region.names)
                     and all(validate_region_evidence(page, region, span) for span in address.refs)):
                 yield Unit("personal", address.address, address.refs,
@@ -1089,8 +1177,23 @@ def _official_footer_units(page, tree, publisher, other_sections, *, main):
         yield from candidates
 
 
-def _introduction_facts(text, publisher):
+def _leader_key(value):
+    name = _LEADER_TITLE.sub("", value)
+    if pair := bilingual_name(name):
+        return " / ".join(sorted(_normalize(alias) for alias in pair))
+    return _normalize(name)
+
+
+def _introduction_facts(text, publisher, *, implicit_lab=False):
     if _NONCURRENT_ORGANIZATION.search(text) or _NEGATIVE_OR_PLANNED_KOREAN.search(text):
+        return
+    if implicit_lab and (attached := _INTRODUCTION_WITH_LAB_SUBJECT.fullmatch(text)):
+        text = attached["introduction"]
+    if implicit_lab and (passive := _INTRODUCTION_PASSIVE.fullmatch(text)):
+        leader = passive["leader"]
+        if (not _private_text(leader) and _PERSON_NAME.fullmatch(leader)
+                and (not passive["affiliation"] or _affiliation_parts(passive["affiliation"]))):
+            yield Fact("lab_lead", re.sub(r"^Professor\s+", "", leader, flags=re.I), relation=RelationKind.LED_BY)
         return
     affiliation = _INTRODUCTION_AFFILIATION.fullmatch(text)
     match = affiliation or _INTRODUCTION_LEADER.fullmatch(text) or _LEADER_INTRODUCTION.fullmatch(text)
@@ -1113,11 +1216,77 @@ def _introduction_facts(text, publisher):
         yield Fact("lab_lead", leader, relation=RelationKind.LED_BY)
 
 
+def _directory_units(page, tree, inherited, context):
+    headings, groups = _document_units(tree)
+    expected = _normalize(inherited.publisher) if inherited.publisher else None
+    excluded = _other_lab_sections(tree, headings, expected)
+
+    def in_directory(bid):
+        return not (_exclude_unit(tree, bid) or any(
+            parent in excluded or tree.blocks[parent].tag in {"aside", "nav", "footer"}
+            for parent in tree.paths[bid]
+        ))
+
+    def verified_refs(unit):
+        if not in_directory(unit.block_id) or page.has_inline_exclusions(unit.indices):
+            return ()
+        refs = _refs(page, unit.indices)
+        return refs if all(in_directory(ref.block_id) and page.validate(ref) for ref in refs) else ()
+
+    def external(outline):
+        return any(_NONFACT_SECTION.fullmatch(item.value) or _NONMEMBER_SECTION.fullmatch(item.value)
+                   for item in outline)
+
+    for heading in headings:
+        if external(_scope_outline(tree, heading.block_id, headings)):
+            continue
+        if _PAST.fullmatch(heading.value):
+            label = "Former roster role"
+        elif _PI_HEADING.fullmatch(heading.value) or _INSTITUTIONAL_ROLES.fullmatch(heading.value):
+            label = "Roster role"
+        else:
+            continue
+        if refs := verified_refs(heading):
+            value = _text(page, heading).strip()
+            yield Unit("organization", value, refs, local=Fact("extension", value, label=label))
+
+    anchors = _named_anchors(page, tree, _Target(context.subject_name, context.organization))
+    for bid, (anchor, _, _, _) in anchors.items():
+        outline = _scope_outline(tree, bid, headings)
+        if (_PI_HEADING.fullmatch(anchor.value) or _PI_ROLE.fullmatch(anchor.value)
+                or external(outline) or any(_PAST.search(item.value) for item in outline)):
+            continue
+        name = _text(page, anchor).strip()
+        if (not (_PERSON_NAME.fullmatch(name) or bilingual_name(name))
+                or _private_text(name) or not (refs := verified_refs(anchor))):
+            continue
+        section = next((item for item in outline if _PI_HEADING.fullmatch(item.value)), None)
+        support = verified_refs(section) if section is not None else ()
+        if not support:
+            # A role belongs to the smallest card or row with exactly this one name.
+            for root in tree.roots(anchor):
+                if set(anchors) & tree.descendants[root] != {bid}:
+                    break
+                roles = [unit for local in sorted(tree.descendants[root]) for unit in groups[local]
+                         if _PI_ROLE.fullmatch(unit.value) and tree.local(unit, root)]
+                if len(roles) == 1:
+                    support = verified_refs(roles[0])
+                    break
+        if support:
+            joint = ((page.snapshot.snapshot_id, section.block_id) if section is not None
+                     and _JOINT_PI_HEADING.fullmatch(section.value) else None)
+            yield Unit("organization", name, refs, support, local=Fact("lab_lead", name, relation=RelationKind.LED_BY),
+                       joint_leadership=joint)
+
+
 def _organization_units(pages, trees, official, personal_blocks, research_cards, context):
     personal_names = context.organization_other_names | {_normalize(context.subject_name)}
     for snapshot_id, inherited in official.items():
         page, tree = pages[snapshot_id], trees[snapshot_id]
         publisher = inherited.publisher
+        if inherited.incoming and all(_OFFICIAL_DIRECTORY.fullmatch(label) for label in inherited.incoming.values()):
+            yield from _directory_units(page, tree, inherited, context)
+            continue
         expected = _normalize(publisher) if publisher else None
         headings, groups = _document_units(tree)
         anchor = inherited.anchor
@@ -1166,6 +1335,9 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
             if not _article_attributed(tree, unit.block_id, section):
                 context.omitted["organization_heading_or_region"] += 1
                 continue
+            unknown_section = section is not None and section.block_id != name_block and not _organization_section(
+                section_label,
+            )
             if section is None:
                 # An explicit institutional statement can stand in the official
                 # introduction body even if the document supplies no heading.
@@ -1173,7 +1345,10 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
                         and any(tree.blocks[bid].tag == "main" for bid in path)):
                     context.omitted["organization_heading_or_region"] += 1
                     continue
-            elif section.block_id != name_block and not _organization_section(section_label):
+            elif unknown_section and not (
+                not inherited.incoming and publisher and block.tag == "p"
+                and any(tree.blocks[bid].tag == "main" for bid in path)
+            ):
                 context.omitted["organization_heading_or_region"] += 1
                 continue
             if not named and _ABOUT.fullmatch(section_label) and not about_page:
@@ -1194,6 +1369,18 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
                 not page.validate(span) or _exclude_unit(tree, span.block_id) for span in support
             )):
                 context.omitted["organization_unsafe_span"] += 1
+                continue
+            if unknown_section:
+                # An official Main paragraph can explicitly identify the lab's
+                # lead inside a descriptive opening that has no About heading.
+                for sentence, spans in _segments(page, refs, text, publisher, organization=True):
+                    value = _defined_value(sentence)
+                    if _INTRODUCTION_WITH_LAB_SUBJECT.fullmatch(value):
+                        page_units.extend(
+                            Unit("organization", fact.value, spans, support, local=fact)
+                            for fact in _introduction_facts(value, publisher, implicit_lab=True)
+                        )
+                context.omitted["organization_heading_or_region"] += 1
                 continue
             if block.tag in _HEADINGS:
                 if (project and card is not None and parent and parent.block_id == card
@@ -1236,7 +1423,9 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
                 citation_support = (*support, *(proof if named else ()), *(field_support if spans == refs else ()))
                 if (about_page and block.tag == "p" and (section is None or named or _ABOUT.fullmatch(section_label))):
                     page_units.extend(Unit("organization", fact.value, spans, citation_support, local=fact)
-                                      for fact in _introduction_facts(sentence_value, publisher))
+                                      for fact in _introduction_facts(
+                                          sentence_value, publisher, implicit_lab=not inherited.incoming and bool(publisher)
+                                      ))
                 candidate = Unit(
                     "organization", sentence, spans, citation_support, section_label,
                     declared=attribute if spans == refs else None,
@@ -1324,7 +1513,13 @@ def prepare_context(state, pages, owned, selected, *, links_only=False, profile_
     if laboratory.conflicts:
         prepared.omitted["organization_conflicting_publisher"] += laboratory.conflicts
     personal_sources = {pages[region.snapshot_id].snapshot.source_id for region in owned.values()}
-    official_sources = {pages[sid].snapshot.source_id for sid in laboratory.pages}
+    organization_units = tuple(_organization_units(
+        pages, trees, laboratory.pages, personal_blocks, research_cards, prepared,
+    ))
+    official_sources = {
+        pages[sid].snapshot.source_id for sid, item in laboratory.pages.items()
+        if not item.incoming or any(not _OFFICIAL_DIRECTORY.fullmatch(label) for label in item.incoming.values())
+    } | {pages[ref.snapshot_id].snapshot.source_id for unit in organization_units for ref in unit.refs}
     prepared.omitted["acquired_without_context"] = len(
         {page.snapshot.source_id for page in pages.values()} - personal_sources - official_sources
     )
@@ -1335,9 +1530,10 @@ def prepare_context(state, pages, owned, selected, *, links_only=False, profile_
             if link.origin.key == selected.key and (observed := link.observation).snapshot_id
             and observed.snapshot_id not in owned_snapshots and observed.dom_snapshot_id not in owned_snapshots
         })
-    units = tuple(dict.fromkeys((*_personal_units(pages, trees, owned, selected, prepared),
-                                 *_organization_units(pages, trees, laboratory.pages, personal_blocks,
-                                                      research_cards, prepared))))
+    units = tuple(dict.fromkeys((
+        *_personal_units(pages, trees, owned, selected, prepared, state._email.get_secret_value()),
+        *organization_units,
+    )))
     return replace(prepared, units=units)
 
 
@@ -1453,9 +1649,9 @@ def gateway_exclusion(unit, context, email, api_key=""):
         return "gateway_unsafe_text"
     if unit.heading:
         heading = _normalize(unit.heading)
-        if (_private_text(unit.heading) or heading != unit.section or not any(
+        if (_private_text(unit.heading) or heading != unit.section or not (personal_section(heading) or any(
             pattern.fullmatch(heading) for pattern in (*_ORGANIZATION_SECTIONS, _INTEREST, _PERSONAL_SECTION)
-        )):
+        ))):
             return "gateway_unsafe_heading"
     if unit.scope == "organization" and re.search(r"\b(?:I|me|my|he|she|his|her|they|their)\b", value, re.I):
         return "gateway_ambiguous_attribution"
@@ -1631,11 +1827,16 @@ def _rule_facts(unit, context):
             yield Fact("activity", statement[1])
         return
 
-    if not unit.past_role_section:
+    if not unit.past_role_section and not _PROSPECTIVE_ROLE.search(text):
         if label in {"role", "position", "jobtitle", "직책"} and _role(_normalize(value)):
             yield Fact("role", _individual_role(value))
         elif _role(_normalize(text)):
             yield Fact("role", _individual_role(text))
+        if (personal_section(unit.section) == "bio" and (affiliation := re.fullmatch(
+            rf"(?:I am|{subject} is) (?:currently )?an? {_STUDENT_AFFILIATION}", text, re.I,
+        )) and _academic_value(text, context) and _institution(affiliation["university"], "university")):
+            yield Fact("role", _individual_role(affiliation["role"]))
+            yield Fact("university", affiliation["university"])
     if label in {"laboratory", "lab", "연구실", "university", "대학교", "affiliation", "소속"}:
         subtype = organization_subtype(label if label != "연구실" else "laboratory", value)
         if subtype in {"laboratory", "university"} and _institution(value, subtype):
@@ -1648,14 +1849,26 @@ def _rule_facts(unit, context):
             yield Fact(subtype, match[1])
     interest_label = label in {"research interests", "research interest", "interest", "연구 관심 분야"}
     interest_statement = re.fullmatch(rf"(?:I am|{subject} is) interested in (.+)", text, re.I)
-    if interest_label:
-        topic = value
-    elif interest_statement:
-        topic = interest_statement[1]
+    if particular := re.fullmatch(rf"(?:I am|{subject} is) particularly interested in (.+)", text, re.I):
+        groups = re.split(r",\s+especially in\s+", particular[1], maxsplit=1, flags=re.I)
+        for group in groups:
+            for topic in re.split(r",\s+(?:and\s+)?", group, flags=re.I):
+                if _professional_value(topic, context, explicit_interest=True):
+                    yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
+    elif focus := re.fullmatch(r"my research interests (?:center|centre|focus) on (.+)", text, re.I):
+        topic = focus[1]
+        parts = re.split(r" from ", topic, maxsplit=1, flags=re.I)
+        if len(topic) <= 180 and all(_professional_value(part, context, explicit_interest=True) for part in parts):
+            yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
     else:
-        topic = text if _INTEREST.fullmatch(unit.section) else ""
-    if _professional_value(topic, context, explicit_interest=interest_label or interest_statement is not None):
-        yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
+        if interest_label:
+            topic = value
+        elif interest_statement:
+            topic = interest_statement[1]
+        else:
+            topic = text if _INTEREST.fullmatch(unit.section) else ""
+        if _professional_value(topic, context, explicit_interest=interest_label or interest_statement is not None):
+            yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
     if label in {"activity", "활동"} and _professional_value(value, context):
         yield Fact("activity", value)
     if match := re.fullmatch(rf"(?:I|{subject}) participated in (.+?)(?: in ({_DATE}))?", text, re.I):
@@ -1696,10 +1909,106 @@ def _extension(unit, context):
     return None
 
 
+def _profile_timing(text):
+    """Recognize explicit, visible date suffixes without treating them as values."""
+    if match := _PROFILE_PERIOD.fullmatch(text):
+        end = None if match["end"].casefold() == "present" else match["end"]
+        return match["value"].rstrip(" ,–—"), _time("period", match["start"], end), True
+    if match := _PROFILE_TIME.fullmatch(text):
+        kind = "period" if match["marker"].casefold() == "since" else "event"
+        return match["value"], _time(kind, match["start"]), True
+    return text, None, False
+
+
+def _academic_value(value, context):
+    return (bool(re.fullmatch(r"[\w][\w .,&+()'’–—/-]{1,179}", value))
+            and not _private_text(value) and not _NEGATIVE_OR_PLANNED_KOREAN.search(value)
+            and not contains_name(value, context.other_names)
+            and not re.search(r"\b(?:they|he|she|his|her|their|according to|said|says|reported)\b", value, re.I))
+
+
+def _role_value(value):
+    return not _PROSPECTIVE_ROLE.search(value) and (_role(_normalize(value)) or bool(_ROLE_TITLE.fullmatch(value)))
+
+
+def _career_value(value, context):
+    workplace = _WORKPLACE.fullmatch(value)
+    return (workplace is not None and _role_value(workplace["role"])
+            and _academic_value(workplace["institution"], context) and _academic_value(value, context))
+
+
+def _personal_topic(value, context):
+    proper = _PROPER.findall(value)
+    return (_professional_value(value, context, structured_topic=True)
+            and (len(proper) < 2 or all(_TECHNICAL_WORD.fullmatch(word) for word in proper)))
+
+
+def _structured_personal_facts(unit, context):
+    if unit.scope != "personal" or unit.local is not None:
+        return
+    label, value = unit.declared or ("", unit.text)
+    value, temporal, dated = _profile_timing(_defined_value(value))
+    if (dated and temporal is None) or not _academic_value(value, context):
+        return
+    section = personal_section(unit.section)
+    if (label in _ROLE_LABELS and _role_value(value)
+            and (not unit.past_role_section and section != "career" or temporal is not None)):
+        yield Fact("role", _individual_role(value), temporal=temporal)
+    if ((label in _EDUCATION_LABELS or unit.structured_item and section == "education") and _DEGREE.match(value)
+            or label in _MAJOR_LABELS and _personal_topic(value, context)):
+        yield Fact("extension", value, label="Education", temporal=temporal)
+    if (label in _CAREER_LABELS or unit.structured_item and section == "career") and _career_value(value, context):
+        yield Fact("extension", value, label="Career", temporal=temporal)
+    if unit.structured_item and not label and temporal is None and section == "interest":
+        if _personal_topic(value, context):
+            yield Fact("interest", value, relation=RelationKind.INTERESTED_IN)
+    if unit.structured_item and not label and section == "activity":
+        if _personal_topic(value, context):
+            yield Fact("activity", value, temporal=temporal)
+
+
+def _stated_personal_facts(unit, context):
+    """Validate explicit first-person or named statements in a verified region."""
+    if unit.scope != "personal" or unit.local is not None:
+        return
+    text, temporal, dated = _profile_timing(_defined_value(unit.text))
+    if dated and temporal is None:
+        return
+    if match := _SELF_INTEREST.fullmatch(text):
+        if temporal is None and _professional_value(match["topic"], context, explicit_interest=True):
+            yield Fact("interest", match["topic"], relation=RelationKind.INTERESTED_IN)
+        return
+    actor = re.match(rf"(?:I|{re.escape(context.subject_name)})\s+", text, re.I)
+    if actor is None:
+        return
+    statement = text[actor.end():]
+    if actor[0].strip().casefold() != "i":
+        if statement.startswith("is "):
+            statement = "am " + statement[3:]
+        elif statement.startswith("has "):
+            statement = statement[4:]
+    if (match := _SELF_ROLE.fullmatch(statement)) and not unit.past_role_section:
+        value = match["role"]
+        if _role_value(value) and _academic_value(value, context) and (not temporal or temporal[0] == "period"):
+            yield Fact("role", _individual_role(value), temporal=temporal)
+    if match := _SELF_EDUCATION.fullmatch(statement):
+        value = match["education"]
+        if _DEGREE.match(value) and _academic_value(value, context):
+            yield Fact("extension", value, label="Education", temporal=temporal)
+    if match := _SELF_CAREER.fullmatch(statement):
+        value = match["career"]
+        if _career_value(value, context):
+            yield Fact("extension", value, label="Career", temporal=temporal)
+    if match := _SELF_PARTICIPATION.fullmatch(statement):
+        if (not temporal or temporal[0] == "event") and _professional_value(match["event"], context):
+            yield Fact("participation", match["event"], temporal=temporal, relation=RelationKind.PARTICIPATED_IN)
+
+
 def rule_proposals(context, diagnostics=None):
     proposals = []
     for unit in context.units:
-        facts = tuple(_rule_facts(unit, context))
+        records = (fact for fact in _stated_personal_facts(unit, context) if fact.kind == "extension")
+        facts = tuple(dict.fromkeys((*_rule_facts(unit, context), *_structured_personal_facts(unit, context), *records)))
         if not facts and diagnostics is not None:
             diagnostics.omitted[f"{unit.scope}_no_rule_candidate"] += 1
         proposals.extend(Proposal(fact.kind, fact.value, (unit,), fact.label, fact.temporal) for fact in facts)
@@ -1707,6 +2016,12 @@ def rule_proposals(context, diagnostics=None):
 
 
 def _match(citation, proposal, context):
+    if citation.scope == "personal" and citation.local is None:
+        for fact in (*_structured_personal_facts(citation, context), *_stated_personal_facts(citation, context)):
+            if (fact.kind, _normalize(fact.value), fact.label, fact.temporal) == (
+                proposal.kind, _normalize(proposal.value), proposal.label, proposal.temporal
+            ):
+                return fact
     facts = tuple(_rule_facts(citation, context))
     extension = _extension(citation, context)
     if extension is not None:
@@ -1736,6 +2051,27 @@ def _contradictions(context):
                     yield unit.scope, "research_field", _normalize(value)
                 elif kind == "denied_university" and _institution(value, "university"):
                     yield unit.scope, "university", _normalize(value)
+
+
+def _merge_bilingual_leaders(grouped, singular, rule_keys, gateway_keys):
+    slot = ("organization", "lab_lead", None)
+    candidates = {key: fact for key, (_, fact, _) in grouped.items() if (key[0], key[1], key[4]) == slot}
+    aliases = defaultdict(set)
+    for key, fact in candidates.items():
+        if pair := bilingual_name(_LEADER_TITLE.sub("", fact.value)):
+            for name in pair:
+                aliases[_normalize(name)].add(key)
+    for key in candidates:
+        matches = aliases.get(key[3], ())
+        if len(matches) != 1:
+            continue
+        destination, = matches
+        grouped[destination][2].update(grouped.pop(key)[2])
+        singular[slot].discard(key[3])
+        if key in rule_keys:
+            rule_keys.add(destination)
+        if key in gateway_keys:
+            gateway_keys.add(destination)
 
 
 def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
@@ -1772,7 +2108,8 @@ def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
             ):
                 diagnostics.omitted["unsupported_temporal"] += 1
                 continue
-            value = fact.value if fact.kind == "email" else _normalize(fact.value)
+            value = (_leader_key(fact.value) if fact.kind == "lab_lead" else
+                     fact.value if fact.kind == "email" else _normalize(fact.value))
             key = (scope, fact.kind, _normalize(fact.label or ""), value, fact.temporal, fact.relation)
             if key not in grouped:
                 grouped[key] = (scope, fact, {})
@@ -1785,6 +2122,7 @@ def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
     rule_keys, gateway_keys = set(), set()
     validate(rules, rule_keys)
     validate(suggestions, gateway_keys)
+    _merge_bilingual_leaders(grouped, singular, rule_keys, gateway_keys)
     current_slot = ("personal", "role", None)
     if any(unit.local is not None and unit.local.kind == "role" for unit in context.units):
         subject = re.escape(context.subject_name)
@@ -1792,9 +2130,19 @@ def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
             if unit.scope != "personal" or unit.past_role_section:
                 continue
             match = re.fullmatch(rf"(?:I am|{subject} is) an? (.+)", _defined_value(unit.text), re.I)
-            if match and _role(_normalize(match[1])):
+            if match and _role(_normalize(match[1])) and not _PROSPECTIVE_ROLE.search(match[1]):
                 singular[current_slot].add(_normalize(_individual_role(match[1])))
     conflicts = {slot for slot, values in singular.items() if len(values) > 1}
+    leader_slot = ("organization", "lab_lead", None)
+    if leader_slot in conflicts:
+        joint_groups = defaultdict(set)
+        for key, (_, fact, units) in grouped.items():
+            if fact.kind == "lab_lead":
+                for unit in units:
+                    if unit.joint_leadership is not None:
+                        joint_groups[unit.joint_leadership].add(key[3])
+        if any(values == singular[leader_slot] for values in joint_groups.values()):
+            conflicts.remove(leader_slot)
     diagnostics.omitted["conflict"] += len(conflicts)
     denied = set(_contradictions(context))
     accepted = []
