@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from os import getenv
 from uuid import uuid4
 
 from dfsa.contracts.v03 import (
@@ -18,7 +19,8 @@ from dfsa.modules.explorer.runner_v03 import ExplorationProgress, ExplorationSes
 
 from ._context_gateway_v03 import ContextGateway, GatewayResult
 from ._context_v03 import (
-    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, prepare_context, rule_proposals, shareable, validate_proposals,
+    ENDPOINT_KINDS, TAXONOMY, ContextDiagnostics, gateway_exclusions, prepare_context, rule_proposals,
+    validate_proposals,
 )
 from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
 from ._structure import _normalize
@@ -260,7 +262,7 @@ class ProfilingState:
         main = self.exploration.main_snapshot_id()
         return review_membership(
             self._subject, self._email, pages.values(), rejected=rejected_candidate, main_snapshot_id=main,
-            inspect=inspect,
+            inspect=inspect, destination_key=self.exploration.link_destination_key,
         )
 
     def _candidate(self, review, pages, key):
@@ -327,7 +329,11 @@ class ProfilingState:
         ), keys
 
     def _owned(self, pages, decision):
-        return tuple(region for region in resolve_ownership(decision.selected, pages)
+        regions = resolve_ownership(
+            decision.selected, pages, profile_links=decision.review.links,
+            laboratory_name=decision.review.laboratory_name,
+        )
+        return tuple(region for region in regions
                      if all(pages.get(span.snapshot_id) is not None and pages[span.snapshot_id].validate(span)
                             for span in region.ownership_refs)
                      and all(validate_region_evidence(pages[region.snapshot_id], region, span)
@@ -444,7 +450,7 @@ def _context_input(state):
     decision = state._decision(review, pages, None, None)
     owned = {state._ownership_ids[key]: region for region in state._owned(pages, decision)
              if (key := (region.snapshot_id, region.root)) in state._ownership_ids}
-    return pages, owned, prepare_context(state, pages, owned, decision.selected)
+    return pages, owned, prepare_context(state, pages, owned, decision.selected, profile_links=review.links)
 
 
 def _enrich(state, request, base, *, use_gateway=False):
@@ -468,12 +474,17 @@ def _enrich(state, request, base, *, use_gateway=False):
         pages, owned, prepared = _context_input(state)
     gateway = state._gateway_result if use_gateway and state._gateway_result is not None else GatewayResult()
     diagnostics = deepcopy(gateway.diagnostics)
+    diagnostics.omitted.update(prepared.omitted)
     diagnostics.prepared_units.update(unit.scope for unit in prepared.units)
     email = state._email.get_secret_value()
-    diagnostics.gateway_eligible_units.update(
-        unit.scope for unit in prepared.units if shareable(unit, prepared, email)
-    )
-    rules = rule_proposals(prepared)
+    api_key = getenv("DFSA_LLM_API_KEY", "").strip()
+    for unit, reason in zip(prepared.units, gateway_exclusions(prepared, email, api_key), strict=True):
+        if reason:
+            if not use_gateway or state._gateway is None:
+                diagnostics.omitted[reason] += 1
+        else:
+            diagnostics.gateway_eligible_units[unit.scope] += 1
+    rules = rule_proposals(prepared, diagnostics)
     diagnostics.rule_candidates = len(rules)
     verified = validate_proposals(prepared, pages, owned, rules, gateway.proposals, diagnostics)
 
@@ -583,7 +594,9 @@ def _static_context_for_rendering(state, pages):
     selected = decision.selected
     if selected is None and len(review.offer_candidates) == 1:
         selected = review.offer_candidates[0]
-    owned = {str(index): region for index, region in enumerate(resolve_ownership(selected, http))}
+    links = review.links if decision.selected is not None else ()
+    regions = resolve_ownership(selected, http, profile_links=links, laboratory_name=review.laboratory_name)
+    owned = {str(index): region for index, region in enumerate(regions)}
     context = prepare_context(state, http, owned, selected)
     verified = validate_proposals(context, http, owned, rule_proposals(context), (), ContextDiagnostics())
     useful = {(scope, ref.snapshot_id) for scope, fact, units in verified if fact.kind != "name"

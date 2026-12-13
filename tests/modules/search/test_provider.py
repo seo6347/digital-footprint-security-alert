@@ -99,6 +99,8 @@ def test_search_sends_expected_parameters(setting, no_cache, monkeypatch, mock_u
         "q": ['"홍길동" "숭실대학교"'],
         "hl": ["ko"],
         "gl": ["kr"],
+        "google_domain": ["google.co.kr"],
+        "num": ["10"],
         "api_key": ["test-secret-key"],
         **({"no_cache": ["true"]} if no_cache else {}),
     }

@@ -13,7 +13,7 @@ from dfsa.modules.explorer.runner_v03 import LinkRef, ObservedDestination
 
 from . import identity_v2 as identity
 from ._evidence_v03 import Address, SnapshotEvidence, Span, contains_contact
-from ._structure import _Document, _Unit, _HEADINGS, _PAGE, _REGIONS, _chrome, _name, _normalize, _person
+from ._structure import _Document, _Unit, _HEADINGS, _NAME, _PAGE, _REGIONS, _chrome, _name, _normalize, _person, _property
 
 _ROSTER = re.compile(r"(?:our |lab |current )?(?:people|members|team|directory)|meet the team|(?:연구실 )?구성원|팀")
 _ROLE = re.compile(
@@ -56,6 +56,32 @@ _NAMED_INSTITUTION_CONTENT = re.compile(
     rf"(?:{_INSTITUTION} {_ORG_CONTENT}|{_ORG_CONTENT} (?:of|by|from|at|for) (?:the )?{_INSTITUTION})"
 )
 _NONMEMBER_SECTION = re.compile(r"(?:(?:guest|visiting|invited|seminar|workshop) speakers)")
+_SHARED_PROFILE_MARKERS = {"lab-research", "lab-projects", "org-context", "related-people", "other-members"}
+_GENERIC_PROFILE_TITLES = {
+    "profile", "personal profile", "profile page", "personal homepage", "home page", "member profile",
+    "student profile", "people profile", "research profile",
+}
+_PROFILE_SECTIONS = {
+    "bio": {"bio", "biography", "short bio", "brief bio", "short biography", "brief biography",
+            "about me", "약력", "자기소개"},
+    "education": {"education", "academic background", "학력", "학력 사항"},
+    "career": {"experience", "professional experience", "work experience", "career", "경력", "경력 사항"},
+    "interest": {"research interests", "research interest", "interests", "연구 관심 분야", "관심 분야"},
+    "activity": {"activities", "research activities", "personal activities", "개인 활동", "연구 활동"},
+    "publications": {"publications", "selected publications", "논문"},
+    "contact": {"contact me", "academic contact", "학술 연락처"},
+}
+_PROFILE_SECTION_BY_LABEL = {label: section for section, labels in _PROFILE_SECTIONS.items() for label in labels}
+
+
+def personal_section(label):
+    return _PROFILE_SECTION_BY_LABEL.get(label)
+
+
+def shared_profile_block(block):
+    attrs = dict(block.attributes)
+    markers = " ".join((attrs.get("id") or "", attrs.get("class") or ""))
+    return bool(_SHARED_PROFILE_MARKERS.intersection(markers.casefold().split()))
 
 RegionKey = tuple[str, int]
 
@@ -96,6 +122,7 @@ class ProfileLink:
     observation: ObservedDestination
     owner_conflict: bool = False
     reviewable_destination: bool = False
+    inheritance_snapshots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,7 +184,7 @@ def _labeled_institutional_blocks(tree, roots):
 
 
 def _non_person_heading(value):
-    return (value in _SECTIONS or _role(value) or _ROSTER.fullmatch(value) or _PAST.search(value)
+    return (value in _SECTIONS or personal_section(value) or _role(value) or _ROSTER.fullmatch(value) or _PAST.search(value)
             or _institutional_heading(value) or _LAB_NAME.fullmatch(value) or _NONMEMBER_SECTION.fullmatch(value))
 
 
@@ -486,31 +513,73 @@ def _profile_hrefs(page, region, has_base):
             yield index, href
 
 
-def _linked_profiles(pages, targets, regions, inspect, lab, organization):
+def _primary_profile_owners(page, regions):
+    tree = identity.index_document(page.document)
+    anchors = []
+    for entry in regions:
+        path = tree.paths[entry.name_refs[0].block_id]
+        if any(shared_profile_block(tree.blocks[bid]) for bid in path):
+            continue
+        displayed = "".join(span.quote for span in entry.name_refs)
+        if (entry.heading_level in {1, 2, 3} or _NAME.fullmatch(_normalize(displayed))
+                or any(_property(tree.blocks[bid], "name") for bid in path)):
+            anchors.append(entry)
+    # Prefer page-level anchors over a name in a separate embedded person card.
+    primary = [entry for entry in anchors if not any(
+        _person(tree.blocks[bid]) for bid in tree.paths[entry.name_refs[0].block_id]
+    )]
+    primary = primary or anchors
+    return [entry for entry in primary if entry.heading_level == 1] or primary
+
+
+def _profile_title_conflicts(page, names):
+    title = _normalize(re.split(r"\s*[|–—]\s*|\s+-\s+", page.document.title or "", maxsplit=1)[0])
+    if (title in _GENERIC_PROFILE_TITLES or _non_person_heading(title)
+            or identity.organization_subtype("", title) == "university"):
+        return False
+    aliases = identity._name_pair(title) or ((title,) if identity._LATIN_NAME.fullmatch(title) else ())
+    return bool(aliases) and names.isdisjoint(aliases)
+
+
+def _linked_profiles(pages, targets, regions, inspect, lab, organization, destination_key):
     if inspect is None:
         return ()
     links = []
     incoming = defaultdict(set)
+    card_routes = defaultdict(set)
+    card_owners = defaultdict(set)
     for page in pages.values():
         if page.snapshot.method != "http_html":
             continue
+        sid = page.snapshot.snapshot_id
         has_base = re.search(r"<base\b", page.document.html_text, re.I) is not None
-        for region in regions[page.snapshot.snapshot_id]:
+        for region in regions[sid]:
+            if destination_key is not None and not region.statement_only:
+                for index, href in page.hrefs.items():
+                    if href.block_id not in region.blocks or has_base and not re.match(r"https://", href.quote, re.I):
+                        continue
+                    key = destination_key(LinkRef(sid, index))
+                    if key is not None:
+                        card_owners[key].add(region.key)
             for index, href in _profile_hrefs(page, region, has_base):
-                ref = LinkRef(page.snapshot.snapshot_id, index)
+                ref = LinkRef(sid, index)
+                key = destination_key(ref) if destination_key is not None else None
+                if key is not None:
+                    card_routes[region.key].add(key)
                 anchor = region.name_refs[0] if len(region.name_refs) == 1 else None
                 observation = inspect(ref, anchor)
                 if observation is None:
                     continue
                 if observation.snapshot_id:
                     incoming[observation.snapshot_id].add(region.key)
-                links.append((region, ref, href, observation))
+                links.append((region, ref, href, observation, key))
     output = []
-    for region, ref, href, observation in links:
+    for region, ref, href, observation, key in links:
         if region.key not in targets:
             continue
         destinations = []
         owner_conflict = False
+        inheritance = ()
         reviewable = bool(observation.snapshot_id and incoming[observation.snapshot_id] == {region.key})
         if reviewable:
             owners = []
@@ -525,7 +594,15 @@ def _linked_profiles(pages, targets, regions, inspect, lab, organization):
                 sid = owner.key[0]
                 if not owner_conflict and owner.names & region.names:
                     destinations.append(_profile_contact_region(pages[sid], owner, regions[sid], lab, organization))
-        output.extend(ProfileLink(region, ref, href, destination, observation, owner_conflict, reviewable)
+            if (key is not None and not region.statement_only and not owner_conflict
+                    and card_routes[region.key] == {key} and card_owners[key] == {region.key}):
+                representations = {sid: _primary_profile_owners(pages[sid], regions[sid])
+                                   for sid in (observation.snapshot_id, observation.dom_snapshot_id) if sid in pages}
+                if all(len(anchors) <= 1 and all(anchor.names & region.names for anchor in anchors)
+                       and not _profile_title_conflicts(pages[sid], region.names)
+                       for sid, anchors in representations.items()):
+                    inheritance = tuple(sid for sid, anchors in representations.items() if not anchors)
+        output.extend(ProfileLink(region, ref, href, destination, observation, owner_conflict, reviewable, inheritance)
                       for destination in destinations or (None,))
     return tuple(output)
 
@@ -602,7 +679,7 @@ def _safe_exact_quote(address, names):
 
 def review_membership(subject, email: SecretStr, evidence_pages: Iterable[SnapshotEvidence],
                       *, inspect=None, main_snapshot_id=None,
-                      rejected=None) -> MembershipReview:
+                       rejected=None, destination_key=None) -> MembershipReview:
     """Return an internal decision and its proof; no responses or network calls."""
     pages = {page.snapshot.snapshot_id: page for page in evidence_pages}
     main = pages.get(main_snapshot_id)
@@ -621,7 +698,7 @@ def review_membership(subject, email: SecretStr, evidence_pages: Iterable[Snapsh
         and target.normalized in region.names and region.affiliation and not region.past
         and _publishable(region.member_refs)
     }
-    links = _linked_profiles(pages, targets, regions, inspect, lab, target.organization)
+    links = _linked_profiles(pages, targets, regions, inspect, lab, target.organization, destination_key)
     paired = _representation_pairs(pages, regions, targets, links)
     by_origin = defaultdict(list)
     for link in links:

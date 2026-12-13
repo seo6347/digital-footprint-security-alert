@@ -35,7 +35,7 @@ Explorer와 B는 요청 내 `ParsedDocument`, `DocumentSnapshot`, 원문 인덱�
 
 정적 HTML을 우선하고 동적 렌더링은 필요한 경우에만 활성화한다. 정확한 승인 범위, robots, URL·DNS·TLS 검사, 페이지 중복 방지와 요청 제한을 유지한다. 외부 SNS·개인 홈페이지·논문 사이트 요청, 로그인이나 접근 제한 우회는 범위 밖이다. 무관한 다른 구성원 프로필을 수집·구조화하는 탐색도 범위 밖이다.
 
-**기관 문맥 상속 (팀 리뷰 대상).** Module B는 승인된 Main Snapshot을 요청의 `laboratory_id`에 연결한다. 연구실 이름을 확보하기 전에도 현재 Explorer 저장소에서 확인된 기관 관련 링크로 탐색할 수 있다. 상속 경로가 무효화되면 유효한 독립 경로가 있는 페이지의 문맥만 유지한다. 같은 Explorer 승인·목적·예산 정책을 적용한다.
+**기관 문맥 상속 (팀 리뷰 대상).** Module B는 승인된 Main Snapshot을 요청의 `laboratory_id`에 연결한다. 사용자 승인은 분석 대상과 범위를 확립한다. 사이트 운영자의 허가와 게시 내용의 진실성은 별개다. 연구실 이름이 미확정이어도 현재 Explorer 저장소에서 확인된 내부 링크 경로로 공식 기관 문맥을 상속할 수 있다. 경로가 무효화되면 유효한 독립 경로가 있는 페이지의 문맥만 유지한다. 기존 Explorer 승인·목적·예산 정책을 적용한다.
 
 ## 5. Membership, 확인 및 Profiling
 
@@ -56,8 +56,10 @@ B는 `needs_confirmation`일 때 `ProfilingResponse.candidate_offer`에 `MemberC
 
 `ProfilingResponse`는 처리 상태, 오류와 가능한 `ContextBundle`을 반환한다. Bundle은 Entity, Membership, 검증된 `ProfileOwnership`, Claim, Evidence, Relation으로 구성한다. 승인된 연구실은 기관 Claim의 주체다. Ownership의 `evidence_ids`는 영역의 소유 근거이고, `region_evidence_ids`는 B가 그 영역 안에 있다고 검증한 직접 근거의 ID다. 개인 Claim·Relation은 검증된 Membership과 각 참조 Ownership의 `region_evidence_ids`에 속하는 직접 근거를 하나 이상 제시한다. 여러 하위 Block의 근거와 추가 보조 근거를 함께 사용할 수 있다. 계약은 연결과 Snapshot 일치를 검사하고, 실제 하위 DOM 계층과 인용 위치·귀속은 Explorer/B에서 검증한다. `MEMBER_OF`는 Membership 근거 자체를 사용한다.
 
+**기관 귀속 검증 (팀 리뷰 대상).** 승인된 Main과 현재 유효한 내부 경로에서 게시 주체가 일치하거나 미확정이면 공식 소개·연구·프로젝트·소식 구역의 제목과 문장, 목록, 정형 필드를 해당 구역의 기관 사실을 검증하는 데 사용할 수 있다. 예를 들어 공식 연구 분야 제목 바로 아래의 명확한 목록은 기관 자기 진술 없이도 귀속 근거가 된다. 기관명 Claim은 원문에 표시된 이름을 별도로 검증한다. 명백히 다른 게시 주체, 협력기관·방문자·외부 인용 및 개인 구역은 제외한다. 독립 구역 사이에서 근거를 합치지 않으며, 부정·계획·과거 활동·불확실성을 현재 사실과 구분한다. 실제 원문, 의미, 충돌, 개인정보 검증을 적용한다. 개인 Claim·Relation에는 위의 Membership·Ownership 기준을 계속 적용한다.
+
 - **정형 문맥**은 `TaxonomyContent`의 기존 Exposure 유형, 등록된 선택적 subtype과 값으로 표현한다. 연구실 연구 분야는 `interest/research_field`, 공식 연구실 책임자는 `relationship/lab_lead`로 기관에 귀속할 수 있다.
-- 기관 페이지의 탐색 문맥과 개별 사실의 귀속은 별도 검증한다. 이름이 미확정이면 기관 본문에서 확인한 자기 진술 또는 그 진술이 뒷받침하는 같은 구역의 정형 필드를 원문 Evidence로 사용한다. 공식 이름은 독립적으로 검증하며 공통 검증을 통과한 이름 Claim이 연구실 Entity의 표시명을 결정한다.
+- 기관 페이지의 탐색 문맥과 개별 사실의 귀속은 별도 검증한다. 공통 검증을 통과한 공식 이름 Claim이 연구실 Entity의 표시명을 결정한다.
 - **확장 문맥**은 `ExtensionContent`의 고정 `kind`, 평문 `label`과 `value`로 표현한다. 최대 길이는 각각 80자, 1,000자다. LLM 제안에 분석 관련성과 동일한 Evidence·Attribution·Semantic 검증을 적용한다. 공개 Enum은 코드와 팀 리뷰로 관리한다. 초기 C 위험 규칙은 정형 개인 Claim 및 지원하는 검증 Relation을 사용하며, 확장 Claim은 프로필 또는 기관 문맥에서 출처와 함께 표시할 수 있다.
 - **Evidence**는 Snapshot, 원문 블록, 텍스트 또는 허용 속성 위치, 디코딩된 원문 인용을 연결한다. Offset은 해당 표현의 Python 문자 인덱스에 대한 반열린 구간이다. 실제 인용·영역·의미·시간·충돌 검증은 Explorer/B에서 수행한다. 선택적 시간 의미는 `as_of`, `event`, `period`와 원문의 년·월·일 정밀도를 유지한다.
 - **Gateway**는 기존 Adapter 및 선정 모델을 우선 사용한다. Rule과 LLM은 관련 문맥을 바탕으로 후보를 제안하고, 원문·의미·귀속·시간·충돌·스키마·중복을 후단에서 검증한다. 웹 데이터는 도구 권한이나 지시의 출처가 될 수 없다. 입력 이메일, 무관한 사람의 개인정보 및 불필요한 원문 전송을 차단한다.

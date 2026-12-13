@@ -1,4 +1,5 @@
 """Public entry point for DFSA v0.3 Module C analysis."""
+from .enhancement_v03 import enhance_security_outputs
 
 from dfsa.contracts.v03.analysis import (
     AnalysisRequest,
@@ -22,7 +23,7 @@ from .awareness_v03 import build_security_risk_awareness
 from .recommendations_v03 import build_security_recommendations
 
 
-def run_analysis(
+def run_baseline_analysis(
     request: AnalysisRequest,
 ) -> AnalysisResponse:
 
@@ -183,6 +184,57 @@ def run_analysis(
             status=Status.FAILED,
             errors=errors,
         )
+
+        response.validate_against(request)
+
+        return response
+
+def run_analysis(
+    request: AnalysisRequest,
+) -> AnalysisResponse:
+    """Run baseline analysis and safely enhance its output."""
+
+    baseline = run_baseline_analysis(request)
+
+    # Preserve existing failure and partial-success behavior.
+    if baseline.errors:
+        return baseline
+
+    if baseline.status != Status.SUCCESS:
+        return baseline
+
+    if not baseline.security_risk_awareness:
+        return baseline
+
+    try:
+        enhanced = enhance_security_outputs(
+            request,
+            baseline,
+        )
+
+        enhanced.validate_against(request)
+
+        return enhanced
+
+    except Exception:
+
+        data = baseline.model_dump()
+
+        data["status"] = Status.PARTIAL_SUCCESS
+
+        data["errors"].append(
+            ErrorDetail(
+                stage="analysis",
+                code="CONTEXT_ENHANCEMENT_ERROR",
+                message=(
+                    "Context-aware enhancement failed. "
+                    "Baseline security results were preserved."
+                ),
+                retryable=False,
+            ).model_dump()
+        )
+
+        response = AnalysisResponse.model_validate(data)
 
         response.validate_against(request)
 
