@@ -20,10 +20,10 @@ python -B tests/e2e/live_context_recovery.py --observe --site-url '<승인된 HT
 
 `--additional-baseline-sha`는 확보한 Snapshot과 동일한 C로 추가 기준을 재생하고 `additional_improvement`에 집계한다. 기본 실행의 `exploration_mode`는 `product_default`다. `--page-url`을 지정한 `limited_diagnostic` 실행은 Main, robots.txt 및 열거한 정확한 페이지로 요청을 제한한다.
 
-개인 프로필 복구를 확인할 때는 PR #41의 전체 SHA를 `--baseline-sha`로 지정한다. 승인된 People과 대상 카드에서 관측한 실제 내부 프로필만 정확한 페이지 URL로 지정한다. 후보 프로필 주소가 아직 확인되지 않았다면 승인된 Main·People에서 링크를 확인한 뒤 승인 목록에 추가한다.
+개인 프로필 복구를 확인할 때는 PR #41의 전체 SHA를 `--baseline-sha`로 지정한다. 기본 제품 탐색이 승인 범위의 People 페이지에서 대상 카드의 링크를 찾아 프로필을 확보한다.
 
 ```powershell
-python -B tests/e2e/live_context_recovery.py --observe --site-url '<승인된 Main URL>' --page-url '<승인된 People URL>' --page-url '<대상 카드에서 관측하고 승인한 프로필 URL>' --expected-sha (git rev-parse HEAD) --baseline-sha 787bdb0484e1602693cfb9634af3142b6ca8c5d6 --review-snapshots
+python -B tests/e2e/live_context_recovery.py --observe --site-url '<승인된 Main URL>' --expected-sha '<검증한 전체 SHA>' --baseline-sha 787bdb0484e1602693cfb9634af3142b6ca8c5d6 --review-snapshots
 ```
 
 `--review-snapshots`를 지정하면 비교 결과가 표시되기 전에 확보 문서에서 정답을 검토한다. `b PAGE FIRST_BLOCK [LAST_BLOCK]`으로 필요한 블록과 원문 텍스트 번호를 확인하고, `g`로 사실과 근거를 등록한다. `category`는 `name`, `university`, `department`, `lead`, `research`, `project`, `activity` 중 하나다. 입력 예시는 합성 사실이다.
@@ -34,7 +34,7 @@ python -B tests/e2e/live_context_recovery.py --observe --site-url '<승인된 Ma
 
 과거 사건은 `temporal`에 `{"kind":"event","start":"2022"}`처럼 원문의 정밀도를 입력한다. 공식 대학·학과, 연구실 이름과 책임자, 연구 분야·프로젝트·활동이 실제로 게시됐는지 각각 확인한다. 제목이나 정형 필드는 해당 사실의 직접 텍스트와 함께 근거에 포함한다. 정답 집합이 충분하면 `c`, 일부만 확인했으면 `p`를 선택한다. 일부만 확인한 경우 Precision·Recall·F1은 미측정이다. 자동 일치는 대소문자·공백·유니코드 정규화만 적용하므로 표현이 다른 동등 사실은 평가자가 검토한다.
 
-개인 정답은 `scope`를 `personal`로 지정한다. `category`는 `name`, `role`, `education`, `career`, `laboratory`, `university`, `interest`, `activity`, `participation`, `email`을 지원한다. 기관 역할 제목은 `roster_role` 또는 `former_roster_role`을 사용한다. 개인 프로필은 검증된 대상 카드와 연결되고 정확한 관측 목록에 포함된 경우에만 리뷰에 표시된다. 학술 이메일은 대상자의 게시 주소만 등록할 수 있으며 `mailto:` 근거는 화면의 가려진 `Href` 번호를 `hrefs`에 입력한다. 예시는 합성 사실이다.
+개인 정답은 `scope`를 `personal`로 지정한다. `category`는 `name`, `role`, `education`, `career`, `laboratory`, `university`, `interest`, `activity`, `participation`, `email`을 지원한다. 기관 역할 제목은 `roster_role` 또는 `former_roster_role`을 사용한다. 검증된 대상 카드의 링크로 확보한 개인 프로필이 리뷰에 표시된다. 학술 이메일은 대상자의 게시 주소만 등록할 수 있으며 `mailto:` 근거는 화면의 가려진 `Href` 번호를 `hrefs`에 입력한다. 예시는 합성 사실이다.
 
 ```json
 {"scope":"personal","category":"education","value":"MSc in computing","page":3,"texts":[12,13],"basis":"검증된 대상 카드가 연결한 프로필의 학력 항목"}
@@ -44,7 +44,7 @@ python -B tests/e2e/live_context_recovery.py --observe --site-url '<승인된 Ma
 
 리뷰 화면은 내부 링크 후보와 요청 여부를 보여 준다. 원문에 사실이 없는 경우(A)와 관련 페이지를 확보하지 못한 경우(B)는 리뷰에서 확인한다. 확보한 사실은 정답의 원문 좌표를 상속 경로(C), 문맥 준비(D), Rule 후보(F), 발행(H)과 대조한다. 메뉴, 외부 기관 정보, 개인 구역은 정답에서 제외한다.
 
-재생은 발행된 Evidence의 원문 일치를 검사한다. 이후 로컬 리뷰에서 개인·기관 Claim과 인용을 각각 확인해 오귀속 Claim 번호를 입력한다. 전부 검토해 오귀속이 없으면 `0`, 검토를 건너뛰면 `p`를 입력한다. 실제 원문과 식별 정보는 로컬 검토 세션의 메모리에만 유지하고 터미널 기록을 외부에 공유하지 않는다. 고정 Snapshot 비교의 측정 범위는 B→C다.
+재생은 발행된 Evidence의 원문 일치를 검사한다. 이후 로컬 리뷰에서 개인·기관 Claim의 유형, 시간, 원문을 확인해 근거가 부족하거나 오귀속된 Claim 번호를 입력한다. 전부 검토해 문제가 없으면 `0`, 검토를 건너뛰면 `p`를 입력한다. 실제 원문과 식별 정보는 로컬 검토 세션의 메모리에만 유지하고 터미널 기록을 외부에 공유하지 않는다. 고정 Snapshot 비교의 측정 범위는 B→C다.
 
 ## 초기 개발 기록 · Git 및 변경 범위
 

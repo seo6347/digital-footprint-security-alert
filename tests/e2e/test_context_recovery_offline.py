@@ -281,7 +281,7 @@ def test_linked_nameless_profile_reaches_service_with_local_evidence(monkeypatch
     assert (career.temporal.kind, career.temporal.start, career.temporal.end) == ("period", "2021", "2023")
 
 
-@pytest.mark.parametrize("contradiction", ["heading", "title", "shared", "membership"])
+@pytest.mark.parametrize("contradiction", ["heading", "title", "shared", "membership", "membership_intro"])
 def test_inheritance_rejects_conflicts_and_shared_profile(monkeypatch, contradiction):
     routes = recovery_site()
     if contradiction == "shared":
@@ -290,11 +290,36 @@ def test_inheritance_rejects_conflicts_and_shared_profile(monkeypatch, contradic
         )
     heading = "Jamie Lee" if contradiction == "heading" else "Profile"
     title = "<title>Jamie Lee</title>" if contradiction == "title" else ""
-    bio = "<h2>Biography</h2><p>I am no longer a member.</p>" if contradiction == "membership" else ""
+    bio = "<p>I am no longer a member.</p>" if contradiction in {"membership", "membership_intro"} else ""
+    if contradiction == "membership":
+        bio = "<h2>Biography</h2>" + bio
     routes[PROFILE] = f'{title}<main><h1>{heading}</h1>{bio}<h2>Education</h2><p>Degree: MSc in computing</p></main>'
     result, _, _ = run_recovery(monkeypatch, routes)
     assert result.context.membership.method == "user_confirmed"
     assert "MSc in computing" not in result.model_dump_json()
+
+
+def test_inherited_heading_does_not_own_a_separately_headed_sibling(monkeypatch):
+    routes = recovery_site()
+    routes[PROFILE] = (
+        '<main><h1>Profile</h1><h2>Education</h2><ul><li>MSc in computing</li></ul>'
+        '<section><h2>What degrees does the department offer?</h2><p>Degree: MSc in botany</p></section></main>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    assert "MSc in computing" in result.model_dump_json()
+    assert "MSc in botany" not in result.model_dump_json()
+
+
+def test_future_position_does_not_publish_as_current_or_erase_the_roster_role(monkeypatch):
+    routes = recovery_site()
+    routes[PROFILE] = (
+        '<main><h1>Profile</h1><section><h2>Biography</h2>'
+        '<p>Position: incoming software engineer</p></section></main>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    assert {value for _, subtype, value, _ in facts(result, "personal") if subtype == "role"} == {
+        "Undergraduate Student",
+    }
 
 
 @pytest.mark.parametrize("main_intro", [False, True])
@@ -346,7 +371,7 @@ def test_directory_distinguishes_explicit_role_joint_and_conflicting_pi(monkeypa
     assert leaders == expected
 
 
-def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(monkeypatch, tmp_path):
+def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(monkeypatch, tmp_path, capsys):
     import live_context_recovery as observation
 
     routes = recovery_site()
@@ -367,6 +392,10 @@ def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(
     )
     profile, = [record.snapshot for record in captured["final"]["store"].sources.values()
                 if record.snapshot.final_url == PROFILE]
+    assert captured["personal_snapshots"] == {profile.snapshot_id}
+    refs = {
+        text.raw_text.casefold(): index for index, text in enumerate(profile.document.texts)
+    }
     gold = {
         ("personal", kind, exposure, None, label, value, None): {
             (profile.snapshot_id, index) for index, text in enumerate(profile.document.texts)
@@ -376,6 +405,16 @@ def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(
             ("extension", None, "education", "msc in computing"), ("taxonomy", "interest", "", "adaptive routing"),
         )
     }
+    commands = iter(["g", "p"])
+    monkeypatch.setattr("builtins.input", lambda _: next(commands))
+    monkeypatch.setattr(observation, "getpass", lambda _: json.dumps(dict(
+        scope="personal", category="education", value="MSc in computing",
+        page=len(captured["final"]["store"].sources), texts=[refs["msc in computing"]],
+        basis="Education heading on the profile linked from the selected card",
+    )))
+    reviewed, complete = observation._review_snapshots(captured)
+    assert "approved target profile" in capsys.readouterr().out
+    assert not complete and reviewed == {key: value for key, value in gold.items() if key[4] == "education"}
     observation._baseline_sources(tmp_path, revision="787bdb0484e1602693cfb9634af3142b6ca8c5d6")
     metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src", personal_gold=gold,
                                    complete=False)
@@ -386,6 +425,7 @@ def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(
     assert metrics["retained_personal_facts"] == metrics["before"]["personal_claims"] == 2
     assert metrics["lost_personal_claim_evidence"] == metrics["lost_organization_claim_evidence"] == 0
     assert metrics["after"]["unverified_evidence"] == 0
+    assert metrics["target_profile_snapshots"] == 1
     assert metrics["both_called_c"]
 
 

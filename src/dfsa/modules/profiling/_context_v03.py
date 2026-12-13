@@ -54,6 +54,7 @@ _DATE = r"[0-9]{4}(?:-[0-9]{1,2}(?:-[0-9]{1,2})?)?"
 _PROFILE_PERIOD = re.compile(rf"(?P<value>.+?) (?:from )?(?P<start>{_DATE})\s*(?:to|[–—-])\s*(?P<end>{_DATE}|present)", re.I)
 _PROFILE_TIME = re.compile(rf"(?P<value>.+?)[ ,]+(?P<marker>since|in) (?P<start>{_DATE})", re.I)
 _ROLE_LABELS = {"role", "position", "job title", "jobtitle", "직책", "직위"}
+_PROSPECTIVE_ROLE = re.compile(r"\b(?:incoming|future|prospective|aspiring|would-be|soon-to-be)\b", re.I)
 _ROLE_TITLE = re.compile(
     r"(?:[\w&-]+ ){0,5}(?:lecturer|engineer|scientist|analyst|associate|manager|designer|candidate|fellow|intern)"
     r"|(?:[\w가-힣-]+ ){0,4}(?:연구원|교수|강사|인턴|엔지니어)", re.I,
@@ -1793,7 +1794,7 @@ def _rule_facts(unit, context):
             yield Fact("activity", statement[1])
         return
 
-    if not unit.past_role_section:
+    if not unit.past_role_section and not _PROSPECTIVE_ROLE.search(text):
         if label in {"role", "position", "jobtitle", "직책"} and _role(_normalize(value)):
             yield Fact("role", _individual_role(value))
         elif _role(_normalize(text)):
@@ -1877,7 +1878,7 @@ def _academic_value(value, context):
 
 
 def _role_value(value):
-    return _role(_normalize(value)) or bool(_ROLE_TITLE.fullmatch(value))
+    return not _PROSPECTIVE_ROLE.search(value) and (_role(_normalize(value)) or bool(_ROLE_TITLE.fullmatch(value)))
 
 
 def _career_value(value, context):
@@ -2057,7 +2058,7 @@ def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
             if unit.scope != "personal" or unit.past_role_section:
                 continue
             match = re.fullmatch(rf"(?:I am|{subject} is) an? (.+)", _defined_value(unit.text), re.I)
-            if match and _role(_normalize(match[1])):
+            if match and _role(_normalize(match[1])) and not _PROSPECTIVE_ROLE.search(match[1]):
                 singular[current_slot].add(_normalize(_individual_role(match[1])))
     conflicts = {slot for slot, values in singular.items() if len(values) > 1}
     leader_slot = ("organization", "lab_lead", None)

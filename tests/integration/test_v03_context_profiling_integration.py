@@ -436,6 +436,18 @@ def test_mock_can_add_a_grounded_fact_without_a_matching_rule_proposal(monkeypat
     assert state.context_diagnostics.omitted["unsupported_candidate"] >= 3
 
 
+def test_mock_cannot_turn_a_future_position_into_a_current_role(monkeypatch):
+    statement = "I am an incoming software engineer."
+
+    def answer(payload):
+        return [proposal(unit, "role", "incoming software engineer") for unit in select(payload, statement)]
+
+    state, _, clock = setup(site(extra=f"<p>{statement}</p>"), gateway=gateway(answer, [], monkeypatch))
+    result = ST3["drive"](state, clock)
+    assert claims(result, "personal") == PERSONAL_CLAIMS
+    assert state.context_diagnostics.omitted["unsupported_candidate"] >= 1
+
+
 @pytest.mark.parametrize("failed", [503, httpx.ReadTimeout("sensitive provider message")])
 def test_gateway_failure_keeps_rule_and_successful_scope(monkeypatch, failed):
     sent = []

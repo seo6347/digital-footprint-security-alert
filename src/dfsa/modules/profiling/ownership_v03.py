@@ -128,7 +128,7 @@ def _inherited_profile_regions(page, link, laboratory_name):
                 excluded.update(tree.descendants[container])
 
     proof = (link.href, *link.origin.member_refs)
-    headings = {unit.block_id for unit in tree.units if tree.blocks[unit.block_id].tag in _HEADINGS}
+    headings = {bid for bid in roots if tree.blocks[bid].tag in _HEADINGS}
     output = []
     for unit in tree.units:
         bid = unit.block_id
@@ -146,14 +146,22 @@ def _inherited_profile_regions(page, link, laboratory_name):
                 output.append(OwnedRegion(page.snapshot.snapshot_id, parent, blocks, (*proof, *heading), (), inherited=True))
                 continue
         sibling = tree.next_siblings.get(bid)
-        while sibling is not None and sibling not in excluded and tree.blocks[sibling].tag not in _HEADINGS:
+        while sibling is not None and sibling not in excluded:
             blocks = frozenset(tree.descendants[sibling])
+            if headings & blocks:
+                break
             if blocks.isdisjoint(excluded) and any(item.block_id in blocks for item in tree.units):
                 output.append(OwnedRegion(page.snapshot.snapshot_id, sibling, blocks, (*proof, *heading), (), inherited=True))
             sibling = tree.next_siblings.get(sibling)
 
     owned_blocks = {bid for region in output for bid in region.blocks}
-    units = (unit for unit in tree.units if unit.block_id in owned_blocks and not page.has_inline_exclusions(unit.indices))
+    first_section = min((bid for bid in headings - excluded if tree.blocks[bid].tag != "h1"), default=len(tree.blocks))
+    intro = {bid for bid in roots - excluded if bid < first_section
+             and tree.blocks[bid].parent_id == scope and tree.blocks[bid].tag == "p"}
+    # The opening can disprove ownership without supplying any publishable facts.
+    attributable = owned_blocks | intro
+    units = (unit for unit in tree.units
+             if unit.block_id in attributable and not page.has_inline_exclusions(unit.indices))
     statements = tuple(statement for statement in _lab_statements(
         page, units, link.origin.names, _normalize(laboratory_name or ""), implicit_owner=True,
     ) if all(page.validate(ref) for ref in statement.refs))

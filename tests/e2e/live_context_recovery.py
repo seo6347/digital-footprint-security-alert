@@ -131,6 +131,7 @@ def _observe(service_type, identity, choose, *, scope, page_urls=()):
     from dfsa.contracts.v03 import ConfirmationResponse, SubjectInput
 
     class ObservedService(service_type):
+        acquired_profile_snapshots = frozenset()
         personal_snapshots = frozenset()
 
         def _publish(self, entry, profiling, report):
@@ -139,18 +140,19 @@ def _observe(service_type, identity, choose, *, scope, page_urls=()):
 
         def _finish(self, entry, exploration, profiling=None, analysis=None, *, errors=()):
             current = entry.profiling.exploration
-            if page_urls and profiling is not None and profiling.context is not None:
+            if profiling is not None and profiling.context is not None and profiling.context.membership.status == "verified":
                 state = entry.profiling
                 pages = state._pages()
                 review = state._review(pages, state._rejected)
                 decision = state._decision(review, pages, None, None)
-                if decision.selected is not None and profiling.context.membership.status == "verified":
+                if decision.selected is not None:
+                    links = tuple(link for link in review.links
+                                  if link.origin.key == decision.selected.key and link.observation.snapshot_id in pages)
+                    self.acquired_profile_snapshots = frozenset(link.observation.snapshot_id for link in links)
                     self.personal_snapshots = frozenset(
-                        link.observation.snapshot_id for link in review.links
-                        if link.origin.key == decision.selected.key
-                        and (link.destination is not None or link.inheritance_snapshots)
-                        and link.observation.snapshot_id in pages
-                        and pages[link.observation.snapshot_id].snapshot.final_url in page_urls
+                        link.observation.snapshot_id for link in links
+                        if (link.destination is not None or link.inheritance_snapshots)
+                        and (not page_urls or pages[link.observation.snapshot_id].snapshot.final_url in page_urls)
                     )
             super()._finish(entry, exploration, profiling, analysis, errors=errors)
             self.observed = current
@@ -189,7 +191,8 @@ def _observe(service_type, identity, choose, *, scope, page_urls=()):
     return dict(
         identity=identity, subject=result.subject, approval=result.approval,
         confirmation=confirmation, final=_checkpoint(service.observed, result.exploration),
-        requests=result.exploration.budget.requests_used, personal_snapshots=service.personal_snapshots,
+        requests=result.exploration.budget.requests_used,
+        acquired_profile_snapshots=service.acquired_profile_snapshots, personal_snapshots=service.personal_snapshots,
     ), result
 
 
@@ -381,6 +384,10 @@ def _metrics(evaluation, requests):
         personal_relations=sum(edge.from_id == context.membership.subject_id for edge in context.relations),
         personal_evidence=len(_personal_evidence(context)),
         organization_relations=sum(edge.from_id == context.membership.laboratory_id for edge in context.relations),
+        pi_claims=sum(getattr(claim.content, "subtype", None) == "lab_lead" for claim in context.claims),
+        led_by_relations=sum(edge.kind == "LED_BY" for edge in context.relations),
+        roster_role_claims=sum(getattr(claim.content, "label", None) in {"Roster role", "Former roster role"}
+                               for claim in context.claims),
         graph_nodes=len(graph.nodes) if graph else 0, graph_edges=len(graph.edges) if graph else 0,
         facts_per_request=sum(facts.values()) / requests if requests else None,
         c_personal_refs=[len(profile.claim_ids), len(profile.relation_ids)] if profile else None,
@@ -497,6 +504,8 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
     before = run(baseline)
     metrics = _comparison_metrics(before, after, observation["requests"], organization_gold, complete,
                                   personal_gold=personal_gold)
+    metrics["target_profile_snapshots"] = len(observation.get("acquired_profile_snapshots", ()))
+    metrics["reviewable_target_profile_snapshots"] = len(observation.get("personal_snapshots", ()))
     if additional is not None:
         _require_same_analysis(additional, revised)
         metrics["additional_improvement"] = _comparison_metrics(
@@ -579,6 +588,7 @@ def _review_snapshots(observation):
         if record.snapshot.snapshot_id in personal
         or (record.snapshot.source_id not in profile_sources and not looks_personal(record.snapshot.final_url))
     ]
+    records.sort(key=lambda record: record.snapshot.snapshot_id in personal)
     pages = [SnapshotEvidence(record.snapshot, verified=record.verified) for record in records]
     gold = {}
 
@@ -705,14 +715,18 @@ def _review_published(context, observation, *, scope="organization"):
     print(f"Review published {scope} claims:")
     for number, claim in enumerate(claims, 1):
         contact = getattr(claim.content, "subtype", None) == "email"
-        print(f"Claim {number}: {'[published subject email]' if contact else repr(claim.content.value)}")
+        classification = getattr(claim.content, "subtype", None) or getattr(claim.content, "label", None)
+        classification = classification or getattr(claim.content, "type", claim.content.kind)
+        temporal = claim.temporal.model_dump_json() if claim.temporal else "unspecified"
+        value = "[published subject email]" if contact else repr(claim.content.value)
+        print(f"Claim {number}: [{classification}] {value} time={temporal}")
         for key in claim.evidence_ids:
             item = evidence[key]
             path = "approved target profile" if item.snapshot_id in observation.get("personal_snapshots", ()) else snapshots[item.snapshot_id]
             quote = "[published subject email]" if contact else repr(item.quote)
             print(f"  {path!r} block {item.block_id} [{item.start}:{item.end}] {quote}")
     while True:
-        reply = input("Enter misattributed claim numbers separated by spaces, 0 for none, or p to skip: ").strip()
+        reply = input("Enter unsupported or misattributed claim numbers, 0 for none, or p to skip: ").strip()
         if reply == "p":
             return None
         if reply == "0":
