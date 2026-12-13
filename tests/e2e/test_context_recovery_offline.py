@@ -371,7 +371,11 @@ def test_directory_distinguishes_explicit_role_joint_and_conflicting_pi(monkeypa
     assert leaders == expected
 
 
-def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("gold_scopes", [(), ("personal",), ("organization",), ("personal", "organization"), None],
+                         ids=["empty-partial", "personal-only", "organization-only", "both", "review-disabled"])
+def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(
+    monkeypatch, tmp_path, capsys, gold_scopes,
+):
     import live_context_recovery as observation
 
     routes = recovery_site()
@@ -405,28 +409,91 @@ def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(
             ("extension", None, "education", "msc in computing"), ("taxonomy", "interest", "", "adaptive routing"),
         )
     }
-    commands = iter(["g", "p"])
-    monkeypatch.setattr("builtins.input", lambda _: next(commands))
-    monkeypatch.setattr(observation, "getpass", lambda _: json.dumps(dict(
-        scope="personal", category="education", value="MSc in computing",
-        page=len(captured["final"]["store"].sources), texts=[refs["msc in computing"]],
-        basis="Education heading on the profile linked from the selected card",
-    )))
-    reviewed, complete = observation._review_snapshots(captured)
-    assert "approved target profile" in capsys.readouterr().out
-    assert not complete and reviewed == {key: value for key, value in gold.items() if key[4] == "education"}
+    if gold_scopes in {(), ("personal",)}:
+        commands = iter(["g", "p"] if gold_scopes else ["p"])
+        monkeypatch.setattr("builtins.input", lambda _: next(commands))
+        monkeypatch.setattr(observation, "getpass", lambda _: json.dumps(dict(
+            scope="personal", category="education", value="MSc in computing",
+            page=len(captured["final"]["store"].sources), texts=[refs["msc in computing"]],
+            basis="Education heading on the profile linked from the selected card",
+        )))
+        reviewed, complete = observation._review_snapshots(captured)
+        assert "approved target profile" in capsys.readouterr().out
+        assert not complete
+        assert reviewed == ({key: value for key, value in gold.items() if key[4] == "education"} if gold_scopes else {})
+    about, = [record.snapshot for record in captured["final"]["store"].sources.values()
+              if record.snapshot.final_url == ABOUT]
+    organization_gold = {("organization", "taxonomy", "identity", "name", "", "civic systems lab", None): {
+        (about.snapshot_id, index) for index, text in enumerate(about.document.texts)
+        if "Civic Systems Lab" in text.raw_text
+    }}
     observation._baseline_sources(tmp_path, revision="787bdb0484e1602693cfb9634af3142b6ca8c5d6")
-    metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src", personal_gold=gold,
-                                   complete=False)
-    assert metrics["before"]["personal_gold_matches"] == 0
-    assert metrics["before"]["personal_gold_omissions"] == {"C_personal_ownership": 2}
-    assert metrics["after"]["personal_gold_matches"] == 2
+    scopes = gold_scopes or ()
+    metrics = observation._compare(
+        captured, result, tmp_path / "src", observation.ROOT / "src",
+        personal_gold=gold if "personal" in scopes else ({} if gold_scopes is not None else None),
+        organization_gold=organization_gold if "organization" in scopes else ({} if gold_scopes is not None else None),
+        complete=bool(scopes),
+    )
+    if "personal" in scopes:
+        assert metrics["before"]["personal_gold_matches"] == 0
+        assert metrics["before"]["personal_gold_omissions"] == {"C_personal_ownership": 2}
+        assert metrics["after"]["personal_gold_matches"] == 2
+    if "organization" in scopes:
+        assert metrics["after"]["gold_matches"] == 1
+    for scope in {"personal", "organization"} - set(scopes):
+        assert all(metrics["after"][f"{scope}_{score}"] is None for score in ("precision", "recall", "f1"))
+        prefix = "personal_" if scope == "personal" else ""
+        assert f"{prefix}gold_omissions" not in metrics["after"]
     assert metrics["added_personal_facts"] == 2
     assert metrics["retained_personal_facts"] == metrics["before"]["personal_claims"] == 2
     assert metrics["lost_personal_claim_evidence"] == metrics["lost_organization_claim_evidence"] == 0
     assert metrics["after"]["unverified_evidence"] == 0
     assert metrics["target_profile_snapshots"] == 1
     assert metrics["both_called_c"]
+
+
+@pytest.mark.parametrize(("mode", "observed", "acquired", "hold"), [
+    ("no-link", False, False, "link_no_recognized_target_card_link"),
+    ("missing", True, False, "exploration_snapshot_not_acquired"),
+    ("other-owner", True, True, "ownership_direct_or_inherited_proof_missing"),
+    ("no-region", True, True, "ownership_no_validated_region"),
+])
+def test_observation_reports_profile_holds_without_listing_unowned_pages(
+    monkeypatch, capsys, mode, observed, acquired, hold,
+):
+    import live_context_recovery as observation
+
+    routes = recovery_site()
+    if mode == "no-link":
+        routes[PEOPLE] = routes[PEOPLE].replace(f'<a href="{PROFILE}">Alex Kim</a>', "<h3>Alex Kim</h3>")
+    elif mode == "missing":
+        routes[PROFILE] = {"code": 404, "body": b"missing"}
+    else:
+        heading = "Jamie Lee" if mode == "other-owner" else "Profile"
+        routes[PROFILE] = f"<main><h1>{heading}</h1><p>unreviewable profile text</p></main>"
+    _, wire, clock = ST5["setup"](routes)
+
+    class OfflineService(orchestrator_v03.OrchestratorV03):
+        def __init__(self, **kwargs):
+            super().__init__(network_factory=lambda: wire, clock=clock, wall_clock=clock.utc, wait=clock.wait, **kwargs)
+
+    monkeypatch.setattr(observation, "sleep", clock.wait)
+    identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
+    captured, result = observation._observe(
+        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id), scope=MAIN,
+    )
+    assert result.context.membership.status == "verified"
+    assert captured["profile_summary"] == dict(
+        target_profile_link_observed=observed, target_profile_link_count=int(observed),
+        target_profile_snapshot_acquired=acquired, target_profile_snapshots=int(acquired),
+        reviewable_target_profile_snapshots=0, profile_review_holds={hold: 1},
+    )
+    monkeypatch.setattr("builtins.input", lambda _: "p")
+    assert observation._review_snapshots(captured) == ({}, False)
+    listing = capsys.readouterr().out
+    assert "approved target profile" not in listing
+    assert PROFILE not in listing
 
 
 @pytest.mark.parametrize("rendered", [False, True])

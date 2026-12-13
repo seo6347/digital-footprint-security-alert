@@ -40,7 +40,7 @@ python -B tests/e2e/live_context_recovery.py --observe --site-url '<승인된 Ma
 {"scope":"personal","category":"education","value":"MSc in computing","page":3,"texts":[12,13],"basis":"검증된 대상 카드가 연결한 프로필의 학력 항목"}
 ```
 
-개인·기관의 정답 수, 정밀도·복구율, 오귀속과 기준선 Claim별 근거 손실을 따로 검토한다. 원문에 없는 사실, 관측 범위 밖의 페이지, 아직 완료되지 않은 정답 집합은 집계와 함께 기록한다. 이 실행기의 관측과 재생은 Rule-only이며, v0.2/v0.3 독립 비교와 실제 Hybrid 성능 측정은 별도 후속 평가다.
+원문 검토 전에 `Profile review summary`에서 대상 카드의 프로필 링크 관측 여부, Snapshot 확보 여부, 검토 가능 개수와 보류 사유를 확인한다. `profile_review_holds`는 링크·탐색·Ownership·검토 단계의 보류를 집계한다. 개인·기관의 정답 수, 정밀도·복구율, 오귀속과 기준선 Claim별 근거 손실을 따로 검토한다. 정답을 등록하지 않은 범위의 Precision·Recall·F1은 미측정으로 남는다. 이 실행기의 관측과 재생은 Rule-only이며, v0.2/v0.3 독립 비교와 실제 Hybrid 성능 측정은 별도 후속 평가다.
 
 리뷰 화면은 내부 링크 후보와 요청 여부를 보여 준다. 원문에 사실이 없는 경우(A)와 관련 페이지를 확보하지 못한 경우(B)는 리뷰에서 확인한다. 확보한 사실은 정답의 원문 좌표를 상속 경로(C), 문맥 준비(D), Rule 후보(F), 발행(H)과 대조한다. 메뉴, 외부 기관 정보, 개인 구역은 정답에서 제외한다.
 

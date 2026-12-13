@@ -127,33 +127,81 @@ def _limited_observation(scope, page_urls):
     ))
 
 
+def _profile_review(state, context, page_urls):
+    from dfsa.modules.explorer.runner_v03 import LinkRef
+    from dfsa.modules.profiling.membership_v03 import _profile_hrefs
+
+    acquired, reviewable = set(), set()
+    reasons = Counter()
+    observed = ()
+    if context is not None and context.membership.status == "verified":
+        pages = state._pages()
+        review = state._review(pages, state._rejected)
+        selected = state._decision(review, pages, None, None).selected
+        if selected is not None:
+            origin = selected.region
+            page = pages[origin.key[0]]
+            has_base = re.search(r"<base\b", page.document.html_text, re.I) is not None
+            observed = tuple(LinkRef(origin.key[0], index) for index, _ in _profile_hrefs(page, origin, has_base))
+            owned = {item.snapshot_id for item in context.ownerships}
+            sources = state.exploration.documents.sources
+            for ref in observed:
+                links = [link for link in review.links if link.origin.key == selected.key and link.ref == ref]
+                key = state.exploration.link_destination_key(ref)
+                record = sources.get(key[1]) if key and key[0] == "source" else None
+                if record is None:
+                    if not links or any(link.observation.context_unavailable for link in links):
+                        reasons["exploration_link_context_unavailable"] += 1
+                    else:
+                        reasons["exploration_snapshot_not_acquired"] += 1
+                    continue
+                snapshot = record.snapshot
+                sid = snapshot.snapshot_id
+                acquired.add(sid)
+                bound = [link for link in links if link.observation.snapshot_id == sid]
+                if not bound:
+                    reasons["ownership_destination_not_bound"] += 1
+                elif any(link.owner_conflict for link in bound):
+                    reasons["ownership_conflicting_owner"] += 1
+                elif not any(link.reviewable_destination for link in bound):
+                    reasons["ownership_nonunique_incoming_card"] += 1
+                elif not any((link.destination is not None and link.destination.key[0] == sid)
+                             or sid in link.inheritance_snapshots for link in bound):
+                    reasons["ownership_direct_or_inherited_proof_missing"] += 1
+                elif sid not in owned:
+                    reasons["ownership_no_validated_region"] += 1
+                elif page_urls and snapshot.final_url not in page_urls:
+                    reasons["review_destination_outside_page_list"] += 1
+                else:
+                    reviewable.add(sid)
+            if not observed:
+                reasons["link_no_recognized_target_card_link"] += 1
+        else:
+            reasons["membership_no_verified_target_card"] += 1
+    else:
+        reasons["membership_no_verified_target_card"] += 1
+    return frozenset(acquired), frozenset(reviewable), dict(
+        target_profile_link_observed=bool(observed),
+        target_profile_link_count=len(observed),
+        target_profile_snapshot_acquired=bool(acquired),
+        target_profile_snapshots=len(acquired),
+        reviewable_target_profile_snapshots=len(reviewable),
+        profile_review_holds=dict(reasons),
+    )
+
+
 def _observe(service_type, identity, choose, *, scope, page_urls=()):
     from dfsa.contracts.v03 import ConfirmationResponse, SubjectInput
 
     class ObservedService(service_type):
-        acquired_profile_snapshots = frozenset()
-        personal_snapshots = frozenset()
-
         def _publish(self, entry, profiling, report):
             super()._publish(entry, profiling, report)
             self.observed = entry.profiling.exploration
 
         def _finish(self, entry, exploration, profiling=None, analysis=None, *, errors=()):
             current = entry.profiling.exploration
-            if profiling is not None and profiling.context is not None and profiling.context.membership.status == "verified":
-                state = entry.profiling
-                pages = state._pages()
-                review = state._review(pages, state._rejected)
-                decision = state._decision(review, pages, None, None)
-                if decision.selected is not None:
-                    links = tuple(link for link in review.links
-                                  if link.origin.key == decision.selected.key and link.observation.snapshot_id in pages)
-                    self.acquired_profile_snapshots = frozenset(link.observation.snapshot_id for link in links)
-                    self.personal_snapshots = frozenset(
-                        link.observation.snapshot_id for link in links
-                        if (link.destination is not None or link.inheritance_snapshots)
-                        and (not page_urls or pages[link.observation.snapshot_id].snapshot.final_url in page_urls)
-                    )
+            self.profile_review = _profile_review(entry.profiling, None if profiling is None else profiling.context,
+                                                  page_urls)
             super()._finish(entry, exploration, profiling, analysis, errors=errors)
             self.observed = current
 
@@ -188,11 +236,12 @@ def _observe(service_type, identity, choose, *, scope, page_urls=()):
     result = view.state.result
     if result is None or result.exploration is None:
         raise ValueError("Observation did not produce an exploration boundary")
+    acquired, reviewable, profile_summary = service.profile_review
     return dict(
         identity=identity, subject=result.subject, approval=result.approval,
         confirmation=confirmation, final=_checkpoint(service.observed, result.exploration),
         requests=result.exploration.budget.requests_used,
-        acquired_profile_snapshots=service.acquired_profile_snapshots, personal_snapshots=service.personal_snapshots,
+        acquired_profile_snapshots=acquired, personal_snapshots=reviewable, profile_summary=profile_summary,
     ), result
 
 
@@ -470,14 +519,18 @@ def _require_same_analysis(baseline, revised):
         raise ValueError("Fixed-document comparison requires the same Module C sources")
 
 
+def _has_evidence_gold(gold):
+    return isinstance(gold, dict) and bool(gold)
+
+
 def _compare(observation, live_result, baseline, revised, *, organization_gold=None, complete=True,
              personal_gold=None, additional=None, review_published=None, review_personal=None):
     from dfsa.contracts.v03 import DFSAResult
 
     DFSAResult.model_validate_json(live_result.model_dump_json())
     _require_same_analysis(baseline, revised)
-    review = isinstance(organization_gold, dict) and bool(organization_gold)
-    captured = pickle.dumps({**observation, "review": review or bool(personal_gold)})
+    review = _has_evidence_gold(organization_gold) or _has_evidence_gold(personal_gold)
+    captured = pickle.dumps({**observation, "review": review})
 
     def run(source):
         # The worker only unpickles a checkpoint created in this process and
@@ -504,8 +557,7 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
     before = run(baseline)
     metrics = _comparison_metrics(before, after, observation["requests"], organization_gold, complete,
                                   personal_gold=personal_gold)
-    metrics["target_profile_snapshots"] = len(observation.get("acquired_profile_snapshots", ()))
-    metrics["reviewable_target_profile_snapshots"] = len(observation.get("personal_snapshots", ()))
+    metrics.update(observation["profile_summary"])
     if additional is not None:
         _require_same_analysis(additional, revised)
         metrics["additional_improvement"] = _comparison_metrics(
@@ -524,7 +576,7 @@ def _comparison_metrics(before, after, requests, organization_gold, complete, *,
     for metrics, facts, evaluation in ((previous, old, before), (revised_metrics, new, after)):
         for scope, gold in (("organization", organization_gold), ("personal", personal_gold)):
             candidates = {fact for fact in facts if fact[0] == scope}
-            matches = len(candidates.intersection(gold)) if gold is not None else None
+            matches = len(candidates.intersection(gold)) if gold else None
             precision = matches / len(candidates) if complete and matches is not None and candidates else None
             recall = matches / len(gold) if complete and matches is not None and gold else None
             f1 = None
@@ -538,7 +590,7 @@ def _comparison_metrics(before, after, requests, organization_gold, complete, *,
             prefix = "" if scope == "organization" else "personal_"
             metrics[f"{prefix}gold_matches"] = matches
             metrics[f"{scope}_gold_size"] = len(gold) if gold is not None else None
-            if isinstance(gold, dict):
+            if _has_evidence_gold(gold) and evaluation[-1] is not None:
                 cases = _gold_diagnostics(gold, facts, evaluation[-1], scope)
                 metrics[f"{prefix}gold_omissions"] = dict(Counter(cases.values()))
                 metrics[f"{prefix}gold_omissions_by_row"] = cases
@@ -583,10 +635,12 @@ def _review_snapshots(observation):
         frontier.visible_alias(link.url) for links in frontier._links.values() for link in links
         if "profile" in link.classification.roles
     }
+    acquired = observation.get("acquired_profile_snapshots", frozenset())
     records = [
         record for record in final["store"].sources.values()
         if record.snapshot.snapshot_id in personal
-        or (record.snapshot.source_id not in profile_sources and not looks_personal(record.snapshot.final_url))
+        or (record.snapshot.snapshot_id not in acquired and record.snapshot.source_id not in profile_sources
+            and not looks_personal(record.snapshot.final_url))
     ]
     records.sort(key=lambda record: record.snapshot.snapshot_id in personal)
     pages = [SnapshotEvidence(record.snapshot, verified=record.verified) for record in records]
@@ -793,6 +847,8 @@ def main():
             observation, result = _observe(
                 orchestrator_v03.OrchestratorV03, identity, choose, scope=options.site_url, page_urls=options.page_url,
             )
+            print("Profile review summary", json.dumps(observation["profile_summary"], ensure_ascii=False),
+                  file=sys.stderr)
             gold, complete = _review_snapshots(observation) if options.review_snapshots else (None, False)
             organization_gold = None if gold is None else {key: refs for key, refs in gold.items() if key[0] == "organization"}
             personal_gold = None if gold is None else {key: refs for key, refs in gold.items() if key[0] == "personal"}
