@@ -102,7 +102,7 @@ class SerpApiProvider:
         params = {
     "engine": "google",
     "q": query,
-    "api_key": self.api_key,
+    "api_key": self._api_key,
     "google_domain": "google.co.kr",
     "gl": "kr",
     "hl": "ko",

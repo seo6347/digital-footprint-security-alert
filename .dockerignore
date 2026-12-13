@@ -1,0 +1,44 @@
+# Git & VCS
+.git
+.gitignore
+.gitattributes
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+*.venv
+conda/
+
+# Node / frontend build artifacts (if any)
+node_modules/
+dist/
+build/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local data, logs & temporary artifacts
+*.log
+*.sqlite
+*.sqlite3
+*.db
+tmp/
+temp/

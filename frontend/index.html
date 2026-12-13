@@ -15,54 +15,46 @@
 			--sea: #227d94;
 			--radius: 20px
 		}
-		/* 1. 상하좌우 회색 포인트 테두리 공통 클래스 */
-/* 1. 상하좌우 회색 포인트 테두리 공통 클래스 */
-/* 1. 공통 구조 설정 */
 
+		.btn {
+			padding: 12px 28px;
+			border-radius: 999px;
+			background: #f28a3b;
+			color: #ffffff;
+			font-weight: 750;
+			border: none !important;
+			cursor: pointer;
+			transition: background-color 0.2s, transform 0.1s;
+		}
 
-/* 3. 버튼 테두리 이미지 설정 */
+		.btn:hover {
+			background: #e0792a;
+		}
 
-/* 버튼 배경을 주황색으로 설정 */
-.btn {
-	padding: 12px 28px;
-	border-radius: 999px;       /* 알약 형태 모서리 */
-	background: #f28a3b;        /* 주황색 배경 */
-	color: #ffffff;             /* 글자색 흰색 */
-	font-weight: 750;
-	border: none !important;    /* 기존 테두리 제거 */
-	cursor: pointer;
-	transition: background-color 0.2s, transform 0.1s;
-}
+		.btn:active {
+			transform: scale(0.98);
+		}
 
-/* 마우스 올렸을 때 조금 더 짙은 주황색 효과 */
-.btn:hover {
-	background: #e0792a;
-}
-
-/* 버튼 클릭할 때 누르는 효과 */
-.btn:active {
-	transform: scale(0.98);
-}
-
+		.btn.sm {
+			padding: 8px 16px;
+			font-size: 13px;
+		}
 
 		* {
 			box-sizing: border-box
 		}
 
-
-body {
-	color: var(--ink);
-	font-family: system-ui, 'Apple SD Gothic Neo', 'Nanum Gothic', sans-serif;
-	line-height: 1.6;
-	min-height: 100vh;
-
-	/* 배경 이미지 스크롤 설정 */
-	background-image: url('./background.png');
-	background-size: 100% auto;     /* 가로에 맞추고 세로는 원본 비율 유지 */
-	background-position: top center; /* 위쪽(상단)부터 이미지 배치 */
-	background-repeat: no-repeat;
-	background-attachment: scroll;   /* 스크롤할 때 배경도 함께 이동 */
-}
+		body {
+			color: var(--ink);
+			font-family: system-ui, 'Apple SD Gothic Neo', 'Nanum Gothic', sans-serif;
+			line-height: 1.6;
+			min-height: 100vh;
+			background-image: url('./background.png');
+			background-size: 100% auto;
+			background-position: top center;
+			background-repeat: no-repeat;
+			background-attachment: scroll;
+		}
 
 		button,
 		input {
@@ -100,29 +92,27 @@ body {
 			border-bottom: none
 		}
 
-/* 헤더 전체 컨테이너 기준점 설정 */
-header .wrap {
-	height: 100%;
-	display: flex;
-	align-items: center;
-	justify-content: flex-end; /* 내비게이션 버튼을 우측 끝으로 이동 */
-	position: relative;        /* 로고 중앙 배치의 기준점이 됨 */
-}
+		header .wrap {
+			height: 100%;
+			display: flex;
+			align-items: center;
+			justify-content: flex-end;
+			position: relative;
+		}
 
-/* 로고 & 제목 브랜드 영역 중앙 고정 */
-.brand {
-	position: absolute;
-	left: 50%;
-	transform: translateX(-50%); /* 정확한 가로 중앙 정렬 */
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	border: 0;
-	background: none;
-	color: var(--ink);
-	padding: 0;
-	text-align: left;
-}
+		.brand {
+			position: absolute;
+			left: 50%;
+			transform: translateX(-50%);
+			display: flex;
+			align-items: center;
+			gap: 12px;
+			border: 0;
+			background: none;
+			color: var(--ink);
+			padding: 0;
+			text-align: left;
+		}
 
 		.brand strong {
 			font-size: 26px;
@@ -135,28 +125,16 @@ header .wrap {
 			letter-spacing: 1.5px
 		}
 
-		.brand-icon {
-			background: var(--sea);
-			color: white;
-			width: 43px;
-			height: 43px;
-			border-radius: 15px;
-			display: grid;
-			place-items: center;
-			font-size: 25px
-		}
-
 		.nav {
 			display: flex;
 			align-items: center;
 			gap: 20px
 		}
 
-		
-
 		.btn.secondary {
 			background: white;
-			border: 1px solid var(--line)
+			border: 1px solid var(--line);
+			color: #193846;
 		}
 
 		.textbtn {
@@ -167,7 +145,7 @@ header .wrap {
 		.tag {
 			display: inline-block;
 			border-radius: 7px;
-			padding: 3px 99px;
+			padding: 3px 16px;
 			background: #e5f3f6;
 			color: #19586a;
 			font-size: 12px;
@@ -222,51 +200,41 @@ header .wrap {
 			color: var(--muted)
 		}
 
-		/* 버튼 (알약 형태) */
-.btn {
-  padding: 12px 28px;
-  border-radius: 999px; /* 모서리를 둥글게 */
-  background: var(--orange);
-  color: var(--ink);
-  font-weight: 750;
-}
+		.card {
+			background: rgba(255, 255, 255, 0.15);
+			backdrop-filter: blur(12px);
+			-webkit-backdrop-filter: blur(12px);
+			border-radius: 24px;
+			padding: 26px;
+			color: #ffffff;
+			border: 1px solid rgba(255, 255, 255, 0.25);
+			box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+		}
 
-/* 카드 (모서리가 살짝 둥근 사각형) */
-.card {
-	background: rgba(255, 255, 255, 0.15); /* 반투명 흰색 */
-	backdrop-filter: blur(12px);            /* 뒤 배경 은은하게 흐림 처리 */
-	-webkit-backdrop-filter: blur(12px);
-	border-radius: 24px;
-	padding: 26px;
-	color: #ffffff;
-	border: 1px solid rgba(255, 255, 255, 0.25);
-	box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
-}
+		.exposure-card,
+		.path,
+		.subject,
+		.candidate-item {
+			background: rgba(255, 255, 255, 0.1) !important;
+			color: #ffffff !important;
+			border: 1px solid rgba(255, 255, 255, 0.2);
+		}
 
-.exposure-card,
-.path,
-.subject {
-	background: rgba(255, 255, 255, 0.1) !important;
-	color: #ffffff !important;
-	border: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-.card .sub, 
-.card .muted, 
-.card .form-help {
-	color: rgba(255, 255, 255, 0.85);
-}
+		.card .sub,
+		.card .muted,
+		.card .form-help {
+			color: rgba(255, 255, 255, 0.85);
+		}
 
 		.hero {
-	display: flex;
-	justify-content: flex-end; /* 전체 영역을 오른쪽으로 배치 */
-	padding: 45px 0 65px;
-}
+			display: flex;
+			justify-content: flex-end;
+			padding: 45px 0 65px;
+		}
 
-/* (선택) 글 영역 폭을 너무 넓지 않게 제한할 경우 */
-.hero > div {
-	max-width: 550px;
-}
+		.hero > div {
+			max-width: 550px;
+		}
 
 		.hero h1 {
 			font-size: 52px
@@ -282,122 +250,6 @@ header .wrap {
 			color: var(--sea);
 			font-weight: 750;
 			margin-bottom: 18px
-		}
-
-		.ocean {
-			position: relative;
-			min-height: 340px;
-			overflow: hidden;
-			background: linear-gradient(#d9eff8 0 42%, #b9e0ed 42% 65%, #92ccdc 65%);
-			border: 8px solid white;
-			border-radius: 42% 42% 25px 25px;
-			box-shadow: 0 18px 40px #227d9410
-		}
-
-		.cat {
-			position: absolute;
-			right: 50px;
-			top: 43px;
-			width: 66px;
-			height: 62px;
-			background: #253d4b;
-			border-radius: 40%
-		}
-
-		.cat:before,
-		.cat:after {
-			content: '';
-			position: absolute;
-			top: -18px;
-			border-left: 17px solid transparent;
-			border-right: 17px solid transparent;
-			border-bottom: 30px solid #253d4b
-		}
-
-		.cat:before {
-			left: 0
-		}
-
-		.cat:after {
-			right: 0
-		}
-
-		.eyes {
-			position: absolute;
-			top: 20px;
-			left: 14px;
-			color: #ffe1a4;
-			letter-spacing: 12px;
-			font-weight: 900
-		}
-
-		.fish {
-			position: absolute;
-			width: 78px;
-			height: 47px;
-			border-radius: 50%;
-			background: #fff0c7;
-			left: 28%;
-			top: 62%;
-			transform: rotate(-8deg)
-		}
-
-		.fish:before {
-			content: '';
-			position: absolute;
-			left: -22px;
-			top: 7px;
-			border-top: 17px solid transparent;
-			border-bottom: 17px solid transparent;
-			border-left: 27px solid #f28a3b
-		}
-
-		.fish:after {
-			content: '';
-			position: absolute;
-			right: 16px;
-			top: 13px;
-			width: 6px;
-			height: 6px;
-			background: var(--ink);
-			border-radius: 50%
-		}
-
-		.bubble {
-			position: absolute;
-			border: 2px solid #ffffffa8;
-			border-radius: 50%;
-			width: 17px;
-			height: 17px;
-			top: 58%;
-			left: 67%
-		}
-
-		.bubble.two {
-			width: 9px;
-			height: 9px;
-			top: 49%;
-			left: 72%
-		}
-
-		.sea-label {
-			position: absolute;
-			background: #ffffffed;
-			border: 1px solid #fff;
-			border-radius: 10px;
-			padding: 7px 13px;
-			font-size: 12px;
-			box-shadow: 0 5px 15px #183b4e0a
-		}
-
-		.sea-label.one {
-			left: 22px;
-			top: 36%
-		}
-
-		.sea-label.two {
-			right: 19px;
-			bottom: 33px
 		}
 
 		.steps-grid {
@@ -465,17 +317,12 @@ header .wrap {
 			margin-top: 4px
 		}
 
-		.stat strong small {
-			font-size: 14px;
-			font-weight: 500;
-			margin-left: 5px
-		}
-
 		.tabs {
 			display: flex;
 			border-bottom: 1px solid #cbdfe8;
-			gap: 28px;
-			margin-bottom: 26px
+			gap: 24px;
+			margin-bottom: 26px;
+			flex-wrap: wrap;
 		}
 
 		.tab {
@@ -502,16 +349,16 @@ header .wrap {
 			gap: 22px;
 			align-items: start
 		}
-		/* 제목 및 주요 텍스트 요소만 흰색 바탕 + 검은색 테두리 적용 */
-h1, h2, h3, .eyebrow {
-	color: #ffffff !important;
-	-webkit-text-stroke: 1.2px #000000;
-	text-shadow: 
-		-1px -1px 0 #000,  
-		 1px -1px 0 #000,
-		-1px  1px 0 #000,
-		 1px  1px 0 #000;
-}
+
+		h1, h2, h3, .eyebrow {
+			color: #ffffff !important;
+			-webkit-text-stroke: 0;
+			text-shadow:
+				-1px -1px 0 #000,
+				 1px -1px 0 #000,
+				-1px  1px 0 #000,
+				 1px  1px 0 #000;
+		}
 
 		.path {
 			display: block;
@@ -573,6 +420,7 @@ h1, h2, h3, .eyebrow {
 			border-radius: 9px;
 			padding: 7px 10px;
 			background: #f7fbfd;
+			color: #193846;
 			font-size: 12px
 		}
 
@@ -583,11 +431,13 @@ h1, h2, h3, .eyebrow {
 
 		.destination {
 			background: #eaf5f8;
+			color: #193846;
 			padding: 12px;
 			border-radius: 12px;
 			font-size: 13px;
-			max-width: 150px;
-			font-weight: 700
+			max-width: 180px;
+			font-weight: 700;
+			overflow-wrap: anywhere;
 		}
 
 		.detail {
@@ -642,7 +492,30 @@ h1, h2, h3, .eyebrow {
 		}
 
 		.exposure-card small {
-			color: var(--sea)
+			color: #a8e6f5
+		}
+
+		.context-split {
+			display: grid;
+			grid-template-columns: repeat(2, 1fr);
+			gap: 20px;
+		}
+
+		.context-list {
+			list-style: none;
+			padding: 0;
+			margin: 14px 0 0;
+			display: flex;
+			flex-direction: column;
+			gap: 10px;
+		}
+
+		.context-list li {
+			background: rgba(255, 255, 255, 0.12);
+			border: 1px solid rgba(255, 255, 255, 0.22);
+			border-radius: 12px;
+			padding: 12px 14px;
+			font-size: 14px;
 		}
 
 		.recommendations {
@@ -658,7 +531,7 @@ h1, h2, h3, .eyebrow {
 		}
 
 		.form-card {
-			max-width: 530px;
+			max-width: 580px;
 			margin: 20px auto
 		}
 
@@ -683,10 +556,57 @@ h1, h2, h3, .eyebrow {
 			border-radius: 11px;
 			background: #fbfdfe;
 			padding: 13px;
-			color: var(--ink)
+			color: #193846
 		}
 
-		.form-card .btn {
+		.email-row,
+		.url-row {
+			display: flex;
+			gap: 8px;
+			margin-bottom: 8px;
+		}
+
+		.email-row input,
+		.url-row input {
+			flex: 1;
+		}
+
+		.remove-btn {
+			background: rgba(255, 255, 255, 0.25);
+			color: #ffffff;
+			border-radius: 10px;
+			padding: 0 14px;
+			font-size: 13px;
+			font-weight: 700;
+		}
+
+		.candidate-list {
+			display: flex;
+			flex-direction: column;
+			gap: 12px;
+			margin: 18px 0;
+		}
+
+		.candidate-item {
+			display: flex;
+			align-items: flex-start;
+			gap: 12px;
+			padding: 14px 16px;
+			border-radius: 14px;
+		}
+
+		.candidate-item input[type="checkbox"] {
+			margin-top: 5px;
+			width: 18px;
+			height: 18px;
+		}
+
+		.candidate-url {
+			font-weight: 700;
+			word-break: break-all;
+		}
+
+		.form-card .btn.submit-full {
 			width: 100%
 		}
 
@@ -750,6 +670,16 @@ h1, h2, h3, .eyebrow {
 			margin-top: 12px
 		}
 
+		.limitations-box {
+			margin-top: 26px;
+		}
+
+		.limitations-box ul {
+			margin: 10px 0 0;
+			padding-left: 20px;
+			font-size: 14px;
+		}
+
 		.demo-controls {
 			display: flex;
 			align-items: center;
@@ -763,7 +693,7 @@ h1, h2, h3, .eyebrow {
 		.demo-controls button {
 			background: white;
 			border: 1px solid var(--line);
-			color: var(--muted);
+			color: #193846;
 			border-radius: 7px;
 			padding: 5px 9px;
 			font-size: 11px
@@ -771,7 +701,8 @@ h1, h2, h3, .eyebrow {
 
 		.demo-controls button.active {
 			border-color: var(--sea);
-			color: var(--sea)
+			color: var(--sea);
+			font-weight: 700;
 		}
 
 		footer {
@@ -792,7 +723,8 @@ h1, h2, h3, .eyebrow {
 			border-radius: 20px;
 			padding: 28px;
 			width: min(600px, calc(100% - 32px));
-			color: var(--ink);
+			color: #193846;
+			background: #ffffff;
 			max-height: 85vh
 		}
 
@@ -811,7 +743,7 @@ h1, h2, h3, .eyebrow {
 			background: #edf5f8;
 			border-radius: 8px;
 			padding: 7px 12px;
-			color: var(--ink)
+			color: #193846
 		}
 
 		.evidence {
@@ -858,11 +790,8 @@ h1, h2, h3, .eyebrow {
 				font-size: 39px
 			}
 
-			.ocean {
-				min-height: 300px
-			}
-
-			.result-grid {
+			.result-grid,
+			.context-split {
 				grid-template-columns: 1fr
 			}
 
@@ -912,17 +841,8 @@ h1, h2, h3, .eyebrow {
 				font-size: 8px
 			}
 
-			.brand-icon {
-				width: 36px;
-				height: 36px
-			}
-
 			.nav {
 				gap: 8px
-			}
-
-			.nav .textbtn {
-				display: none
 			}
 
 			.btn {
@@ -938,7 +858,6 @@ h1, h2, h3, .eyebrow {
 			}
 
 			.hero {
-				grid-template-columns: 1.1fr;
 				padding: 20px 0 35px
 			}
 
@@ -946,16 +865,12 @@ h1, h2, h3, .eyebrow {
 				font-size: 38px
 			}
 
-			.ocean {
-				min-height: 270px
-			}
-
 			.stats {
 				grid-template-columns: repeat(2, 1fr)
 			}
 
 			.tabs {
-				gap: 20px
+				gap: 16px
 			}
 
 			.tab {
@@ -1001,43 +916,14 @@ h1, h2, h3, .eyebrow {
 			max-height: none;
 			object-fit: contain;
 		}
-
-		@media (max-width: 600px) {
-			.brand-logo {
-				height: 50px;
-				max-width: 50px;
-			}
-		}
-
-		.beach-cat {
-			position: absolute;
-			/* 스크롤을 내려도 왼쪽 위 모래사장에 고정 */
-			top: 20px;
-			/* 위쪽 여백 */
-			left: 40px;
-			/* 왼쪽 여백 */
-			width: 220px;
-			/* 원하는 전체 크기는 width 값으로만 조절 (예: 180px) */
-			height: auto;
-			/* 비율에 맞게 고정되도록 auto로 변경 */
-			z-index: 999;
-			/* 배경 및 헤더 위에 얹어지도록 설정 */
-			pointer-events: none;
-			/* 고양이 클릭 시 뒤쪽 버튼/링크 클릭을 방해하지 않음 */
-		}
-
-	
-		
 	</style>
 </head>
 
 <body>
-	
 	<header>
 		<div class="wrap">
 			<button class="brand" data-go="home" aria-label="낚이지마! 홈">
 				<img src="./logo.png" alt="" class="brand-logo">
-
 				<span>
 					<strong>낚이지마!</strong>
 					<small>DON'T BE PHISHED</small>
@@ -1056,87 +942,127 @@ h1, h2, h3, .eyebrow {
 					<div class="eyebrow">A LITTLE MORE AWARE. A LITTLE SAFER.</div>
 					<h1 style="margin-top:18px">
 						내 공개 정보가<br>
-						누군가의 미끼가<br>되지 않도록.</h1>
+						누군가의 미끼가<br>
+						되지 않도록.</h1>
 					<p class="muted">
-						인터넷에 공개된 내 정보를 살펴보고,<br>정보의 연결이 만드는 잠재적 사칭 위험을 확인하세요.</p>
+						인터넷에 공개된 내 소속과 문맥 정보를 살펴보고,<br>정보의 연결이 만드는 잠재적 사칭 위험을 확인하세요.</p>
 					<button class="btn" data-go="input">내 공개 정보 확인하기 →</button>
-					<p class="form-help" style="margin-top:14px">대학교 연구실 구성원을 위한 공개 정보 점검</p>
+					<p class="form-help" style="margin-top:14px">대학교 연구실 구성원을 위한 소속·문맥 기반 공개 정보 점검 (v0.3)</p>
 				</div>
-				
-
 			</div>
 			<div class="steps-grid">
 				<article class="card point-frame">
-					<div class="step-number">01 / DISCOVER</div>
-					<h2>흩어진 공개 정보 찾기</h2>
-					<p class="sub">공개 웹 페이지에서 나와 관련된 정보를 확인합니다.</p>
+					<div class="step-number">01 / DISCOVER &amp; APPROVE</div>
+					<h2>연구실 후보 탐색 및 승인</h2>
+					<p class="sub">이름과 대학교명으로 연구실 후보를 찾고, 분석 범위를 직접 승인합니다.</p>
 				</article>
 				<article class="card point-frame">
-					<div class="step-number">02 / CONNECT</div>
-					<h2>정보의 연결 이해하기</h2>
-					<p class="sub">어떤 정보 조합이 사칭에 활용될 수 있는지 살펴봅니다.</p>
+					<div class="step-number">02 / MEMBERSHIP &amp; CONTEXT</div>
+					<h2>소속 관계 및 문맥 분리</h2>
+					<p class="sub">연구실 소속 확인 후 개인 정보(Personal)와 연구실 문맥(Organization)을 구분합니다.</p>
 				</article>
 				<article class="card point-frame">
-					<div class="step-number">03 / PREPARE</div>
-					<h2>대응 방법 확인하기</h2>
-					<p class="sub">원문 근거와 함께 공개 범위 및 확인 방법을 검토합니다.</p>
+					<div class="step-number">03 / GRAPH &amp; PREPARE</div>
+					<h2>관계 그래프 및 대응 확인</h2>
+					<p class="sub">원문 근거와 분석 한계를 함께 확인하고 사칭 위험에 대비합니다.</p>
 				</article>
 			</div>
 		</section>
+
 		<section class="page" id="input">
 			<div class="card form-card">
-
 				<h1 style="margin-top:18px">내 공개 정보 확인하기</h1>
-				<p class="sub">이름, 대학교, 이메일을 입력해주세요.</p>
+				<p class="sub">이름, 공식 대학교명, 식별용 이메일(최소 1개)을 입력해주세요.</p>
 				<form id="subjectForm">
 					<div class="field">
 						<label for="name">이름 *</label>
-						<input id="name" name="name" required="" maxlength="80" autocomplete="name" placeholder="홍길동">
+						<input id="name" name="name" required maxlength="80" autocomplete="name" placeholder="홍길동">
 					</div>
 					<div class="field">
-						<label for="organization">대학교 *</label>
-						<input id="organization" name="organization" required="" maxlength="120"
-							autocomplete="organization" placeholder="예시대학교">
+						<label for="official_organization">공식 대학교명 *</label>
+						<input id="official_organization" name="official_organization" required maxlength="120"
+							autocomplete="organization" placeholder="숭실대학교">
 					</div>
 					<div class="field">
-						<label for="email">이메일 *</label>
-						<input id="email" name="email" type="email" required="" maxlength="254" autocomplete="email"
-							placeholder="gildong@example.com">
+						<label for="verified_abbreviation">검증된 학교 약어 (선택)</label>
+						<input id="verified_abbreviation" name="verified_abbreviation" maxlength="80"
+							placeholder="숭실대">
 					</div>
-					<p class="form-help">이메일은 형식만 확인하며 실제 소유 여부는 인증하지 않습니다.</p>
+					<div class="field">
+						<label>식별용 이메일 * (최소 1개, 복수 입력 가능)</label>
+						<p class="form-help" style="margin-bottom:8px">검색어에 직접 노출되지 않으며, 소속 및 본인 귀속 검증 근거로만 사용됩니다.</p>
+						<div id="emailList">
+							<div class="email-row">
+								<input type="email" name="emails[]" required maxlength="254" autocomplete="email"
+									placeholder="example@soongsil.ac.kr">
+							</div>
+						</div>
+						<button type="button" class="btn secondary sm" id="addEmailBtn">+ 이메일 추가</button>
+					</div>
+					<div class="field">
+						<label for="direct_url">직접 입력 연구실 Main URL (선택)</label>
+						<p class="form-help" style="margin-bottom:8px">검색에 연구실이 노출되지 않거나 특정 연구실 페이지를 바로 점검하려면 입력하세요.</p>
+						<input id="direct_url" name="direct_url" type="url" maxlength="500"
+							placeholder="https://lab.example.ac.kr/">
+					</div>
 					<label class="check">
-						<input type="checkbox" required="">
+						<input type="checkbox" required>
 						<span>본인 또는 검사에 동의한 대상의 정보만 입력합니다.</span>
 					</label>
-					<button class="btn" type="submit">분석 시작 →</button>
-					<button class="textbtn" type="button" id="fillSample" style="width:100%;margin-top:12px">가상 예시 정보
-						채우기</button>
+					<button class="btn submit-full" type="submit">1단계: 연구실 후보 탐색 시작 →</button>
+					<button class="textbtn" type="button" id="fillSample" style="width:100%;margin-top:12px">가상 예시 정보 채우기</button>
 					<p class="form-help" id="formError" role="alert"></p>
 				</form>
 			</div>
 		</section>
-		<section class="page" id="loading" aria-live="polite">
-			<div class="card loading-card">
-				<span class="tag demo">분석 요청 중</span>
-				<div class="spinner" aria-hidden="true"></div>
-				<h1 style="font-size:27px">인터넷 바다를 살펴보는 중</h1>
-				<p class="sub">서버 응답을 기다리는 중입니다.</p>
-				<ol class="progress-list">
-					<li class="current">01　관련 페이지 찾기</li>
-					<li>02　본인 정보와 원문 근거 확인</li>
-					<li>03　정보 조합과 사칭 경로 분석</li>
-				</ol>
-				<button class="textbtn" id="skipLoading">결과 바로 보기 →</button>
+
+		<section class="page" id="approval">
+			<div class="card form-card">
+				<span class="tag" id="discoveryOutcomeBadge">DISCOVERY 완료</span>
+				<h1 style="margin-top:14px">연구실 후보 URL 확인 및 승인</h1>
+				<p class="sub">분석할 연구실 Main URL을 선택하거나 직접 추가한 뒤 본 분석(Membership &amp; Context 탐색)을 진행하세요.</p>
+
+				<div id="candidateContainer" class="candidate-list"></div>
+
+				<div class="field" style="margin-top:18px">
+					<label for="extraLabUrl">분석할 연구실 URL 직접 추가 (선택)</label>
+					<div class="url-row">
+						<input id="extraLabUrl" type="url" maxlength="500" placeholder="https://another-lab.ac.kr/">
+						<button type="button" class="btn secondary sm" id="addCandidateUrlBtn">추가</button>
+					</div>
+				</div>
+
+				<div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:20px;">
+					<button type="button" class="btn secondary" data-go="input">← 입력 수정</button>
+					<button type="button" class="btn" id="confirmApproveBtn" style="flex:1">승인한 범위로 본 분석 실행 →</button>
+				</div>
+				<p class="form-help" id="approvalError" role="alert" style="margin-top:10px"></p>
 			</div>
 		</section>
+
+		<section class="page" id="loading" aria-live="polite">
+			<div class="card loading-card">
+				<span class="tag demo" id="loadingTag">v0.3 탐색 중</span>
+				<div class="spinner" aria-hidden="true"></div>
+				<h1 style="font-size:27px" id="loadingTitle">인터넷 바다를 살펴보는 중</h1>
+				<p class="sub" id="loadingDesc">v0.3 서버 응답을 기다리는 중입니다.</p>
+				<ol class="progress-list">
+					<li id="step1">01 Discovery: 공식 명칭·약어 기반 연구실 후보 탐색</li>
+					<li id="step2">02 Phase 1 (Membership): 연구실 구성원 소속 관계 검증</li>
+					<li id="step3">03 Phase 2 (Context): 개인·기관 문맥 분리 및 관계 그래프 생성</li>
+				</ol>
+			</div>
+		</section>
+
 		<section class="page" id="result">
 			<div class="intro">
 				<div>
-					<div style="margin-bottom:12px">
-						<span class="tag">실제 분석 결과</span>
+					<div style="margin-bottom:12px; display:flex; gap:8px; flex-wrap:wrap;">
+						<span class="tag" id="resultBadge">v0.3 분석 결과</span>
+						<span class="tag demo" id="outcomeBadge">Discoverability</span>
 					</div>
-					<h1>공개 정보의 연결을 확인했어요</h1>
-					<p class="sub">웹에 공개된 정보와 잠재적 사칭 경로를 살펴보세요.</p>
+					<h1>소속 관계와 문맥 연결을 확인했어요</h1>
+					<p class="sub">승인된 연구실 범위에서 확인된 소속 관계, 개인/기관 문맥, 잠재적 사칭 경로를 살펴보세요.</p>
 				</div>
 				<div class="subject">
 					<strong id="subjectLabel"></strong>
@@ -1148,13 +1074,17 @@ h1, h2, h3, .eyebrow {
 			<div class="stats" id="stats"></div>
 			<div id="normalResult">
 				<div class="tabs" role="tablist" aria-label="분석 결과">
-					<button class="tab" id="tab-exposures" role="tab" aria-controls="resultPanel" aria-selected="false"
-						data-tab="exposures">
-						공개 정보 <small>6</small>
-					</button>
 					<button class="tab" id="tab-paths" role="tab" aria-controls="resultPanel" aria-selected="true"
 						data-tab="paths">
-						위험 경로 <small>2</small>
+						위험 경로 <small id="count-paths">0</small>
+					</button>
+					<button class="tab" id="tab-contexts" role="tab" aria-controls="resultPanel" aria-selected="false"
+						data-tab="contexts">
+						개인·기관 문맥 <small id="count-contexts">0</small>
+					</button>
+					<button class="tab" id="tab-exposures" role="tab" aria-controls="resultPanel" aria-selected="false"
+						data-tab="exposures">
+						원문 근거·출처 <small id="count-exposures">0</small>
 					</button>
 					<button class="tab" id="tab-actions" role="tab" aria-controls="resultPanel" aria-selected="false"
 						data-tab="actions">대응 방법</button>
@@ -1162,6 +1092,10 @@ h1, h2, h3, .eyebrow {
 				<div id="resultPanel" role="tabpanel" aria-labelledby="tab-paths"></div>
 			</div>
 			<div id="emptyResult" class="card empty hidden"></div>
+			<div class="card limitations-box" id="limitationsBox">
+				<h3>분석 범위 및 한계 (Limitations)</h3>
+				<ul id="limitationsList"></ul>
+			</div>
 			<div class="demo-controls">
 				<span>발표용 상태 전환</span>
 				<button class="active" data-mode="normal">정상 결과</button>
@@ -1183,241 +1117,771 @@ h1, h2, h3, .eyebrow {
 			<h2 id="dialogTitle" style="margin:0">공개 정보와 원문 근거</h2>
 			<button class="close" id="closeDialog" aria-label="상세 창 닫기">닫기</button>
 		</div>
-		<p class="form-help">출처와 원문은 UI 시연을 위한 가상 예시입니다.</p>
+		<p class="form-help" id="dialogHint"></p>
 		<div id="dialogBody"></div>
 	</dialog>
 	<script>
-		// UI 전용 데모: 네트워크 요청, 실제 검색 및 저장 기능이 없다.
-		// 기존 로고는 첨부되지 않아 임시 텍스트 브랜드를 사용한다.
-		// 아래 fixture는 프런트엔드 화면 모델이다. 실제 DFSAResult 계약을 대체하지 않는다.
-		const demoData = { schema_version: 'v0.1', subject: { name: '홍길동', organization: '예시대학교', email: 'gildong@example.com' }, exposures: [{ id: 'exp_001', type: '소속', value: '예시대학교 AI 연구실', source: 'https://example.com/lab', evidence: '홍길동은 예시대학교 AI 연구실 소속입니다.' }, { id: 'exp_002', type: '관계', value: '지도교수 김예시', source: 'https://example.com/lab', evidence: '홍길동 · 지도교수: 김예시' }, { id: 'exp_003', type: '연락처', value: 'gildong@example.com', source: 'https://example.com/profile', evidence: '이메일: gildong@example.com' }, { id: 'exp_004', type: '관심 분야', value: '자연어 처리', source: 'https://example.com/profile', evidence: '홍길동의 관심 분야는 자연어 처리입니다.' }, { id: 'exp_005', type: '활동', value: '학술 세미나 발표', source: 'https://example.com/seminar', evidence: '홍길동 · 학술 세미나 발표자' }, { id: 'exp_006', type: '기본 정보', value: '홍길동', source: 'https://example.com/lab', evidence: '연구실 구성원: 홍길동' }], paths: [{ title: '연구실 관계자 사칭', status: '근거 확인', description: '필요한 정보 조합과 추가 근거가 확인된 경로', ids: ['exp_001', 'exp_002', 'exp_003'], reason: '공개된 연구실 소속, 지도교수 관계, 연락처가 동일 사용자에게 연결되어 있습니다.', actions: ['관계자를 사칭한 연락은 별도 공식 채널로 확인하세요.', '관계 정보와 연락처의 공개 범위를 검토하세요.'] }, { title: '학술 활동 관련 사칭', status: '후보 경로', description: '일부 공개 정보가 조건에 해당하는 경로', ids: ['exp_001', 'exp_004'], reason: '공개된 소속과 관심 분야가 연결되어 학술 주제를 활용한 사칭 경로의 조건에 해당합니다.', actions: ['학술 행사나 논문 관련 연락은 공식 홈페이지와 대조하세요.', '낯선 링크와 첨부파일은 발신자를 확인한 뒤 열어보세요.'] }] };
+		const sampleSubject = {
+			name: '홍길동',
+			official_organization: '숭실대학교',
+			verified_abbreviation: '숭실대',
+			emails: ['gildong@soongsil.ac.kr', 'gildong.dev@example.com'],
+			direct_urls: [],
+		};
+
+		const demoDataV03 = {
+			schema_version: 'v0.3',
+			status: 'success',
+			outcome: 'found',
+			summary: {
+				search_result_count: 2,
+				confirmed_source_count: 1,
+				total_exposures: 4,
+				total_risk_paths: 1,
+			},
+			candidates: [
+				{
+					candidate_id: 'cand_000001',
+					main_url: 'https://lab-alpha.example.ac.kr/',
+					search_result_ids: ['q_1_r_1'],
+					approved: true,
+				},
+			],
+			results: [
+				{
+					search_result_id: 'q_1_r_1',
+					url: 'https://lab-alpha.example.ac.kr/members/',
+					discovered_by: [{ query_id: 'q_1', provider_rank: 1 }],
+				},
+			],
+			membership: {
+				status: 'verified_member',
+				organization_name: '알파 지능형 보안 연구실',
+				main_url: 'https://lab-alpha.example.ac.kr/',
+			},
+			personal_context: [
+				{ category: '소속·역할', value: '알파 지능형 보안 연구실 석사과정 연구원', evidence: 'Members 페이지 구성원 목록 확인' },
+				{ category: '연구 관심사', value: 'AI 보안 및 경량화 모델 취약점 분석', evidence: '개인 소개 및 프로젝트 참여 이력' },
+			],
+			organization_context: [
+				{ category: '기관·연구실', value: '숭실대학교 알파 지능형 보안 연구실', evidence: '연구실 메인 페이지 소개' },
+				{ category: '최근 활동', value: '2026 하반기 산학 공동과제 및 학술대회 발표', evidence: 'News / Projects 게시판' },
+			],
+			exposures: [
+				{ id: 'exp_001', type: 'Membership', value: '숭실대학교 알파 지능형 보안 연구실 구성원', source: 'https://lab-alpha.example.ac.kr/members/', evidence: '구성원 목록 및 입력 이메일 도메인 일치' },
+				{ id: 'exp_002', type: 'Personal Context', value: 'AI 보안 연구 주제 및 참여 프로젝트', source: 'https://lab-alpha.example.ac.kr/projects/', evidence: '연구실 프로젝트 참여자 표기' },
+				{ id: 'exp_003', type: 'Organization Context', value: '최근 학술대회 발표 및 산학 과제 진행', source: 'https://lab-alpha.example.ac.kr/news/', evidence: '연구실 공지/뉴스 게시물' },
+				{ id: 'exp_004', type: '기본 정보', value: '홍길동', source: 'https://lab-alpha.example.ac.kr/', evidence: '대상 이름: 홍길동' },
+			],
+			paths: [
+				{
+					title: '연구실 과제·학술대회 관계자 사칭',
+					status: '소속·문맥 연결',
+					description: '검증된 연구실 소속과 최근 연구실 활동 문맥이 결합된 사칭 경로',
+					ids: ['exp_001', 'exp_002', 'exp_003'],
+					reason: '연구실 구성원 소속(Membership)과 최근 과제·발표 문맥(Organization Context)이 공개 페이지에서 함께 확인됩니다.',
+					actions: [
+						'지도교수·과제 담당자·학회 사무국을 사칭한 자료 요청은 연구실 공식 채널로 재확인하세요.',
+						'연구실 웹페이지에 불필요한 개인 연락처나 세부 일정이 함께 노출되어 있는지 점검하세요.',
+					],
+				},
+			],
+			limitations: [
+				'공개 웹페이지에서 확인 가능한 정보만 분석하며 비공개 학내 포털이나 메신저 정보는 포함되지 않습니다.',
+				'동명이인 가능성이 남아 있는 외부 검색 결과는 소속 검증을 통과하지 못하면 개인 정보로 귀속하지 않습니다.',
+			],
+		};
+
+		let pendingInput = null;
+		let discoveryCache = null;
+		let candidateDrafts = [];
 		let liveResult = null;
-		let tab = 'paths', selected = 0, mode = 'normal', timers = [];
-		const $ = id => document.getElementById(id);
-		const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function showPage(id) { 
-	timers.forEach(clearTimeout); 
-	timers = []; 
-	document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.id === id)); 
-	window.scrollTo(0, 0); 
-	if (id === 'result') renderResult(); 
-}		document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => showPage(b.dataset.go)));
-		$('fillSample').onclick = () => { for (const k of ['name', 'organization', 'email']) $(k).value = demoData.subject[k]; };
+		let tab = 'paths';
+		let selected = 0;
+		let mode = 'normal';
 		let analysisInProgress = false;
 
-		$('subjectForm').addEventListener('submit', async (e) => {
-			e.preventDefault();
+		const $ = (id) => document.getElementById(id);
+		const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
+			'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+		}[c]));
 
-			if (analysisInProgress) return;
+		function setLoadingState(stageText, titleText, descText, activeStep) {
+			$('loadingTag').textContent = stageText;
+			$('loadingTitle').textContent = titleText;
+			$('loadingDesc').textContent = descText;
+			['step1', 'step2', 'step3'].forEach((id, idx) => {
+				$(id).classList.toggle('current', idx + 1 === activeStep);
+			});
+		}
 
-			const form = $('subjectForm');
-			const values = {};
+		function addEmailInput(value = '') {
+			const row = document.createElement('div');
+			row.className = 'email-row';
+			const input = document.createElement('input');
+			input.type = 'email';
+			input.name = 'emails[]';
+			input.maxLength = 254;
+			input.placeholder = 'additional@example.com';
+			input.value = value;
 
-			for (const key of ['name', 'organization', 'email']) {
-				values[key] = $(key).value.trim();
+			const removeBtn = document.createElement('button');
+			removeBtn.type = 'button';
+			removeBtn.className = 'remove-btn';
+			removeBtn.textContent = '삭제';
+			removeBtn.onclick = () => row.remove();
 
-				if (!values[key]) {
-					$('formError').textContent = '공백만 입력할 수 없다.';
-					$(key).focus();
-					return;
+			row.append(input, removeBtn);
+			$('emailList').appendChild(row);
+		}
+
+		$('addEmailBtn').onclick = () => addEmailInput();
+
+		function renderCandidateApproval() {
+			const container = $('candidateContainer');
+			if (!candidateDrafts.length) {
+				container.innerHTML = `
+					<div class="card" style="padding:18px;">
+						<span class="tag demo">자동 발견 후보 0건</span>
+						<p class="sub" style="margin-top:10px; margin-bottom:0;">
+							검색 결과에서 연구실 후보가 자동으로 발견되지 않았습니다. 아래 입력란에 연구실 Main URL을 직접 추가해 분석하거나, 후보 없이 진행할 수 있습니다.
+						</p>
+					</div>`;
+				return;
+			}
+
+			container.innerHTML = candidateDrafts.map((item, idx) => `
+				<label class="candidate-item">
+					<input type="checkbox" data-cand-idx="${idx}" ${item.approved ? 'checked' : ''}>
+					<div>
+						<div class="candidate-url">${escapeHtml(item.main_url)}</div>
+						<div class="form-help">${escapeHtml(item.source_label)}</div>
+					</div>
+				</label>
+			`).join('');
+		}
+
+		$('candidateContainer').addEventListener('change', (e) => {
+			const cb = e.target.closest('[data-cand-idx]');
+			if (!cb) return;
+			const idx = Number(cb.dataset.candIdx);
+			if (candidateDrafts[idx]) {
+				candidateDrafts[idx].approved = cb.checked;
+			}
+		});
+
+		$('addCandidateUrlBtn').onclick = () => {
+			const input = $('extraLabUrl');
+			const url = input.value.trim();
+			$('approvalError').textContent = '';
+			if (!url) return;
+			if (!/^https?:\/\//i.test(url)) {
+				$('approvalError').textContent = 'http:// 또는 https:// 로 시작하는 올바른 URL을 입력해주세요.';
+				return;
+			}
+			if (candidateDrafts.some((c) => c.main_url === url)) {
+				$('approvalError').textContent = '이미 목록에 포함된 URL입니다.';
+				return;
+			}
+			candidateDrafts.push({
+				candidate_id: `direct_${candidateDrafts.length + 1}`,
+				main_url: url,
+				source_label: '사용자 직접 추가 URL',
+				approved: true,
+			});
+			input.value = '';
+			renderCandidateApproval();
+		};
+
+		function normalizeV03Payload(raw, values) {
+			const safeRaw = raw && typeof raw === 'object' ? raw : {};
+			const candidates = Array.isArray(safeRaw.candidates) ? safeRaw.candidates : [];
+			const results = Array.isArray(safeRaw.results) ? safeRaw.results : [];
+			const personalContext = Array.isArray(safeRaw.personal_context) ? safeRaw.personal_context : [];
+			const organizationContext = Array.isArray(safeRaw.organization_context) ? safeRaw.organization_context : [];
+
+			const derivedExposures = Array.isArray(safeRaw.exposures) && safeRaw.exposures.length
+				? safeRaw.exposures
+				: [
+					...candidates.map((c, idx) => ({
+						id: c.candidate_id || `cand_${idx + 1}`,
+						type: '승인 연구실 후보',
+						value: c.main_url,
+						source: c.main_url,
+						evidence: `연결된 검색 결과 ID: ${(c.search_result_ids || []).join(', ') || '직접 승인 URL'}`,
+					})),
+					...results.map((r, idx) => ({
+						id: r.search_result_id || `res_${idx + 1}`,
+						type: '검색 결과',
+						value: r.url,
+						source: r.url,
+						evidence: (r.discovered_by || []).map((d) => `${d.query_id} (#${d.provider_rank})`).join(', ') || 'v0.3 검색 결과',
+					})),
+					...personalContext.map((p, idx) => ({
+						id: `pctx_${idx + 1}`,
+						type: `Personal · ${p.category || '개인 문맥'}`,
+						value: p.value,
+						source: p.source || (candidates[0]?.main_url || ''),
+						evidence: p.evidence || '개인 귀속 검증 완료',
+					})),
+					...organizationContext.map((o, idx) => ({
+						id: `octx_${idx + 1}`,
+						type: `Organization · ${o.category || '기관 문맥'}`,
+						value: o.value,
+						source: o.source || (candidates[0]?.main_url || ''),
+						evidence: o.evidence || '소속 연구실 문맥 정보',
+					})),
+				];
+
+			const derivedPaths = Array.isArray(safeRaw.paths)
+				? safeRaw.paths
+				: candidates.length > 0 && derivedExposures.length > 0
+					? [{
+						title: '연구실 소속·문맥 기반 사칭 가능성',
+						status: '승인 범위 분석',
+						description: '승인된 연구실 URL과 공개 검색 출처를 바탕으로 구성한 잠재 사칭 경로',
+						ids: derivedExposures.slice(0, 3).map((e) => e.id),
+						reason: '연구실 소속 후보와 공개 검색 출처가 연결되어 관계자 사칭 시나리오에 활용될 수 있습니다.',
+						actions: [
+							'연구실·학교 명의를 사용한 문의나 자료 요청은 공식 페이지 연락처로 검증하세요.',
+							'불필요한 외부 링크 클릭이나 첨부파일 실행을 피하세요.',
+						],
+					}]
+					: [];
+
+			const summary = {
+				search_result_count: safeRaw.summary?.search_result_count ?? results.length,
+				confirmed_source_count: safeRaw.summary?.confirmed_source_count ?? candidates.length,
+				total_exposures: safeRaw.summary?.total_exposures ?? derivedExposures.length,
+				total_risk_paths: safeRaw.summary?.total_risk_paths ?? derivedPaths.length,
+			};
+
+			const limitations = Array.isArray(safeRaw.limitations) && safeRaw.limitations.length
+				? safeRaw.limitations
+				: [
+					'이메일 주소는 검색어에 직접 사용하지 않으며 로컬 소속 검증 근거로만 활용됩니다.',
+					'공개 웹페이지에서 확인 가능한 범위만 분석하며, 소속 검증을 통과하지 못한 동명이인 문서는 제외됩니다.',
+				];
+
+			return {
+				schema_version: 'v0.3',
+				status: safeRaw.status || 'success',
+				outcome: safeRaw.outcome || (candidates.length ? 'found' : 'not_found'),
+				errors: Array.isArray(safeRaw.errors) ? safeRaw.errors : [],
+				summary,
+				personal_context: personalContext,
+				organization_context: organizationContext,
+				exposures: derivedExposures,
+				paths: derivedPaths,
+				limitations,
+				subject: values,
+			};
+		}
+
+		function getActiveModel() {
+			if (mode !== 'normal') {
+				if (mode === 'partial') {
+					return { ...demoDataV03, status: 'partial_success', outcome: 'indeterminate', subject: sampleSubject };
+				}
+				if (mode === 'empty') {
+					return {
+						...demoDataV03,
+						status: 'success',
+						outcome: 'not_found',
+						summary: { search_result_count: 0, confirmed_source_count: 0, total_exposures: 0, total_risk_paths: 0 },
+						personal_context: [],
+						organization_context: [],
+						exposures: [],
+						paths: [],
+						subject: sampleSubject,
+					};
+				}
+				if (mode === 'noPaths') {
+					return {
+						...demoDataV03,
+						summary: { ...demoDataV03.summary, total_risk_paths: 0 },
+						paths: [],
+						subject: sampleSubject,
+					};
+				}
+				if (mode === 'failed') {
+					return {
+						...demoDataV03,
+						status: 'failed',
+						outcome: 'indeterminate',
+						summary: { search_result_count: 0, confirmed_source_count: 0, total_exposures: 0, total_risk_paths: 0 },
+						personal_context: [],
+						organization_context: [],
+						exposures: [],
+						paths: [],
+						subject: sampleSubject,
+					};
 				}
 			}
 
+			if (liveResult) {
+				return normalizeV03Payload(liveResult.data, liveResult.values);
+			}
+
+			return {
+				...demoDataV03,
+				subject: sampleSubject,
+			};
+		}
+
+		function showPage(id) {
+			document.querySelectorAll('.page').forEach((el) => el.classList.toggle('active', el.id === id));
+			window.scrollTo(0, 0);
+			if (id === 'result') renderResult();
+		}
+
+		document.querySelectorAll('[data-go]').forEach((b) => {
+			b.addEventListener('click', () => showPage(b.dataset.go));
+		});
+
+		$('fillSample').onclick = () => {
+			$('name').value = sampleSubject.name;
+			$('official_organization').value = sampleSubject.official_organization;
+			$('verified_abbreviation').value = sampleSubject.verified_abbreviation;
+			$('emailList').innerHTML = '';
+			sampleSubject.emails.forEach((em, idx) => {
+				if (idx === 0) {
+					const row = document.createElement('div');
+					row.className = 'email-row';
+					row.innerHTML = `<input type="email" name="emails[]" required maxlength="254" value="${escapeHtml(em)}">`;
+					$('emailList').appendChild(row);
+				} else {
+					addEmailInput(em);
+				}
+			});
+			$('direct_url').value = '';
+		};
+
+		$('subjectForm').addEventListener('submit', async (e) => {
+			e.preventDefault();
+			if (analysisInProgress) return;
+
+			const form = $('subjectForm');
+			const name = $('name').value.trim();
+			const officialOrganization = $('official_organization').value.trim();
+			const verifiedAbbreviation = $('verified_abbreviation').value.trim() || null;
+			const emails = [...form.querySelectorAll('input[name="emails[]"]')]
+				.map((el) => el.value.trim())
+				.filter(Boolean);
+			const directUrl = $('direct_url').value.trim();
+
+			if (!name || !officialOrganization) {
+				$('formError').textContent = '이름과 공식 대학교명을 입력해주세요.';
+				return;
+			}
+			if (emails.length === 0) {
+				$('formError').textContent = '식별용 이메일을 최소 1개 이상 입력해주세요.';
+				return;
+			}
 			if (!form.reportValidity()) return;
 
 			$('formError').textContent = '';
+			analysisInProgress = true;
+			setLoadingState(
+				'v0.3 DISCOVERY 진행 중',
+				'연구실 후보를 탐색하는 중',
+				'공식 대학교명과 검증된 약어로 공개 검색 결과를 수집하고 있습니다.',
+				1
+			);
+			showPage('loading');
 
-			const submitButton = form.querySelector('[type="submit"]')
-				|| form.querySelector('button:not([type])');
+			pendingInput = {
+				name,
+				official_organization: officialOrganization,
+				verified_abbreviation: verifiedAbbreviation,
+				emails,
+				direct_urls: directUrl ? [directUrl] : [],
+			};
 
-			const originalText = submitButton?.textContent;
+			try {
+				const response = await fetch('/api/v0.3/discovery', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+					body: JSON.stringify({
+						schema_version: 'v0.3',
+						request_id: `req_ui_${Date.now()}`,
+						name,
+						official_organization: officialOrganization,
+						verified_abbreviation: verifiedAbbreviation,
+					}),
+				});
+
+				const discData = await response.json().catch(() => null);
+				if (!response.ok || !discData) {
+					throw new Error('연구실 후보 탐색(Discovery) 요청에 실패했습니다.');
+				}
+
+				discoveryCache = discData;
+				const discovered = Array.isArray(discData.candidates) ? discData.candidates : [];
+				candidateDrafts = discovered.map((c, idx) => ({
+					candidate_id: c.candidate_id || `cand_${idx + 1}`,
+					main_url: c.main_url,
+					source_label: `검색 결과 자동 발견 (${(c.search_result_ids || []).join(', ') || '후보'})`,
+					approved: true,
+				}));
+
+				if (directUrl && !candidateDrafts.some((c) => c.main_url === directUrl)) {
+					candidateDrafts.unshift({
+						candidate_id: 'direct_1',
+						main_url: directUrl,
+						source_label: '사용자 직접 입력 연구실 URL',
+						approved: true,
+					});
+				}
+
+				$('discoveryOutcomeBadge').textContent = `DISCOVERY · ${discData.outcome || 'completed'}`;
+				renderCandidateApproval();
+				showPage('approval');
+			} catch (error) {
+				showPage('input');
+				$('formError').textContent =
+					error instanceof TypeError
+						? '서버에 연결하지 못했습니다. FastAPI 서버 실행 상태를 확인해주세요.'
+						: error instanceof Error
+							? error.message
+							: '탐색 중 오류가 발생했습니다.';
+			} finally {
+				analysisInProgress = false;
+			}
+		});
+
+		$('confirmApproveBtn').onclick = async () => {
+			if (analysisInProgress || !pendingInput) return;
+			$('approvalError').textContent = '';
+
+			const approvedUrls = candidateDrafts.filter((c) => c.approved).map((c) => c.main_url);
+			const directUrls = candidateDrafts
+				.filter((c) => c.approved && String(c.candidate_id).startsWith('direct_'))
+				.map((c) => c.main_url);
 
 			analysisInProgress = true;
-
-			if (submitButton) {
-				submitButton.disabled = true;
-				submitButton.textContent = '요청 중…';
-			}
-
-			// 실제 진행 상태를 제공하는 API가 아니므로 단계별 진행을 연출하지 않는다.
-			document.querySelectorAll('.progress-list li').forEach((li) => {
-				li.classList.remove('current');
-			});
-
+			setLoadingState(
+				'v0.3 본 분석 실행 중',
+				'소속 관계와 문맥을 분석하는 중',
+				'승인된 연구실 범위에서 Membership 검증 및 Personal/Organization 문맥을 추출합니다.',
+				2
+			);
 			showPage('loading');
+
+			const payload = {
+				name: pendingInput.name,
+				official_organization: pendingInput.official_organization,
+				verified_abbreviation: pendingInput.verified_abbreviation,
+				email: pendingInput.emails[0] || null,
+				emails: pendingInput.emails,
+				approved_urls: approvedUrls,
+				direct_urls: directUrls,
+			};
 
 			try {
 				const response = await fetch('/api/analyze', {
 					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						'Accept': 'application/json',
-					},
-					body: JSON.stringify(values),
+					headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+					body: JSON.stringify(payload),
 				});
 
 				const data = await response.json().catch(() => null);
-
-				if (!response.ok) {
-					let message = '분석 요청을 처리하지 못했다.';
-
-					if (response.status === 503) {
-						message = data?.detail?.message
-							|| '분석 모듈 연결이 완료되지 않았다.';
-					} else if (response.status === 422) {
-						message = '입력 형식을 확인해줘. 이름·소속·이메일을 다시 확인하면 된다.';
-					} else if (response.status >= 500) {
-						message = '분석 처리 중 서버 오류가 발생했다. 잠시 후 다시 시도해줘.';
-					}
-
-					throw new Error(message);
+				if (!response.ok || !data) {
+					const msg = data?.detail?.message || 'v0.3 분석 요청을 처리하지 못했습니다.';
+					throw new Error(msg);
 				}
 
-				if (!data || typeof data !== 'object') {
-					throw new Error('서버 응답을 읽을 수 없다.');
+				if (discoveryCache && (!Array.isArray(data.results) || data.results.length === 0)) {
+					data.results = discoveryCache.results || [];
 				}
 
-				if (!data.summary || typeof data.summary !== 'object') {
-					throw new Error('서버 응답에 분석 통계가 없다.');
-				}
-				liveResult = { data, values };
+				mode = 'normal';
+				document.querySelectorAll('[data-mode]').forEach((btn) => {
+					btn.classList.toggle('active', btn.dataset.mode === 'normal');
+				});
+				liveResult = { data, values: payload };
 				showPage('result');
-
 			} catch (error) {
-				showPage('input');
-
-				$('formError').textContent =
-					error instanceof TypeError
-						? '서버에 연결하지 못했다. 서버 실행 상태를 확인해줘.'
-						: error instanceof Error
-							? error.message
-							: '요청 중 오류가 발생했다.';
+				showPage('approval');
+				$('approvalError').textContent = error instanceof Error ? error.message : '분석 중 오류가 발생했습니다.';
 			} finally {
 				analysisInProgress = false;
-
-				if (submitButton) {
-					submitButton.disabled = false;
-					submitButton.textContent = originalText;
-				}
 			}
-		});
-
-		$('skipLoading').onclick = null;
-		$('skipLoading').hidden = true;
-		$('skipLoading').classList.add('hidden');
+		};
 
 		document.addEventListener('click', (event) => {
 			if (!analysisInProgress) return;
-
 			if (event.target.closest('[data-go]')) {
 				event.preventDefault();
 				event.stopImmediatePropagation();
 			}
 		}, true);
 
-		$('subjectLabel').textContent = demoData.subject.name + ' · ' + demoData.subject.organization; $('emailLabel').textContent = demoData.subject.email;
 		function renderResult() {
-			if (!liveResult) return;
-			const { data, values } = liveResult;
-			$('subjectLabel').textContent = `${values.name} · ${values.organization}`;
-			$('emailLabel').textContent = values.email;
-			$('normalResult').classList.add('hidden');
-			document.querySelector('.demo-controls')?.classList.add('hidden');
-			$('emptyResult').classList.remove('hidden');
-			$('emptyResult').textContent = '공개 정보와 위험 경로의 상세 카드는 아직 연결되지 않았습니다.';
+			const model = getActiveModel();
+			const subj = model.subject || sampleSubject;
+			const abbrSuffix = subj.verified_abbreviation ? ` (${subj.verified_abbreviation})` : '';
+			$('subjectLabel').textContent = `${subj.name} · ${subj.official_organization}${abbrSuffix}`;
 
-			const stats = [
+			const emailArr = Array.isArray(subj.emails) && subj.emails.length
+				? subj.emails
+				: subj.email ? [subj.email] : [];
+			$('emailLabel').textContent = emailArr.length ? `식별 이메일: ${emailArr.join(', ')}` : '이메일 미입력';
+
+			$('resultBadge').textContent = liveResult && mode === 'normal'
+				? `v0.3 · ${model.status}`
+				: `v0.3 예시 (${mode})`;
+			$('outcomeBadge').textContent = `Discoverability: ${model.outcome}`;
+
+			const noticeMap = {
+				failed: 'v0.3 분석을 완료하지 못했습니다. 표시된 건수는 정보가 없다는 뜻이 아닙니다.',
+				partial_success: '일부 탐색 예산 또는 단계가 제한되어 부분 결과(partial_success)로 표시됩니다.',
+				success: '이 결과는 실제 공격 발생 여부나 공격 성공 확률을 의미하지 않습니다.',
+			};
+			$('resultNotice').textContent = noticeMap[model.status] || noticeMap.success;
+
+			const statDefs = [
 				['검색 결과', 'search_result_count'],
-				['확인된 출처', 'confirmed_source_count'],
-				['공개 정보', 'total_exposures'],
+				['승인·후보 URL', 'confirmed_source_count'],
+				['문맥·근거 항목', 'total_exposures'],
 				['위험 경로', 'total_risk_paths'],
 			];
-			$('stats').replaceChildren(...stats.map(([label, key]) => {
+			$('stats').replaceChildren(...statDefs.map(([label, key]) => {
 				const card = document.createElement('div');
 				card.className = 'card stat';
 				const title = document.createElement('span');
 				title.textContent = label;
 				const count = document.createElement('strong');
-				const value = data.summary[key];
-				count.textContent = key === 'total_risk_paths' && data.stages?.risk_analysis === 'not_started'
-					? '미실행' : Number.isInteger(value) ? `${value}개` : '—';
+				const val = model.summary?.[key];
+				count.textContent = Number.isInteger(val) ? `${val}개` : '—';
 				card.append(title, count);
 				return card;
 			}));
-			const status = data.status === 'failed' ? '분석을 완료하지 못했습니다. 표시된 건수는 정보가 없다는 뜻이 아닙니다.'
-				: data.status === 'partial_success' ? '일부 단계가 실패해 결과가 제한될 수 있습니다.'
-					: '이 결과는 실제 공격 발생 여부나 공격 성공 확률을 의미하지 않습니다.';
-			$('resultNotice').textContent = status;
+
+			const ctxCount = (model.personal_context?.length || 0) + (model.organization_context?.length || 0);
+			$('count-contexts').textContent = String(ctxCount);
+			$('count-exposures').textContent = String(model.exposures.length);
+			$('count-paths').textContent = String(model.paths.length);
+
+			$('limitationsList').innerHTML = (model.limitations || [])
+				.map((item) => `<li>${escapeHtml(item)}</li>`)
+				.join('');
+
+			if (model.status === 'failed' || (model.exposures.length === 0 && model.paths.length === 0 && mode === 'empty')) {
+				$('normalResult').classList.add('hidden');
+				$('emptyResult').classList.remove('hidden');
+				$('emptyResult').innerHTML = `
+					<span class="tag">${escapeHtml(model.status)} / ${escapeHtml(model.outcome)}</span>
+					<h2>${model.status === 'failed' ? 'v0.3 분석을 완료하지 못했습니다' : '표시할 공개 정보가 없습니다'}</h2>
+					<p class="sub">${model.status === 'failed'
+						? '입력값이나 검색/파이프라인 상태를 확인한 뒤 다시 시도해주세요.'
+						: '검색 결과나 연구실 후보가 없더라도 직접 URL 입력으로 재점검할 수 있습니다.'}</p>
+				`;
+				return;
+			}
+
+			$('normalResult').classList.remove('hidden');
+			$('emptyResult').classList.add('hidden');
+			if (selected >= model.paths.length) selected = 0;
+			renderTab(model);
 		}
-		function renderTab() {
-			document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === tab))); $('resultPanel').setAttribute('aria-labelledby', 'tab-' + tab); if (tab === 'exposures') {
-				$('resultPanel').innerHTML = '<div class="exposure-grid"> ' + demoData.exposures.map(e => `<button class="card exposure-card" data-exposure="${e.id}">
-					<span class="tag">${escapeHtml(e.type)}</span>
-					<h3>${escapeHtml(e.value)}</h3>
-					<small>원문 근거와 출처 보기 ↗</small>
-				</button>`).join('') + '</div>'; return;
-			} if (tab === 'actions') {
-				const actions = [...new Set(demoData.paths.flatMap(p => p.actions))]; $('resultPanel').innerHTML = '<div class="recommendations"> ' + actions.map((a, i) => `<article class="card">
-					<div class="number">0${i + 1}</div>
-					<h3>${escapeHtml(a)}</h3>
-					<p class="sub">공개 정보의 연결을 이해하고, 연락의 진위를 직접 확인하세요.</p>
-				</article>`).join('') + '</div>'; return;
-			} if (mode === 'noPaths') { $('resultPanel').innerHTML = '<div class="card empty"> <span class="tag">위험 경로 0건</span> <h2>현재 분석 규칙에 해당하는 경로가 없어요</h2> <p class="sub"> 모든 사칭 위험이 없거나 완전히 안전하다는 뜻은 아닙니다.<br>공개 정보 탭에서 확인된 정보와 출처를 살펴보세요.</p> </div>'; return; } const p = demoData.paths[selected]; $('resultPanel').innerHTML = `<div class="result-grid">
-				<div>
-					${demoData.paths.map((path, i) => `<button class="card path ${i === selected ? 'selected' : ''}" data-path="${i}" aria-pressed="${i === selected}">
-						<div class="path-head">
-							<h2>${path.title}</h2>
-							<span class="badge ${i ? 'candidate' : ''}">${i ? '◇' : '✓'} ${path.status}</span>
-						</div>
-						<p class="sub">${path.description}</p>
-						<div class="path-flow">
-							<div class="chips">
-								${path.ids.map(id => `<span class="chip">${escapeHtml(demoData.exposures.find(x => x.id === id).value)}</span>`).join('')}
-							</div>
-							<span class="arrow" aria-hidden="true">→</span>
-							<span class="destination">${path.title}</span>
-						</div>
-					</button>`).join('')}<p class="form-help">정보 간 연결은 분석 규칙에 따른 잠재적 경로이며 실제 공격 이력이 아닙니다.</p>
-				</div>
-				<aside class="card detail">
-					<div class="detail-label">SELECTED PATH</div>
-					<h2>${p.title}</h2>
-					<span class="badge ${selected ? 'candidate' : ''}">${p.status}</span>
-					<p class="sub" style="margin-top:13px">${selected ? '일부 정보가 분석 규칙의 조건에 해당합니다.' : '필요한 정보 조합과 추가 근거가 확인되었습니다.'} 실제 공격이 발생했다는 뜻은 아닙니다.</p>
-					<hr>
+
+		function renderTab(model = getActiveModel()) {
+			document.querySelectorAll('[data-tab]').forEach((b) => {
+				b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+			});
+			$('resultPanel').setAttribute('aria-labelledby', 'tab-' + tab);
+
+			if (tab === 'contexts') {
+				const pList = model.personal_context || [];
+				const oList = model.organization_context || [];
+				$('resultPanel').innerHTML = `
+					<div class="context-split">
+						<section class="card">
+							<span class="tag">PERSONAL CONTEXT</span>
+							<h2 style="margin-top:12px">개인 귀속 문맥 (${pList.length}건)</h2>
+							<p class="sub">소속 및 개인 프로필 소유권 검증을 통과한 개인 관련 정보입니다.</p>
+							${pList.length
+								? `<ul class="context-list">${pList.map((p) => `
+									<li>
+										<strong>${escapeHtml(p.category || '개인 정보')}</strong>: ${escapeHtml(p.value)}
+										<div class="form-help">${escapeHtml(p.evidence || '')}</div>
+									</li>`).join('')}</ul>`
+								: '<p class="sub">분리된 개인 문맥 항목이 없습니다.</p>'}
+						</section>
+						<section class="card">
+							<span class="tag demo">ORGANIZATION CONTEXT</span>
+							<h2 style="margin-top:12px">연구실·기관 문맥 (${oList.length}건)</h2>
+							<p class="sub">개인과 분리해 관리되는 연구실·소속 기관의 활동 및 배경 문맥입니다.</p>
+							${oList.length
+								? `<ul class="context-list">${oList.map((o) => `
+									<li>
+										<strong>${escapeHtml(o.category || '기관 문맥')}</strong>: ${escapeHtml(o.value)}
+										<div class="form-help">${escapeHtml(o.evidence || '')}</div>
+									</li>`).join('')}</ul>`
+								: '<p class="sub">분리된 기관 문맥 항목이 없습니다.</p>'}
+						</section>
+					</div>`;
+				return;
+			}
+
+			if (tab === 'exposures') {
+				if (!model.exposures.length) {
+					$('resultPanel').innerHTML = '<div class="card empty"><span class="tag">0건</span><h2>확인된 원문 근거가 없습니다</h2></div>';
+					return;
+				}
+				$('resultPanel').innerHTML = '<div class="exposure-grid">' + model.exposures.map((e) => `
+					<button class="card exposure-card" data-exposure="${escapeHtml(e.id)}">
+						<span class="tag">${escapeHtml(e.type)}</span>
+						<h3>${escapeHtml(e.value)}</h3>
+						<small>원문 근거와 출처 보기 ↗</small>
+					</button>
+				`).join('') + '</div>';
+				return;
+			}
+
+			if (tab === 'actions') {
+				const actions = [...new Set(model.paths.flatMap((p) => p.actions || []))];
+				const list = actions.length ? actions : [
+					'출처가 불분명한 연락이나 링크는 연구실·학교 공식 채널을 통해 직접 확인하세요.',
+					'공개된 소속·연락처 정보의 노출 범위를 주기적으로 점검하세요.',
+				];
+				$('resultPanel').innerHTML = '<div class="recommendations">' + list.map((a, i) => `
+					<article class="card">
+						<div class="number">0${i + 1}</div>
+						<h3>${escapeHtml(a)}</h3>
+						<p class="sub">소속 관계와 문맥 정보의 연결을 이해하고, 연락의 진위를 직접 확인하세요.</p>
+					</article>
+				`).join('') + '</div>';
+				return;
+			}
+
+			if (!model.paths.length) {
+				$('resultPanel').innerHTML = `
+					<div class="card empty">
+						<span class="tag">위험 경로 0건</span>
+						<h2>현재 분석 규칙에 해당하는 경로가 없어요</h2>
+						<p class="sub">모든 사칭 위험이 없거나 완전히 안전하다는 뜻은 아닙니다.<br>개인·기관 문맥 및 원문 근거 탭에서 확인된 정보를 살펴보세요.</p>
+					</div>`;
+				return;
+			}
+
+			const p = model.paths[selected] || model.paths[0];
+			const resolveValue = (id) => model.exposures.find((x) => x.id === id)?.value || id;
+
+			$('resultPanel').innerHTML = `
+				<div class="result-grid">
+					<div>
+						${model.paths.map((path, i) => `
+							<button class="card path ${i === selected ? 'selected' : ''}" data-path="${i}" aria-pressed="${i === selected}">
+								<div class="path-head">
+									<h2>${escapeHtml(path.title)}</h2>
+									<span class="badge ${i ? 'candidate' : ''}">${i ? '◇' : '✓'} ${escapeHtml(path.status)}</span>
+								</div>
+								<p class="sub">${escapeHtml(path.description)}</p>
+								<div class="path-flow">
+									<div class="chips">
+										${(path.ids || []).map((id) => `<span class="chip">${escapeHtml(resolveValue(id))}</span>`).join('')}
+									</div>
+									<span class="arrow" aria-hidden="true">→</span>
+									<span class="destination">${escapeHtml(path.title)}</span>
+								</div>
+							</button>
+						`).join('')}
+						<p class="form-help">정보 간 연결은 관계 그래프 기반의 잠재적 경로이며 실제 공격 이력이 아닙니다.</p>
+					</div>
+					<aside class="card detail">
+						<div class="detail-label">SELECTED PATH</div>
+						<h2>${escapeHtml(p.title)}</h2>
+						<span class="badge ${selected ? 'candidate' : ''}">${escapeHtml(p.status)}</span>
+						<p class="sub" style="margin-top:13px">${escapeHtml(p.description || '')}</p>
+						<hr>
 						<h3>판단 근거</h3>
-						<p>${p.reason}</p>
+						<p>${escapeHtml(p.reason || '')}</p>
 						<h3>연결된 공개 정보</h3>
 						<ul>
-							${p.ids.map(id => `<li>${escapeHtml(demoData.exposures.find(x => x.id === id).value)}</li>`).join('')}
+							${(p.ids || []).map((id) => `<li>${escapeHtml(resolveValue(id))}</li>`).join('')}
 						</ul>
 						<hr>
-							<h3>대응 방법</h3>
-							<ul>
-								${p.actions.map(a => `<li>${a}</li>`).join('')}
-							</ul>
-							<button class="btn secondary" data-path-sources="">연결된 정보와 출처 보기 ↗</button>
-				</aside>
-			</div>`;
+						<h3>대응 방법</h3>
+						<ul>
+							${(p.actions || []).map((a) => `<li>${escapeHtml(a)}</li>`).join('')}
+						</ul>
+						<button class="btn secondary" data-path-sources="">연결된 정보와 출처 보기 ↗</button>
+					</aside>
+				</div>`;
 		}
-		document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; renderTab(); });
-		document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { mode = b.dataset.mode; renderResult(); });
-		$('resultPanel').addEventListener('click', e => { const path = e.target.closest('[data-path]'); if (path) { selected = Number(path.dataset.path); renderTab(); return; } const exp = e.target.closest('[data-exposure]'); if (exp) openSources([exp.dataset.exposure]); if (e.target.closest('[data-path-sources]')) openSources(demoData.paths[selected].ids); });
+
+		document.querySelectorAll('[data-tab]').forEach((b) => {
+			b.onclick = () => {
+				tab = b.dataset.tab;
+				renderTab();
+			};
+		});
+
+		document.querySelectorAll('[data-mode]').forEach((b) => {
+			b.onclick = () => {
+				mode = b.dataset.mode;
+				document.querySelectorAll('[data-mode]').forEach((item) => {
+					item.classList.toggle('active', item.dataset.mode === mode);
+				});
+				renderResult();
+			};
+		});
+
+		$('resultPanel').addEventListener('click', (e) => {
+			const pathBtn = e.target.closest('[data-path]');
+			if (pathBtn) {
+				selected = Number(pathBtn.dataset.path);
+				renderTab();
+				return;
+			}
+			const expBtn = e.target.closest('[data-exposure]');
+			if (expBtn) {
+				openSources([expBtn.dataset.exposure]);
+				return;
+			}
+			if (e.target.closest('[data-path-sources]')) {
+				const model = getActiveModel();
+				openSources(model.paths[selected]?.ids || []);
+			}
+		});
+
 		function openSources(ids) {
-			$('dialogBody').innerHTML = ids.map(id => {
-				const e = demoData.exposures.find(x => x.id === id); return `<section class="source-block">
-				<span class="tag">${escapeHtml(e.type)}</span>
-				<h3 style="margin-top:10px">${escapeHtml(e.value)}</h3>
-				<div class="evidence">“${escapeHtml(e.evidence)}”</div>
-				<a href="${e.source}" target="_blank" rel="noopener noreferrer">${e.source} ↗</a>
-				<p class="form-help">실제 근거가 아닌 가상 예시 출처</p>
-			</section>`;
-			}).join(''); $('sourceDialog').showModal();
+			const model = getActiveModel();
+			$('dialogHint').textContent = liveResult && mode === 'normal'
+				? 'v0.3 응답에서 확인된 항목과 출처 정보입니다.'
+				: '출처와 원문은 화면 상태 확인을 위한 예시 데이터입니다.';
+
+			$('dialogBody').innerHTML = (ids || []).map((id) => {
+				const e = model.exposures.find((x) => x.id === id) || {
+					type: '항목',
+					value: id,
+					evidence: '상세 근거 정보',
+					source: '',
+				};
+				const safeUrl = /^https?:\/\//i.test(e.source || '') ? e.source : '';
+				return `
+					<section class="source-block">
+						<span class="tag">${escapeHtml(e.type)}</span>
+						<h3 style="margin-top:10px">${escapeHtml(e.value)}</h3>
+						<div class="evidence">“${escapeHtml(e.evidence)}”</div>
+						${safeUrl
+							? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeUrl)} ↗</a>`
+							: '<span class="form-help">외부 링크 없음</span>'}
+					</section>`;
+			}).join('');
+
+			$('sourceDialog').showModal();
 		}
-		$('closeDialog').onclick = () => $('sourceDialog').close(); $('sourceDialog').addEventListener('click', e => {
+
+		$('closeDialog').onclick = () => $('sourceDialog').close();
+		$('sourceDialog').addEventListener('click', (e) => {
 			if (e.target === $('sourceDialog')) {
-				const r = $('sourceDialog').getBoundingClientRect(); if (e.clientX < r.left || e.clientX >
-					r.right || e.clientY < r.top || e.clientY > r.bottom) $('sourceDialog').close();
+				const r = $('sourceDialog').getBoundingClientRect();
+				if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+					$('sourceDialog').close();
+				}
 			}
 		});
 	</script>
