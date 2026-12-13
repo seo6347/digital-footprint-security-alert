@@ -342,10 +342,9 @@ def test_organization_navigation_keeps_citable_lab_claims_separate(anchor):
     assert other not in wire.preparations
     assert unrelated_about not in wire.preparations
     assert (about in wire.urls) == (anchor != "conflicting_main")
-    accepted = anchor in {"visible_h2", "title_with_about"}
     assert (research in wire.urls) == (anchor != "conflicting_main")
     lab = next(entity for entity in result.context.entities if entity.entity_id == result.approval.laboratory_id)
-    if accepted:
+    if anchor != "conflicting_main":
         assert lab.label == "Example Lab"
         assert result.analysis.organization_context
         assert result.analysis.personal_profile
@@ -353,11 +352,14 @@ def test_organization_navigation_keeps_citable_lab_claims_separate(anchor):
         assert any(claim.content.subtype == "research_field" for claim in organization_claims)
         assert all(claim.content.subtype != "research_field" for claim in result.context.claims
                    if claim.owner_id == result.subject.subject_id)
-        if anchor == "title_with_about":
+        if anchor in {"title_with_about", "conflicting_about"}:
             main_source = next(source.source_id for source in result.exploration.sources if source.final_url == MAIN)
             main_snapshot = next(snapshot.snapshot_id for snapshot in result.exploration.snapshots
                                  if snapshot.source_id == main_source)
             assert all(evidence.snapshot_id != main_snapshot for evidence in result.context.evidence)
+        if anchor == "conflicting_about":
+            assert {claim.content.value for claim in organization_claims} == {"Example Lab", "distributed systems"}
+            assert {edge.kind for edge in result.context.relations if edge.from_id == lab.entity_id} == {"RESEARCHES"}
     else:
         assert lab.label == "승인된 연구실"
         assert not any(claim.owner_id == result.approval.laboratory_id for claim in result.context.claims)

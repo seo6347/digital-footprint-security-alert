@@ -591,6 +591,26 @@ def test_st4_blocker_third_party_contact_is_missing_from_wire_and_output(monkeyp
         assert forbidden not in public and forbidden not in diagnostics
 
 
+def test_research_platform_is_local_only_and_personal_filter_stays_strict(monkeypatch):
+    routes = site(
+        extra="<p>Research interests: GitHub workflow mining</p>",
+        about_extra=("<section><h2>Research Areas</h2><div><h3>GitHub Workflow Analysis</h3>"
+                     "<p>This area studies GitHub histories. Contact private@example.net.</p></div></section>"
+                     "<p>Our lab is led by Dr. Rowan Vale.</p>"),
+    )
+    wire, sent = [], []
+    state, _, clock = setup(routes, gateway=gateway(lambda _: [], sent, monkeypatch, wire=wire))
+    result = ST3["drive"](state, clock)
+    assert claims(result, "personal") == PERSONAL_CLAIMS
+    assert claims(result, "organization") == ORG_CLAIMS | {("interest", "research_field", "GitHub Workflow Analysis", None)}
+    assert wire
+    for body in wire:
+        assert all(fragment not in body.lower() for fragment in (
+            b"github", b"private@example.net", b"rowan vale", EMAIL.lower().encode(),
+        ))
+    assert "private@example.net" not in result.model_dump_json()
+
+
 @pytest.mark.parametrize("date", ["2023", "2023-11", "2023-11-15"])
 def test_st4_blocker_join_event_keeps_precision_and_excludes_contacts(monkeypatch, date):
     original = "I joined Example Lab in 2023."
