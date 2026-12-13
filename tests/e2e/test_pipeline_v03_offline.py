@@ -295,10 +295,10 @@ def test_bilingual_mixed_roster_uses_the_name_link_and_keeps_robots(deny_profile
     assert all(url != unrelated for url in wire.preparations)
     assert (profile in wire.urls) == (not deny_profile)
     evidence = {item.evidence_id: item for item in result.context.evidence}
-    name, = [claim for claim in result.context.claims if claim.content.subtype == "name"]
+    name, = [claim for claim in result.context.claims if getattr(claim.content, "subtype", None) == "name"]
     assert name.content.value == display_name
     assert all(evidence[item].quote == display_name for item in name.evidence_ids)
-    role, = [claim for claim in result.context.claims if claim.content.subtype == "role"]
+    role, = [claim for claim in result.context.claims if getattr(claim.content, "subtype", None) == "role"]
     assert role.content.value == "Undergraduate Student" and role.temporal is None
     ownership = next(item for item in result.context.ownerships if item.ownership_id in role.ownership_ids)
     assert {evidence[item].quote for item in role.evidence_ids} == {display_name, "Undergraduate Students"}
@@ -306,7 +306,7 @@ def test_bilingual_mixed_roster_uses_the_name_link_and_keeps_robots(deny_profile
     assert direct in name.evidence_ids and evidence[direct].quote == display_name
     if deny_profile:
         assert result.exploration.stop_reason == "policy_blocked"
-        assert result.context.claims == [role, name]
+        assert [claim for claim in result.context.claims if claim.owner_id == result.subject.subject_id] == [role, name]
     else:
         assert any(claim.content.value == "systems workshop" for claim in result.context.claims)
         assert result.exploration.stop_reason == "frontier_exhausted"

@@ -1,13 +1,16 @@
 """Structural person scopes for ST4. Claim attribution remains separate."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from ._evidence_v03 import SnapshotEvidence, Span
-from ._structure import _Document, _HEADINGS, _PAGE, _chrome, _person
+from ._structure import _Document, _HEADINGS, _PAGE, _chrome, _normalize, _person
+from .identity_v2 import index_document
 from .membership_v03 import (
-    Candidate, _PAST, _ROSTER, _institutional_heading, _labeled_heading_section, _labeled_institutional_blocks,
+    Candidate, _NONMEMBER_SECTION, _PAST, _ROSTER, _Target, _institutional_heading, _lab_statements,
+    _labeled_heading_section, _labeled_institutional_blocks, _membership_contradiction, _named_anchors,
+    personal_section, shared_profile_block,
 )
 
 _PERSONAL_SECTION = re.compile(
@@ -24,6 +27,7 @@ class OwnedRegion:
     blocks: frozenset[int]
     ownership_refs: tuple[Span, ...]
     direct_refs: tuple[Span, ...]
+    inherited: bool = False
 
 
 def _excluded_blocks(tree, roots, owner_block):
@@ -31,16 +35,14 @@ def _excluded_blocks(tree, roots, owner_block):
     labeled = set(_labeled_institutional_blocks(tree, roots))
     for bid in roots:
         block = tree.blocks[bid]
-        attrs = dict(block.attributes)
-        markers = " ".join((attrs.get("id") or "", attrs.get("class") or ""))
-        excluded_markers = {"lab-research", "lab-projects", "org-context", "related-people", "other-members"}
-        if (_chrome(block) or bid in labeled or set(markers.casefold().split()) & excluded_markers
+        if (_chrome(block) or bid in labeled or shared_profile_block(block)
                 or (_person(block) and not tree.inside(owner_block, bid))):
             excluded.update(tree.descendants[bid])
     for unit in tree.units:
         if unit.block_id not in roots or tree.blocks[unit.block_id].tag not in _HEADINGS:
             continue
         if (_institutional_heading(unit.value) or _ROSTER.fullmatch(unit.value) or _PAST.search(unit.value)
+                or _NONMEMBER_SECTION.fullmatch(unit.value)
                 or _INSTITUTIONAL_REGION.fullmatch(unit.value)):
             excluded.update(_labeled_heading_section(tree, unit.block_id, None, owner_block) & roots)
     return excluded
@@ -82,7 +84,8 @@ def _profile_regions(page, link):
     for unit in tree.units:
         bid = unit.block_id
         if (bid not in roots or bid in excluded or bid <= owner_heading
-                or tree.blocks[bid].tag not in _HEADINGS or not _PERSONAL_SECTION.fullmatch(unit.value)):
+                or tree.blocks[bid].tag not in _HEADINGS
+                or not (personal_section(unit.value) or _PERSONAL_SECTION.fullmatch(unit.value))):
             continue
         direct = tuple(page.text(index) for index in unit.indices
                        if page.document.texts[index].raw_text.strip())
@@ -97,6 +100,65 @@ def _profile_regions(page, link):
             add(sibling, (), heading=direct)
             sibling = tree.next_siblings.get(sibling)
     return tuple(output)
+
+
+def _inherited_profile_regions(page, link, laboratory_name):
+    tree = index_document(page.document)
+    mains = [bid for bid, block in tree.blocks.items() if block.tag == "main"]
+    if len(mains) > 1:
+        return
+    scope = mains[0] if mains else next(
+        (bid for bid, block in tree.blocks.items() if block.tag == "body"), min(tree.blocks)
+    )
+    roots = tree.descendants[scope]
+    if any(unit.block_id in roots and tree.blocks[unit.block_id].tag == "h1"
+           and (_ROSTER.fullmatch(unit.value) or _institutional_heading(unit.value))
+           for unit in tree.units):
+        return
+    excluded = _excluded_blocks(tree, roots, scope)
+    # Unmarked person headings and explicit name fields can still start
+    # an independent region inside an otherwise personal page.
+    for bid, (_, _, names, _) in _named_anchors(page, tree, _Target(link.origin.name, "")).items():
+        if bid in roots and names.isdisjoint(link.origin.names):
+            if tree.blocks[bid].tag in _HEADINGS:
+                excluded.update(_labeled_heading_section(tree, bid, scope, scope))
+            else:
+                container = next((root for root in tree.paths[bid] if root != scope
+                                  and tree.blocks[root].tag in {"article", "section", "li", "tr", "dl"}), bid)
+                excluded.update(tree.descendants[container])
+
+    proof = (link.href, *link.origin.member_refs)
+    headings = {unit.block_id for unit in tree.units if tree.blocks[unit.block_id].tag in _HEADINGS}
+    output = []
+    for unit in tree.units:
+        bid = unit.block_id
+        if (bid not in roots or bid in excluded or tree.blocks[bid].tag not in _HEADINGS
+                or not personal_section(unit.value) or page.has_inline_exclusions(unit.indices)):
+            continue
+        heading = tuple(page.text(index) for index in unit.indices if page.document.texts[index].raw_text.strip())
+        if not heading or not all(page.validate(span) for span in heading):
+            continue
+        parent = tree.blocks[bid].parent_id
+        if parent is not None and parent != scope and tree.blocks[parent].tag in {"section", "article", "div"}:
+            blocks = frozenset(tree.descendants[parent])
+            if (blocks.isdisjoint(excluded) and headings & blocks == {bid}
+                    and all(item.indices[0] >= unit.indices[0] for item in tree.units if item.block_id in blocks)):
+                output.append(OwnedRegion(page.snapshot.snapshot_id, parent, blocks, (*proof, *heading), (), inherited=True))
+                continue
+        sibling = tree.next_siblings.get(bid)
+        while sibling is not None and sibling not in excluded and tree.blocks[sibling].tag not in _HEADINGS:
+            blocks = frozenset(tree.descendants[sibling])
+            if blocks.isdisjoint(excluded) and any(item.block_id in blocks for item in tree.units):
+                output.append(OwnedRegion(page.snapshot.snapshot_id, sibling, blocks, (*proof, *heading), (), inherited=True))
+            sibling = tree.next_siblings.get(sibling)
+
+    owned_blocks = {bid for region in output for bid in region.blocks}
+    units = (unit for unit in tree.units if unit.block_id in owned_blocks and not page.has_inline_exclusions(unit.indices))
+    statements = tuple(statement for statement in _lab_statements(
+        page, units, link.origin.names, _normalize(laboratory_name or ""), implicit_owner=True,
+    ) if all(page.validate(ref) for ref in statement.refs))
+    if not _membership_contradiction((link.origin, replace(link.origin, lab_statements=statements))):
+        yield from output
 
 
 def _card_ownership(card, page):
@@ -116,7 +178,8 @@ def _card_ownership(card, page):
     return None
 
 
-def resolve_ownership(candidate: Candidate | None, pages: Mapping[str, SnapshotEvidence]) -> tuple[OwnedRegion, ...]:
+def resolve_ownership(candidate: Candidate | None, pages: Mapping[str, SnapshotEvidence], *,
+                      profile_links=(), laboratory_name=None) -> tuple[OwnedRegion, ...]:
     """Use the selected candidate's independently checked representations and profile links."""
     if candidate is None:
         return ()
@@ -127,6 +190,11 @@ def resolve_ownership(candidate: Candidate | None, pages: Mapping[str, SnapshotE
     for link in candidate.profiles:
         if link.destination is not None:
             cards.extend(_profile_regions(pages[link.destination.key[0]], link))
+    for link in profile_links:
+        if link.origin.key == candidate.key:
+            for sid in link.inheritance_snapshots:
+                if sid in pages:
+                    cards.extend(_inherited_profile_regions(pages[sid], link, laboratory_name))
     unique = {}
     for region in cards:
         key = (region.snapshot_id, region.root)

@@ -451,6 +451,18 @@ class ExplorationSession:
         except (ValueError, FetchProblem):
             return None
 
+    def link_destination_key(self, ref: LinkRef) -> tuple[str, str] | None:
+        """Compare observed card links without making them eligible for acquisition."""
+        try:
+            record, link = self._store._link_record(ref)
+        except ValueError:
+            return None
+        url = self._observed_url(record.snapshot.document, link)
+        if url is None:
+            return None
+        source = self._frontier.visible_alias(url)
+        return ("source", source) if source is not None else ("url", url)
+
     def _check_redirect(self, candidate, purpose, previous, url, directory_url):
         node = self._frontier.nodes.get(url)
         observed = False

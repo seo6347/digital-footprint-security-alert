@@ -26,6 +26,12 @@ GOLD_TYPES = {
     "department": ("affiliation", None), "lead": ("relationship", "lab_lead"),
     "research": ("interest", "research_field"), "project": ("activity", None), "activity": ("activity", None),
 }
+PERSONAL_GOLD_TYPES = {
+    "name": ("identity", "name"), "role": ("identity", "role"), "email": ("contact", "email"),
+    "laboratory": ("affiliation", "laboratory"), "university": ("affiliation", "university"),
+    "interest": ("interest", None), "activity": ("activity", None), "participation": ("activity", None),
+}
+PERSONAL_EXTENSIONS = {"education": "education", "career": "career"}
 
 
 def _baseline_sources(destination, *, revision=BASELINE, analysis_revision="HEAD"):
@@ -125,12 +131,27 @@ def _observe(service_type, identity, choose, *, scope, page_urls=()):
     from dfsa.contracts.v03 import ConfirmationResponse, SubjectInput
 
     class ObservedService(service_type):
+        personal_snapshots = frozenset()
+
         def _publish(self, entry, profiling, report):
             super()._publish(entry, profiling, report)
             self.observed = entry.profiling.exploration
 
         def _finish(self, entry, exploration, profiling=None, analysis=None, *, errors=()):
             current = entry.profiling.exploration
+            if page_urls and profiling is not None and profiling.context is not None:
+                state = entry.profiling
+                pages = state._pages()
+                review = state._review(pages, state._rejected)
+                decision = state._decision(review, pages, None, None)
+                if decision.selected is not None and profiling.context.membership.status == "verified":
+                    self.personal_snapshots = frozenset(
+                        link.observation.snapshot_id for link in review.links
+                        if link.origin.key == decision.selected.key
+                        and (link.destination is not None or link.inheritance_snapshots)
+                        and link.observation.snapshot_id in pages
+                        and pages[link.observation.snapshot_id].snapshot.final_url in page_urls
+                    )
             super()._finish(entry, exploration, profiling, analysis, errors=errors)
             self.observed = current
 
@@ -168,7 +189,7 @@ def _observe(service_type, identity, choose, *, scope, page_urls=()):
     return dict(
         identity=identity, subject=result.subject, approval=result.approval,
         confirmation=confirmation, final=_checkpoint(service.observed, result.exploration),
-        requests=result.exploration.budget.requests_used,
+        requests=result.exploration.budget.requests_used, personal_snapshots=service.personal_snapshots,
     ), result
 
 
@@ -272,20 +293,28 @@ def _trace(state):
     from dfsa.modules.profiling._context_v03 import TAXONOMY, _official_pages, index_document, rule_proposals
     from dfsa.modules.profiling.pipeline_v03 import _context_input
 
-    pages, _, prepared = _context_input(state)
+    pages, owned, prepared = _context_input(state)
     trees = {sid: index_document(page.document) for sid, page in pages.items()}
     request = state.exploration_request(ExplorationPurpose.ORGANIZATION_CONTEXT)
     frontier = _official_pages(pages, trees, state.exploration.main_snapshot_id(), state.exploration, request)
 
     def locations(units):
-        return {(span.snapshot_id, span.text_id) for unit in units if unit.scope == "organization" for span in unit.refs}
+        return {(unit.scope, span.snapshot_id, span.text_id) for unit in units for span in unit.refs}
 
     rules = {}
     for proposal in rule_proposals(prepared):
         exposure, subtype = TAXONOMY.get(proposal.kind, (None, None))
         for location in locations(proposal.citations):
             rules.setdefault(location, set()).add((exposure, subtype, _fact_value(proposal.value), proposal.temporal))
-    return set(frontier.pages), locations(prepared.units), rules
+    owned_blocks = {}
+    for region in owned.values():
+        owned_blocks.setdefault(region.snapshot_id, set()).update(region.blocks)
+    personal = set()
+    for sid, blocks in owned_blocks.items():
+        personal.update((sid, index) for index, text in enumerate(pages[sid].document.texts) if text.block_id in blocks)
+        if any(span.block_id in blocks for span in pages[sid].hrefs.values()):
+            personal.add((sid, None))
+    return set(frontier.pages), locations(prepared.units), rules, personal
 
 
 def _fact_value(value):
@@ -392,25 +421,26 @@ def _personal_evidence(context):
 
 
 def _facts_with_added_evidence(before, after):
-    def by_fact(context):
-        keys = _claim_keys(context)
-        evidence = {item.evidence_id: _locator(item) for item in context.evidence}
-        return {keys[claim.claim_id]: {evidence[key] for key in claim.evidence_ids}
-                for claim in context.claims if keys[claim.claim_id][0] == "organization"}
-
-    old, new = by_fact(before), by_fact(after)
-    return sum(bool(new[key] - old[key]) for key in old.keys() & new.keys())
+    old, new = (_evidence_by_fact(context) for context in (before, after))
+    return sum(bool(new[key] - old[key]) for key in old.keys() & new.keys() if key[0] == "organization")
 
 
-def _gold_diagnostics(gold, facts, trace):
-    official, prepared, rules = trace
+def _evidence_by_fact(context):
+    keys = _claim_keys(context)
+    evidence = {item.evidence_id: _locator(item) for item in context.evidence}
+    return {keys[claim.claim_id]: {evidence[key] for key in claim.evidence_ids} for claim in context.claims}
+
+
+def _gold_diagnostics(gold, facts, trace, scope):
+    official, prepared, rules, personal = trace
     omissions = {}
     for number, (fact, evidence) in enumerate(gold.items(), 1):
         if fact in facts:
             continue
-        locations = {item for item in evidence if item[0] in official}
+        locations = {(scope, *item) for item in evidence
+                     if (item in personal if scope == "personal" else item[0] in official)}
         if not locations:
-            reason = "C_inheritance"
+            reason = "C_personal_ownership" if scope == "personal" else "C_inheritance"
         elif not locations.intersection(prepared):
             reason = "D_context_preparation_excluded_original_text"
         elif any((*fact[2:4], *fact[-2:]) in rules.get(location, ()) for location in locations):
@@ -434,13 +464,13 @@ def _require_same_analysis(baseline, revised):
 
 
 def _compare(observation, live_result, baseline, revised, *, organization_gold=None, complete=True,
-             additional=None, review_published=None):
+             personal_gold=None, additional=None, review_published=None, review_personal=None):
     from dfsa.contracts.v03 import DFSAResult
 
     DFSAResult.model_validate_json(live_result.model_dump_json())
     _require_same_analysis(baseline, revised)
-    review = organization_gold if isinstance(organization_gold, dict) else None
-    captured = pickle.dumps({**observation, "review": bool(review)})
+    review = isinstance(organization_gold, dict) and bool(organization_gold)
+    captured = pickle.dumps({**observation, "review": review or bool(personal_gold)})
 
     def run(source):
         # The worker only unpickles a checkpoint created in this process and
@@ -465,41 +495,49 @@ def _compare(observation, live_result, baseline, revised, *, organization_gold=N
             or _analysis_key(live, live_result.analysis) != _analysis_key(*after[:2])):
         raise ValueError("Fixed-document result differs from the live B-to-C boundary")
     before = run(baseline)
-    metrics = _comparison_metrics(before, after, observation["requests"], organization_gold, complete)
+    metrics = _comparison_metrics(before, after, observation["requests"], organization_gold, complete,
+                                  personal_gold=personal_gold)
     if additional is not None:
         _require_same_analysis(additional, revised)
         metrics["additional_improvement"] = _comparison_metrics(
-            run(additional), after, observation["requests"], organization_gold, complete,
+            run(additional), after, observation["requests"], organization_gold, complete, personal_gold=personal_gold,
         )
     if review_published is not None:
         metrics["after"]["misattributed_organization_claims"] = review_published(after[0], observation)
+    if review_personal is not None:
+        metrics["after"]["misattributed_personal_claims"] = review_personal(after[0], observation)
     return metrics
 
 
-def _comparison_metrics(before, after, requests, organization_gold, complete):
-    review = organization_gold if isinstance(organization_gold, dict) else None
+def _comparison_metrics(before, after, requests, organization_gold, complete, *, personal_gold=None):
     old, new = (set(_claim_keys(context).values()) for context, *_ in (before, after))
     previous, revised_metrics = _metrics(before, requests), _metrics(after, requests)
     for metrics, facts, evaluation in ((previous, old, before), (revised_metrics, new, after)):
-        organization = {fact for fact in facts if fact[0] == "organization"}
-        matches = len(organization.intersection(organization_gold)) if organization_gold is not None else None
-        precision = matches / len(organization) if complete and matches is not None and organization else None
-        recall = matches / len(organization_gold) if complete and matches is not None and organization_gold else None
-        metrics["organization_precision"] = precision
-        metrics["organization_recall"] = recall
-        f1 = None
-        if precision is not None and recall is not None:
-            f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-        metrics["organization_f1"] = f1
-        metrics["gold_matches"] = matches
-        metrics["organization_claims_outside_gold"] = len(organization) - matches if matches is not None else None
-        if review:
-            cases = _gold_diagnostics(review, facts, evaluation[-1])
-            metrics["gold_omissions"] = dict(Counter(cases.values()))
-            metrics["gold_omissions_by_row"] = cases
+        for scope, gold in (("organization", organization_gold), ("personal", personal_gold)):
+            candidates = {fact for fact in facts if fact[0] == scope}
+            matches = len(candidates.intersection(gold)) if gold is not None else None
+            precision = matches / len(candidates) if complete and matches is not None and candidates else None
+            recall = matches / len(gold) if complete and matches is not None and gold else None
+            f1 = None
+            if precision is not None and recall is not None:
+                f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+            metrics[f"{scope}_precision"] = precision
+            metrics[f"{scope}_recall"] = recall
+            metrics[f"{scope}_f1"] = f1
+            metrics[f"{scope}_claims_outside_gold"] = len(candidates) - matches if matches is not None else None
+            metrics[f"{scope}_facts_per_request"] = len(candidates) / requests if requests else None
+            prefix = "" if scope == "organization" else "personal_"
+            metrics[f"{prefix}gold_matches"] = matches
+            metrics[f"{scope}_gold_size"] = len(gold) if gold is not None else None
+            if isinstance(gold, dict):
+                cases = _gold_diagnostics(gold, facts, evaluation[-1], scope)
+                metrics[f"{prefix}gold_omissions"] = dict(Counter(cases.values()))
+                metrics[f"{prefix}gold_omissions_by_row"] = cases
     minimum = dict(personal_claims=2, organization_claims=2, relations=3, graph_nodes=4, graph_edges=3)
     recommended = dict(personal_claims=3, organization_claims=3, relations=4, gateway_eligible_units=1)
     before_analysis, after_analysis = (_analysis_key(*data[:2]) for data in (before, after))
+    old_evidence, new_evidence = (_evidence_by_fact(data[0]) for data in (before, after))
+    lost = [(key[0], len(evidence - new_evidence.get(key, set()))) for key, evidence in old_evidence.items()]
     return dict(
         comparison="fixed_snapshot_b_to_c", http_requests=requests,
         before=previous, after=revised_metrics, both_called_c=before[1] is not None and after[1] is not None,
@@ -509,6 +547,9 @@ def _comparison_metrics(before, after, requests, organization_gold, complete):
         != (after_analysis[-2:] if after_analysis else ((), ())),
         retained_facts=len(old & new),
         retained_personal_facts=sum(fact[0] == "personal" for fact in old & new),
+        added_personal_facts=sum(fact[0] == "personal" for fact in new - old),
+        lost_personal_claim_evidence=sum(count for scope, count in lost if scope == "personal"),
+        lost_organization_claim_evidence=sum(count for scope, count in lost if scope == "organization"),
         added_organization_facts=sum(fact[0] == "organization" for fact in new - old),
         organization_facts_with_additional_evidence=_facts_with_added_evidence(before[0], after[0]),
         previous_personal_evidence=len(_personal_evidence(before[0])),
@@ -527,7 +568,17 @@ def _review_snapshots(observation):
     from dfsa.modules.profiling._evidence_v03 import SnapshotEvidence
 
     final = observation["final"]
-    records = [record for record in final["store"].sources.values() if not looks_personal(record.snapshot.final_url)]
+    frontier = final["frontier"]
+    personal = observation.get("personal_snapshots", frozenset())
+    profile_sources = {
+        frontier.visible_alias(link.url) for links in frontier._links.values() for link in links
+        if "profile" in link.classification.roles
+    }
+    records = [
+        record for record in final["store"].sources.values()
+        if record.snapshot.snapshot_id in personal
+        or (record.snapshot.source_id not in profile_sources and not looks_personal(record.snapshot.final_url))
+    ]
     pages = [SnapshotEvidence(record.snapshot, verified=record.verified) for record in records]
     gold = {}
 
@@ -553,8 +604,8 @@ def _review_snapshots(observation):
 
     for number, page in enumerate(pages, 1):
         path = urlsplit(page.snapshot.final_url).path
-        print(f"{number} {safe(path)} ({len(page.document.blocks)} blocks)")
-    frontier = final["frontier"]
+        label = "approved target profile" if page.snapshot.snapshot_id in personal else safe(path)
+        print(f"{number} {label} ({len(page.document.blocks)} blocks)")
     candidates = {
         link.url for page in pages for link in frontier._links.get(page.document.source_id, ())
         if link.classification.roles & {"about", "research", "projects", "news", "org_detail"}
@@ -586,40 +637,80 @@ def _review_snapshots(observation):
                             except ValueError:
                                 continue
                             print(f"  Text {index} [{span.start}:{span.end}] {safe(span.quote)[:360]}")
+                    if page.snapshot.snapshot_id in personal:
+                        for index, span in page.hrefs.items():
+                            if span.block_id == block.block_id and span.quote == "mailto:" + observation["identity"]["email"]:
+                                print(f"  Href {index} [published subject email]")
                 continue
             if command != "g" or args:
                 raise ValueError("Unknown review command")
-            row = json.loads(getpass('Fact JSON with category, value, page, texts, basis, and optional temporal: '))
-            exposure, subtype = GOLD_TYPES[row["category"]]
+            row = json.loads(getpass('Fact JSON with scope, category, value, page, texts, basis, and optional temporal: '))
+            scope = row.get("scope", "organization")
+            category = row["category"]
+            if scope not in {"personal", "organization"}:
+                raise ValueError("Unknown gold scope")
             value, basis = row["value"], row["basis"]
-            if not value.strip() or _private_text(value, organization_research=exposure == "interest") or not basis.strip():
-                raise ValueError("A safe fact value and local attribution basis are required")
             page = page_at(row["page"])
-            if not isinstance(row["texts"], list) or not row["texts"]:
+            if scope == "organization" and page.snapshot.snapshot_id in personal:
+                raise ValueError("The target profile cannot establish organization context")
+            kind, label = "taxonomy", ""
+            if scope == "personal" and category in PERSONAL_EXTENSIONS:
+                kind, label = "extension", PERSONAL_EXTENSIONS[category]
+                exposure, subtype = None, None
+            elif scope == "organization" and category in {"roster_role", "former_roster_role"}:
+                kind, label = "extension", category.replace("_", " ")
+                exposure, subtype = None, None
+            else:
+                exposure, subtype = (PERSONAL_GOLD_TYPES if scope == "personal" else GOLD_TYPES)[category]
+            if not value.strip() or not basis.strip():
+                raise ValueError("A safe fact value and local attribution basis are required")
+            texts = row.get("texts", [])
+            if not isinstance(texts, list):
                 raise ValueError("A fact requires original text references")
-            spans = [original(page, index) for index in row["texts"]]
+            if subtype == "email":
+                if value != observation["identity"]["email"]:
+                    raise ValueError("Email review is limited to the publicly posted subject address")
+                chosen = {(index, None) for index in texts} | {(None, index) for index in row.get("hrefs", [])}
+                spans = [span for address in page.addresses(allow_split_text=True)
+                         if address.address == value and address.exact_eligible for span in address.refs
+                         if (span.text_id, None) in chosen or any(
+                             (None, index) in chosen and ref == span for index, ref in page.hrefs.items()
+                         )]
+                recorded = value
+            else:
+                if _private_text(value, organization_research=scope == "organization" and exposure == "interest"):
+                    raise ValueError("A safe fact value is required")
+                spans = [original(page, index) for index in texts]
+                recorded = _fact_value(value)
+            if not spans:
+                raise ValueError("A fact requires original evidence")
             temporal = None
             if row.get("temporal") is not None:
                 date = TemporalMeaning.model_validate(row["temporal"])
                 temporal = date.kind, date.start, date.end
-            key = ("organization", "taxonomy", exposure, subtype, "", _fact_value(value), temporal)
+            key = (scope, kind, exposure, subtype, label, recorded, temporal)
             gold.setdefault(key, set()).update((span.snapshot_id, span.text_id) for span in spans)
             print(f"Recorded local fact {tuple(gold).index(key) + 1}")
         except (ValueError, KeyError, TypeError, AttributeError):
             print("Entry could not be used. Check the local command and evidence references.")
 
 
-def _review_published(context, observation):
+def _review_published(context, observation, *, scope="organization"):
     """Review semantic attribution locally after the original evidence has been checked."""
     evidence = {item.evidence_id: item for item in context.evidence}
     snapshots = {record.snapshot.snapshot_id: urlsplit(record.snapshot.final_url).path
                  for record in observation["final"]["store"].sources.values()}
-    claims = [claim for claim in context.claims if claim.owner_id == context.membership.laboratory_id]
+    owner = context.membership.subject_id if scope == "personal" else context.membership.laboratory_id
+    claims = [claim for claim in context.claims if claim.owner_id == owner]
+    print(f"Review published {scope} claims:")
     for number, claim in enumerate(claims, 1):
-        print(f"Claim {number}: {claim.content.value!r}")
+        contact = getattr(claim.content, "subtype", None) == "email"
+        print(f"Claim {number}: {'[published subject email]' if contact else repr(claim.content.value)}")
         for key in claim.evidence_ids:
             item = evidence[key]
-            print(f"  {snapshots[item.snapshot_id]!r} block {item.block_id} [{item.start}:{item.end}] {item.quote!r}")
+            path = "approved target profile" if item.snapshot_id in observation.get("personal_snapshots", ()) else snapshots[item.snapshot_id]
+            quote = "[published subject email]" if contact else repr(item.quote)
+            print(f"  {path!r} block {item.block_id} [{item.start}:{item.end}] {quote}")
     while True:
         reply = input("Enter misattributed claim numbers separated by spaces, 0 for none, or p to skip: ").strip()
         if reply == "p":
@@ -689,9 +780,14 @@ def main():
                 orchestrator_v03.OrchestratorV03, identity, choose, scope=options.site_url, page_urls=options.page_url,
             )
             gold, complete = _review_snapshots(observation) if options.review_snapshots else (None, False)
+            organization_gold = None if gold is None else {key: refs for key, refs in gold.items() if key[0] == "organization"}
+            personal_gold = None if gold is None else {key: refs for key, refs in gold.items() if key[0] == "personal"}
             metrics = _compare(
-                observation, result, baseline, revised, organization_gold=gold, complete=complete,
+                observation, result, baseline, revised, organization_gold=organization_gold, complete=complete,
+                personal_gold=personal_gold,
                 additional=additional, review_published=_review_published if options.review_snapshots else None,
+                review_personal=(lambda context, capture: _review_published(context, capture, scope="personal"))
+                if options.review_snapshots else None,
             )
         except (ValueError, subprocess.SubprocessError, KeyboardInterrupt, EOFError, OSError):
             raise SystemExit("Observation or controlled comparison stopped at a local verification boundary.") from None

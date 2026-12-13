@@ -262,7 +262,7 @@ class ProfilingState:
         main = self.exploration.main_snapshot_id()
         return review_membership(
             self._subject, self._email, pages.values(), rejected=rejected_candidate, main_snapshot_id=main,
-            inspect=inspect,
+            inspect=inspect, destination_key=self.exploration.link_destination_key,
         )
 
     def _candidate(self, review, pages, key):
@@ -329,7 +329,11 @@ class ProfilingState:
         ), keys
 
     def _owned(self, pages, decision):
-        return tuple(region for region in resolve_ownership(decision.selected, pages)
+        regions = resolve_ownership(
+            decision.selected, pages, profile_links=decision.review.links,
+            laboratory_name=decision.review.laboratory_name,
+        )
+        return tuple(region for region in regions
                      if all(pages.get(span.snapshot_id) is not None and pages[span.snapshot_id].validate(span)
                             for span in region.ownership_refs)
                      and all(validate_region_evidence(pages[region.snapshot_id], region, span)
@@ -590,7 +594,9 @@ def _static_context_for_rendering(state, pages):
     selected = decision.selected
     if selected is None and len(review.offer_candidates) == 1:
         selected = review.offer_candidates[0]
-    owned = {str(index): region for index, region in enumerate(resolve_ownership(selected, http))}
+    links = review.links if decision.selected is not None else ()
+    regions = resolve_ownership(selected, http, profile_links=links, laboratory_name=review.laboratory_name)
+    owned = {str(index): region for index, region in enumerate(regions)}
     context = prepare_context(state, http, owned, selected)
     verified = validate_proposals(context, http, owned, rule_proposals(context), (), ContextDiagnostics())
     useful = {(scope, ref.snapshot_id) for scope, fact, units in verified if fact.kind != "name"

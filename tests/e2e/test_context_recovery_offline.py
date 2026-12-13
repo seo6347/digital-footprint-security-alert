@@ -133,7 +133,7 @@ def test_roster_roles_respect_current_conflicts_and_keep_historical_dates(monkey
         PROFILE: f'<main><h1>Alex Kim</h1><section><h2>Biography</h2>{body}</section></main>',
     }
     result, _, _ = run_recovery(monkeypatch, routes)
-    roles = [item for item in result.context.claims if item.content.subtype == "role"]
+    roles = [item for item in result.context.claims if getattr(item.content, "subtype", None) == "role"]
     assert len(roles) == len(expected)
     assert {temporal for kind, subtype, _, temporal in facts(result, "personal") if subtype == "role"} == expected
     assert all(item.content.value == "Undergraduate Student" for item in roles)
@@ -237,6 +237,158 @@ def test_conflicting_intro_and_nameless_profile_are_diagnosed_without_claims(mon
     assert counts["organization_conflicting_publisher"] == 1
 
 
+def test_linked_nameless_profile_reaches_service_with_local_evidence(monkeypatch):
+    routes = recovery_site()
+    routes[PROFILE] = (
+        '<main><h1>Profile</h1>'
+        '<section><h2>Education</h2><dl><dt>Degree</dt><dd>MSc in computing</dd></dl></section>'
+        '<section><h2>Professional Experience</h2><ul>'
+        '<li>Data Engineer at Northbridge University from 2021 to 2023</li></ul></section>'
+        '<section><h2>Biography</h2><table><tr><th>Position</th><td>Data Scientist</td></tr></table></section>'
+        '<section><h2>Research Interests</h2><ul><li>adaptive routing</li></ul></section>'
+        '<section><h2>Research Activities</h2><ul><li>campus workshop</li></ul></section>'
+        '<section><h2>Academic Contact</h2><a href="mailto:' + SUBJECT.email.get_secret_value() + '">Email</a>'
+        '<p>Contact: office@example.org</p></section>'
+        '<section class="other-members"><h2>Jamie Lee</h2><h3>Education</h3>'
+        '<p>Degree: MSc in botany</p></section></main>'
+    )
+    result, diagnostics, urls = run_recovery(monkeypatch, routes)
+    assert result.context.membership.method == "user_confirmed"
+    assert urls.count(PROFILE) == 1 and diagnostics.gateway_calls == 0
+    assert facts(result, "personal") >= {
+        ("identity", "name", "Alex Kim", None),
+        ("interest", None, "adaptive routing", None),
+        ("activity", None, "campus workshop", None),
+        ("contact", "email", SUBJECT.email.get_secret_value(), None),
+    }
+    # The confirmed directory role and incompatible undated Position are unresolved.
+    assert not {fact for fact in facts(result, "personal") if fact[0:2] == ("identity", "role")}
+    personal_ids = set(result.analysis.personal_profile.claim_ids)
+    claims = [claim for claim in result.context.claims if claim.claim_id in personal_ids]
+    assert {(claim.content.label, claim.content.value) for claim in claims if claim.content.kind == "extension"} == {
+        ("Education", "MSc in computing"), ("Career", "Data Engineer at Northbridge University"),
+    }
+    assert "MSc in botany" not in result.model_dump_json() and "office@example.org" not in result.model_dump_json()
+    evidence = {record.evidence_id: record for record in result.context.evidence}
+    profile_source, = [item.source_id for item in result.exploration.sources if item.final_url == PROFILE]
+    profile_snapshot, = [item.snapshot_id for item in result.exploration.snapshots if item.source_id == profile_source]
+    for claim in claims:
+        if claim.content.kind == "extension":
+            assert any(evidence[ref].snapshot_id == profile_snapshot for ref in claim.evidence_ids)
+            assert all(set(claim.evidence_ids).intersection(owner.region_evidence_ids)
+                       for owner in result.context.ownerships if owner.ownership_id in claim.ownership_ids)
+    career, = [claim for claim in claims if claim.content.kind == "extension" and claim.content.label == "Career"]
+    assert (career.temporal.kind, career.temporal.start, career.temporal.end) == ("period", "2021", "2023")
+
+
+@pytest.mark.parametrize("contradiction", ["heading", "title", "shared", "membership"])
+def test_inheritance_rejects_conflicts_and_shared_profile(monkeypatch, contradiction):
+    routes = recovery_site()
+    if contradiction == "shared":
+        routes[PEOPLE] = routes[PEOPLE].replace(
+            '<p>Research Assistant</p>', f'<a href="{PROFILE}">Details</a>'
+        )
+    heading = "Jamie Lee" if contradiction == "heading" else "Profile"
+    title = "<title>Jamie Lee</title>" if contradiction == "title" else ""
+    bio = "<h2>Biography</h2><p>I am no longer a member.</p>" if contradiction == "membership" else ""
+    routes[PROFILE] = f'{title}<main><h1>{heading}</h1>{bio}<h2>Education</h2><p>Degree: MSc in computing</p></main>'
+    result, _, _ = run_recovery(monkeypatch, routes)
+    assert result.context.membership.method == "user_confirmed"
+    assert "MSc in computing" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("main_intro", [False, True])
+def test_official_pi_recovery_uses_direct_role_evidence_without_an_advisor(monkeypatch, main_intro):
+    routes = recovery_site()
+    routes[MAIN] = (
+        '<main><h1>Civic Systems Lab</h1>'
+        + ('<p>Led by Professor Mira Vale at Example University.</p>' if main_intro else '')
+        + '</main><nav><a href="people">People</a></nav>'
+    )
+    routes[PEOPLE] += (
+        '<section><h2>Principal Investigator</h2><article><h3>Mira Vale</h3><p>Professor</p></article></section>'
+        '<section aria-label="Collaborators"><h2>Principal Investigator</h2>'
+        '<article><h3>Casey Reed</h3><p>Professor / PI</p></article></section>'
+        '<section><h2>Alumni</h2><article><h3>Jordan Moss</h3><p>Professor / PI</p></article></section>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    claim, = [item for item in result.context.claims
+              if getattr(item.content, "subtype", None) == "lab_lead"]
+    assert claim.content.value == "Mira Vale"
+    assert claim.claim_id in result.analysis.organization_context.claim_ids
+    evidence = {item.evidence_id: item.quote for item in result.context.evidence}
+    assert {"Mira Vale", "Principal Investigator"} <= {evidence[key] for key in claim.evidence_ids}
+    assert any("Led by Professor Mira Vale" in evidence[key] for key in claim.evidence_ids) == main_intro
+    kinds = {edge.kind for edge in result.analysis.relationship_graph.edges}
+    assert "LED_BY" in kinds and "ADVISED_BY" not in kinds
+    assert {item.content.value for item in result.context.claims
+            if item.content.kind == "extension" and item.owner_id == result.approval.laboratory_id} >= {
+        "Principal Investigator", "Alumni",
+    }
+    assert "Casey Reed" not in result.model_dump_json() and "Jordan Moss" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("section, expected", [
+    ("Principal Investigator", set()),
+    ("Co-Principal Investigators", {"Mira Vale", "Robin Moss"}),
+    ("Faculty", {"Mira Vale"}),
+])
+def test_directory_distinguishes_explicit_role_joint_and_conflicting_pi(monkeypatch, section, expected):
+    routes = recovery_site()
+    routes[PEOPLE] += (
+        f'<section><h2>{section}</h2>'
+        '<article><h3>Mira Vale</h3><p>Professor / PI</p></article>'
+        '<article><h3>Robin Moss</h3><p>Professor</p></article></section>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    leaders = {claim.content.value for claim in result.context.claims
+               if getattr(claim.content, "subtype", None) == "lab_lead"}
+    assert leaders == expected
+
+
+def test_pr41_replay_scores_personal_gold_and_preserves_original_claim_evidence(monkeypatch, tmp_path):
+    import live_context_recovery as observation
+
+    routes = recovery_site()
+    routes[PROFILE] = (
+        "<main><h1>Profile</h1><h2>Education</h2><ul><li>MSc in computing</li></ul>"
+        "<h2>Research Interests</h2><p>adaptive routing</p></main>"
+    )
+    _, wire, clock = ST5["setup"](routes)
+
+    class OfflineService(orchestrator_v03.OrchestratorV03):
+        def __init__(self, **kwargs):
+            super().__init__(network_factory=lambda: wire, clock=clock, wall_clock=clock.utc, wait=clock.wait, **kwargs)
+
+    monkeypatch.setattr(observation, "sleep", clock.wait)
+    identity = dict(name=SUBJECT.name, organization=SUBJECT.organization, email=SUBJECT.email.get_secret_value())
+    captured, result = observation._observe(
+        OfflineService, identity, lambda offer: ("confirm", offer.candidates[0].candidate_id), scope=MAIN,
+    )
+    profile, = [record.snapshot for record in captured["final"]["store"].sources.values()
+                if record.snapshot.final_url == PROFILE]
+    gold = {
+        ("personal", kind, exposure, None, label, value, None): {
+            (profile.snapshot_id, index) for index, text in enumerate(profile.document.texts)
+            if text.raw_text.casefold() == value
+        }
+        for kind, exposure, label, value in (
+            ("extension", None, "education", "msc in computing"), ("taxonomy", "interest", "", "adaptive routing"),
+        )
+    }
+    observation._baseline_sources(tmp_path, revision="787bdb0484e1602693cfb9634af3142b6ca8c5d6")
+    metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src", personal_gold=gold,
+                                   complete=False)
+    assert metrics["before"]["personal_gold_matches"] == 0
+    assert metrics["before"]["personal_gold_omissions"] == {"C_personal_ownership": 2}
+    assert metrics["after"]["personal_gold_matches"] == 2
+    assert metrics["added_personal_facts"] == 2
+    assert metrics["retained_personal_facts"] == metrics["before"]["personal_claims"] == 2
+    assert metrics["lost_personal_claim_evidence"] == metrics["lost_organization_claim_evidence"] == 0
+    assert metrics["after"]["unverified_evidence"] == 0
+    assert metrics["both_called_c"]
+
+
 @pytest.mark.parametrize("rendered", [False, True])
 def test_recovery_uses_local_list_attribution_in_both_representations(rendered):
     from dfsa.modules.profiling.pipeline_v03 import run_profiling_v03
@@ -286,7 +438,7 @@ def test_observation_compares_independent_workers_with_fixed_snapshots(monkeypat
     assert len(requests) == metrics["http_requests"] == 8
     assert metrics["both_called_c"] and metrics["minimum_counts_met"] and metrics["recommended_achieved"]
     assert [metrics[version]["personal_claims"] for version in ("before", "after")] == [3, 4]
-    assert [metrics[version]["organization_claims"] for version in ("before", "after")] == [1, 8]
+    assert [metrics[version]["organization_claims"] for version in ("before", "after")] == [1, 9]
     assert metrics["retained_facts"] == 4
     assert metrics["retained_evidence"] == 9
 
@@ -370,13 +522,17 @@ def test_organization_recovery_compares_pr40_on_identical_snapshots(monkeypatch,
         if temporal:
             row["temporal"] = dict(zip(("kind", "start", "end"), temporal, strict=True))
         gold_inputs.append(json.dumps(row))
+    page, index = next((page, index) for page, document in enumerate(documents, 1)
+                       for index, text in enumerate(document.texts) if text.raw_text == "Undergraduate Students")
+    gold_inputs.append(json.dumps(dict(category="roster_role", value="Undergraduate Students",
+                                      page=page, texts=[index], basis="Official People role heading")))
     commands = iter([*["g"] * len(gold_inputs), "c"])
     inputs = iter(gold_inputs)
     monkeypatch.setattr("builtins.input", lambda _: next(commands))
     monkeypatch.setattr(observation, "getpass", lambda _: next(inputs))
     gold, complete = observation._review_snapshots(captured)
-    assert complete and len(gold) == len(ORGANIZATION_GOLD)
-    assert "Recorded local fact 8" in capsys.readouterr().out
+    assert complete and len(gold) == len(ORGANIZATION_GOLD) + 1
+    assert "Recorded local fact 9" in capsys.readouterr().out
     observation._baseline_sources(tmp_path)
     metrics = observation._compare(captured, result, tmp_path / "src", observation.ROOT / "src",
                                    organization_gold=gold)
@@ -387,21 +543,21 @@ def test_organization_recovery_compares_pr40_on_identical_snapshots(monkeypatch,
     assert metrics["retained_personal_evidence"] == metrics["previous_personal_evidence"] > 0
     assert metrics["before"]["organization_claims"] == 0
     assert metrics["before"]["organization_recall"] == 0
-    assert sum(metrics["before"]["gold_omissions"].values()) == 8
-    assert set(metrics["before"]["gold_omissions_by_row"]) == set(range(1, 9))
+    assert sum(metrics["before"]["gold_omissions"].values()) == 9
+    assert set(metrics["before"]["gold_omissions_by_row"]) == set(range(1, 10))
     assert metrics["after"]["gold_omissions"] == {}
     assert metrics["after"]["organization_precision"] == metrics["after"]["organization_recall"] == 1
     assert metrics["after"]["organization_f1"] == 1
-    assert metrics["added_organization_facts"] == 8
+    assert metrics["added_organization_facts"] == 9
     assert metrics["organization_facts_with_additional_evidence"] == 0
-    assert [metrics[side]["organization_units"] for side in ("before", "after")] == [1, 13]
+    assert [metrics[side]["organization_units"] for side in ("before", "after")] == [1, 14]
     assert [metrics[side]["sources"] for side in ("before", "after")] == [7, 7]
     assert [metrics[side]["snapshots"] for side in ("before", "after")] == [7, 7]
     assert [metrics[side]["relations"] for side in ("before", "after")] == [1, 6]
     assert [metrics[side]["organization_relations"] for side in ("before", "after")] == [0, 5]
     assert [metrics[side]["personal_evidence"] for side in ("before", "after")] == [4, 4]
     assert [metrics[side]["evidence"] for side in ("before", "after")] == [4, 20]
-    assert metrics["after"]["c_organization_refs"] == [8, 5]
+    assert metrics["after"]["c_organization_refs"] == [9, 5]
     assert not metrics["security_outputs_changed"]
     assert [metrics["before"][key] for key in ("graph_nodes", "graph_edges")] == [2, 1]
     assert [metrics["after"][key] for key in ("graph_nodes", "graph_edges")] == [7, 6]
@@ -702,7 +858,7 @@ def test_seven_organization_facts_compare_both_baselines_on_one_capture(monkeypa
         fields = ("organization_claims", "organization_relations", "personal_claims", "personal_evidence",
                   "graph_nodes", "graph_edges", "unverified_evidence")
         assert tuple(comparison["before"][field] for field in fields) == (0, 0, 3, 6, 2, 1, 0)
-        assert tuple(comparison["after"][field] for field in fields) == (7, 6, 3, 6, 8, 7, 0)
+        assert tuple(comparison["after"][field] for field in fields) == (8, 6, 3, 6, 8, 7, 0)
 
 
 @pytest.mark.parametrize("forged", [False, True])

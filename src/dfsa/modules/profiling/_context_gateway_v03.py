@@ -27,6 +27,8 @@ _INSTRUCTION = (
     "statements only if each independently supports the same fact. An accompanying heading may "
     "establish the meaning of the quoted text. Do not infer people, relationships, dates, addresses or identifiers. "
     "Use an extension for an explicitly stated public professional activity outside the taxonomy. "
+    "For an explicit education or employment entry, propose an extension labelled Education or Career "
+    "and use the directly stated entry as the value. "
     "For 'I maintain a benchmark for reproducible experiments', propose label 'Maintained resource' "
     "and value 'benchmark'. Preserve the date precision and use null when time is unstated. "
     "Use event for joining or participation, period for an explicit interval, and as_of for a dated "
