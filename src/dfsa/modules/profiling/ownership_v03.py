@@ -10,7 +10,7 @@ from .identity_v2 import index_document
 from .membership_v03 import (
     Candidate, _NONMEMBER_SECTION, _PAST, _ROSTER, _Target, _institutional_heading, _lab_statements,
     _labeled_heading_section, _labeled_institutional_blocks, _membership_contradiction, _named_anchors,
-    personal_section, shared_profile_block,
+    heading_section, personal_section, shared_profile_block,
 )
 
 _PERSONAL_SECTION = re.compile(
@@ -41,7 +41,11 @@ def _excluded_blocks(tree, roots, owner_block):
     for unit in tree.units:
         if unit.block_id not in roots or tree.blocks[unit.block_id].tag not in _HEADINGS:
             continue
-        if (_institutional_heading(unit.value) or _ROSTER.fullmatch(unit.value) or _PAST.search(unit.value)
+        if unit.value == "contact":
+            # A generic Contact heading can be the first peer section in an
+            # otherwise personal container. Its content is still excluded.
+            excluded.update(heading_section(tree, unit.block_id) & roots)
+        elif (_institutional_heading(unit.value) or _ROSTER.fullmatch(unit.value) or _PAST.search(unit.value)
                 or _NONMEMBER_SECTION.fullmatch(unit.value)
                 or _INSTITUTIONAL_REGION.fullmatch(unit.value)):
             excluded.update(_labeled_heading_section(tree, unit.block_id, None, owner_block) & roots)

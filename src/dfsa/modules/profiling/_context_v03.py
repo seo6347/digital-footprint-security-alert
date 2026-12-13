@@ -10,6 +10,7 @@ from typing import Literal
 from unicodedata import category, normalize
 from urllib.parse import unquote
 
+from dfsa._display_names import bilingual_name
 from dfsa.contracts.v03 import EntityKind, ExplorationPurpose, RelationKind, TemporalMeaning
 from dfsa.modules.explorer._frontier_v03 import _DIRECTORY, _PUBLICATIONS
 from dfsa.modules.explorer.runner_v03 import LinkRef
@@ -68,6 +69,10 @@ _DEGREE = re.compile(
 _CAREER_LABELS = {"career", "employment", "previous role", "경력", "근무 이력"}
 _WORKPLACE = re.compile(r"(?P<role>.+?)(?: at |, )(?P<institution>.+)", re.I)
 _SELF_ROLE = re.compile(r"am (?:currently )?(?:an? )?(?P<role>.+)", re.I)
+_STUDENT_AFFILIATION = (
+    r"(?P<role>(?:undergraduate|graduate|doctoral|ph\.?d\.?|master['’]s) student) at "
+    r"(?P<university>.+?)(?: who joined [\w .&'’()-]+ in [0-9]{4})?"
+)
 _SELF_EDUCATION = re.compile(r"(?:earned|received|completed) (?:an? |my )?(?P<education>.+)", re.I)
 _SELF_CAREER = re.compile(r"(?:worked|served) as (?:an? )?(?P<career>.+)", re.I)
 _SELF_INTEREST = re.compile(r"my research (?:focuses on|centers on|centres on) (?P<topic>.+)", re.I)
@@ -205,6 +210,10 @@ _LEADER_INTRODUCTION = re.compile(
 _LEADER_TITLE = re.compile(r"^(?:professor|prof\.?|dr\.?)\s+", re.I)
 _INTRODUCTION_PASSIVE = re.compile(
     r"(?:currently )?(?:led|headed|directed) by (?P<leader>.+?)(?: at (?P<affiliation>.+))?", re.I,
+)
+_INTRODUCTION_WITH_LAB_SUBJECT = re.compile(
+    r"(?P<introduction>(?:currently )?(?:led|headed|directed) by .+?),\s+"
+    r"(?:our|this) lab(?:oratory)?\s+.+", re.I,
 )
 _PI_HEADING = re.compile(r"(?:(?:co-)?principal investigators?|p\.?i\.?(?:s)?|연구실 책임자|공동 연구책임자|연구책임자)")
 _JOINT_PI_HEADING = re.compile(r"co-principal investigators?|principal investigators|pis|공동 연구책임자")
@@ -1169,12 +1178,17 @@ def _official_footer_units(page, tree, publisher, other_sections, *, main):
 
 
 def _leader_key(value):
-    return _normalize(_LEADER_TITLE.sub("", value))
+    name = _LEADER_TITLE.sub("", value)
+    if pair := bilingual_name(name):
+        return " / ".join(sorted(_normalize(alias) for alias in pair))
+    return _normalize(name)
 
 
 def _introduction_facts(text, publisher, *, implicit_lab=False):
     if _NONCURRENT_ORGANIZATION.search(text) or _NEGATIVE_OR_PLANNED_KOREAN.search(text):
         return
+    if implicit_lab and (attached := _INTRODUCTION_WITH_LAB_SUBJECT.fullmatch(text)):
+        text = attached["introduction"]
     if implicit_lab and (passive := _INTRODUCTION_PASSIVE.fullmatch(text)):
         leader = passive["leader"]
         if (not _private_text(leader) and _PERSON_NAME.fullmatch(leader)
@@ -1243,7 +1257,8 @@ def _directory_units(page, tree, inherited, context):
                 or external(outline) or any(_PAST.search(item.value) for item in outline)):
             continue
         name = _text(page, anchor).strip()
-        if not _PERSON_NAME.fullmatch(name) or _private_text(name) or not (refs := verified_refs(anchor)):
+        if (not (_PERSON_NAME.fullmatch(name) or bilingual_name(name))
+                or _private_text(name) or not (refs := verified_refs(anchor))):
             continue
         section = next((item for item in outline if _PI_HEADING.fullmatch(item.value)), None)
         support = verified_refs(section) if section is not None else ()
@@ -1320,6 +1335,9 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
             if not _article_attributed(tree, unit.block_id, section):
                 context.omitted["organization_heading_or_region"] += 1
                 continue
+            unknown_section = section is not None and section.block_id != name_block and not _organization_section(
+                section_label,
+            )
             if section is None:
                 # An explicit institutional statement can stand in the official
                 # introduction body even if the document supplies no heading.
@@ -1327,7 +1345,10 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
                         and any(tree.blocks[bid].tag == "main" for bid in path)):
                     context.omitted["organization_heading_or_region"] += 1
                     continue
-            elif section.block_id != name_block and not _organization_section(section_label):
+            elif unknown_section and not (
+                not inherited.incoming and publisher and block.tag == "p"
+                and any(tree.blocks[bid].tag == "main" for bid in path)
+            ):
                 context.omitted["organization_heading_or_region"] += 1
                 continue
             if not named and _ABOUT.fullmatch(section_label) and not about_page:
@@ -1348,6 +1369,18 @@ def _organization_units(pages, trees, official, personal_blocks, research_cards,
                 not page.validate(span) or _exclude_unit(tree, span.block_id) for span in support
             )):
                 context.omitted["organization_unsafe_span"] += 1
+                continue
+            if unknown_section:
+                # An official Main paragraph can explicitly identify the lab's
+                # lead inside a descriptive opening that has no About heading.
+                for sentence, spans in _segments(page, refs, text, publisher, organization=True):
+                    value = _defined_value(sentence)
+                    if _INTRODUCTION_WITH_LAB_SUBJECT.fullmatch(value):
+                        page_units.extend(
+                            Unit("organization", fact.value, spans, support, local=fact)
+                            for fact in _introduction_facts(value, publisher, implicit_lab=True)
+                        )
+                context.omitted["organization_heading_or_region"] += 1
                 continue
             if block.tag in _HEADINGS:
                 if (project and card is not None and parent and parent.block_id == card
@@ -1799,6 +1832,11 @@ def _rule_facts(unit, context):
             yield Fact("role", _individual_role(value))
         elif _role(_normalize(text)):
             yield Fact("role", _individual_role(text))
+        if (personal_section(unit.section) == "bio" and (affiliation := re.fullmatch(
+            rf"(?:I am|{subject} is) (?:currently )?an? {_STUDENT_AFFILIATION}", text, re.I,
+        )) and _academic_value(text, context) and _institution(affiliation["university"], "university")):
+            yield Fact("role", _individual_role(affiliation["role"]))
+            yield Fact("university", affiliation["university"])
     if label in {"laboratory", "lab", "연구실", "university", "대학교", "affiliation", "소속"}:
         subtype = organization_subtype(label if label != "연구실" else "laboratory", value)
         if subtype in {"laboratory", "university"} and _institution(value, subtype):
@@ -1811,14 +1849,26 @@ def _rule_facts(unit, context):
             yield Fact(subtype, match[1])
     interest_label = label in {"research interests", "research interest", "interest", "연구 관심 분야"}
     interest_statement = re.fullmatch(rf"(?:I am|{subject} is) interested in (.+)", text, re.I)
-    if interest_label:
-        topic = value
-    elif interest_statement:
-        topic = interest_statement[1]
+    if particular := re.fullmatch(rf"(?:I am|{subject} is) particularly interested in (.+)", text, re.I):
+        groups = re.split(r",\s+especially in\s+", particular[1], maxsplit=1, flags=re.I)
+        for group in groups:
+            for topic in re.split(r",\s+(?:and\s+)?", group, flags=re.I):
+                if _professional_value(topic, context, explicit_interest=True):
+                    yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
+    elif focus := re.fullmatch(r"my research interests (?:center|centre|focus) on (.+)", text, re.I):
+        topic = focus[1]
+        parts = re.split(r" from ", topic, maxsplit=1, flags=re.I)
+        if len(topic) <= 180 and all(_professional_value(part, context, explicit_interest=True) for part in parts):
+            yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
     else:
-        topic = text if _INTEREST.fullmatch(unit.section) else ""
-    if _professional_value(topic, context, explicit_interest=interest_label or interest_statement is not None):
-        yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
+        if interest_label:
+            topic = value
+        elif interest_statement:
+            topic = interest_statement[1]
+        else:
+            topic = text if _INTEREST.fullmatch(unit.section) else ""
+        if _professional_value(topic, context, explicit_interest=interest_label or interest_statement is not None):
+            yield Fact("interest", topic, relation=RelationKind.INTERESTED_IN)
     if label in {"activity", "활동"} and _professional_value(value, context):
         yield Fact("activity", value)
     if match := re.fullmatch(rf"(?:I|{subject}) participated in (.+?)(?: in ({_DATE}))?", text, re.I):
@@ -2003,6 +2053,27 @@ def _contradictions(context):
                     yield unit.scope, "university", _normalize(value)
 
 
+def _merge_bilingual_leaders(grouped, singular, rule_keys, gateway_keys):
+    slot = ("organization", "lab_lead", None)
+    candidates = {key: fact for key, (_, fact, _) in grouped.items() if (key[0], key[1], key[4]) == slot}
+    aliases = defaultdict(set)
+    for key, fact in candidates.items():
+        if pair := bilingual_name(_LEADER_TITLE.sub("", fact.value)):
+            for name in pair:
+                aliases[_normalize(name)].add(key)
+    for key in candidates:
+        matches = aliases.get(key[3], ())
+        if len(matches) != 1:
+            continue
+        destination, = matches
+        grouped[destination][2].update(grouped.pop(key)[2])
+        singular[slot].discard(key[3])
+        if key in rule_keys:
+            rule_keys.add(destination)
+        if key in gateway_keys:
+            gateway_keys.add(destination)
+
+
 def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
     scopes = set(context.units)
     grouped = {}
@@ -2051,6 +2122,7 @@ def validate_proposals(context, pages, owned, rules, suggestions, diagnostics):
     rule_keys, gateway_keys = set(), set()
     validate(rules, rule_keys)
     validate(suggestions, gateway_keys)
+    _merge_bilingual_leaders(grouped, singular, rule_keys, gateway_keys)
     current_slot = ("personal", "role", None)
     if any(unit.local is not None and unit.local.kind == "role" for unit in context.units):
         subject = re.escape(context.subject_name)

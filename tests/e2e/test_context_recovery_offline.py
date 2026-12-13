@@ -310,6 +310,34 @@ def test_inherited_heading_does_not_own_a_separately_headed_sibling(monkeypatch)
     assert "MSc in botany" not in result.model_dump_json()
 
 
+@pytest.mark.parametrize("bio_heading", ["Short Bio", "Jamie Lee"])
+def test_profile_peer_sections_recover_only_the_confirmed_person(monkeypatch, bio_heading):
+    routes = recovery_site()
+    routes[PROFILE] = (
+        '<main><div><h3>Contact</h3><p>Office: office@example.org</p><hr>'
+        f'<h3>{bio_heading}</h3>'
+        '<p>I am an undergraduate student at Example University who joined CSL in 2024.</p><hr>'
+        '<h3>Research Interests</h3><p>My research interests center on understanding failures from telemetry data. '
+        'I am particularly interested in distributed storage, database reliability, '
+        'and access control, especially in secure routing, graph learning.</p></div></main>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    personal = facts(result, "personal")
+    assert ("identity", "role", "Undergraduate Student", None) in personal
+    recovered = {(kind, value) for kind, _, value, _ in personal if kind in {"affiliation", "interest"}}
+    expected = {
+        ("affiliation", "Example University"), ("interest", "distributed storage"),
+        ("interest", "database reliability"), ("interest", "access control"),
+        ("interest", "secure routing"), ("interest", "graph learning"),
+        ("interest", "understanding failures from telemetry data"),
+    }
+    assert recovered == (expected if bio_heading == "Short Bio" else set())
+    assert "office@example.org" not in result.model_dump_json()
+    interests = [edge for edge in result.context.relations if edge.kind == "INTERESTED_IN"]
+    assert len(interests) == (6 if recovered else 0)
+    assert all(edge.from_id == result.subject.subject_id and edge.ownership_ids for edge in interests)
+
+
 def test_future_position_does_not_publish_as_current_or_erase_the_roster_role(monkeypatch):
     routes = recovery_site()
     routes[PROFILE] = (
@@ -351,6 +379,37 @@ def test_official_pi_recovery_uses_direct_role_evidence_without_an_advisor(monke
         "Principal Investigator", "Alumni",
     }
     assert "Casey Reed" not in result.model_dump_json() and "Jordan Moss" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_main_intro_and_bilingual_directory_share_one_verified_lab_lead(monkeypatch, ambiguous):
+    routes = recovery_site()
+    routes[MAIN] = (
+        '<nav><a href="people">People</a></nav><main><h1>Civic Systems Lab</h1>'
+        '<div><h2>Reliable Data & Applied Computing</h2>'
+        '<p>We study distributed systems. Led by Professor Mira Vale at Example University, '
+        'our lab studies reliability.</p></div></main>'
+    )
+    routes[PEOPLE] += (
+        '<section><h2>Principal Investigator</h2><article><h3>Mira Vale (박미라)</h3></article>'
+        + ('<article><h3>Mira Vale (윤미라)</h3></article>' if ambiguous else '')
+        + '</section>'
+    )
+    result, _, _ = run_recovery(monkeypatch, routes)
+    leaders = [claim for claim in result.context.claims if getattr(claim.content, "subtype", None) == "lab_lead"]
+    edges = [edge for edge in result.context.relations if edge.kind == "LED_BY"]
+    assert len(leaders) == len(edges) == (0 if ambiguous else 1)
+    assert all(edge.kind != "ADVISED_BY" for edge in result.context.relations)
+    if not ambiguous:
+        leader, = leaders
+        edge, = edges
+        assert leader.content.value == "Mira Vale (박미라)"
+        assert edge.from_id == result.approval.laboratory_id
+        evidence = {item.evidence_id: item.quote for item in result.context.evidence}
+        assert set(edge.evidence_ids) == set(leader.evidence_ids)
+        quotes = {evidence[key] for key in leader.evidence_ids}
+        assert {"Principal Investigator", "Mira Vale (박미라)"} <= quotes
+        assert any(quote.startswith("Led by Professor Mira Vale") for quote in quotes)
 
 
 @pytest.mark.parametrize("section, expected", [

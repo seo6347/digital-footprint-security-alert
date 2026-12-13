@@ -62,7 +62,8 @@ _GENERIC_PROFILE_TITLES = {
     "student profile", "people profile", "research profile",
 }
 _PROFILE_SECTIONS = {
-    "bio": {"bio", "biography", "about me", "약력", "자기소개"},
+    "bio": {"bio", "biography", "short bio", "brief bio", "short biography", "brief biography",
+            "about me", "약력", "자기소개"},
     "education": {"education", "academic background", "학력", "학력 사항"},
     "career": {"experience", "professional experience", "work experience", "career", "경력", "경력 사항"},
     "interest": {"research interests", "research interest", "interests", "연구 관심 분야", "관심 분야"},
