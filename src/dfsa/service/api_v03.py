@@ -111,7 +111,7 @@ def _view(view: SessionView, settings: Settings) -> dict:
             for scope in settings.scopes if _same_scope(scope, candidate.main_url)
         ]
         data["direct_scopes"] = settings.scopes
-    if state.confirmation is not None and not settings.demo:
+    if state.confirmation is not None:
         data["confirmation"] = state.confirmation.model_dump(mode="json")
     if state.result is not None:
         data["result"] = state.result.model_dump(mode="json")
@@ -226,8 +226,6 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
 
     @app.post("/api/v03/sessions/{request_id}/confirmation")
     def confirm(request_id: str, body: ConfirmationResponse, request: Request):
-        if settings.demo:
-            raise SessionError(403, "demo_confirmation_required", "귀속 확인이 필요한 시연은 중단합니다.")
         return _view(service.respond_confirmation(request_id, body, owner=_owner(request)), settings)
 
     @app.post("/api/v03/sessions/{request_id}/cancel")

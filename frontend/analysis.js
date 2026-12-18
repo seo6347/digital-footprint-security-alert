@@ -127,17 +127,22 @@ function laboratoryApproval() {
 }
 
 function membershipConfirmation() {
-    if (settings.mode === "demo") {
-        progress("구성원 확인이 필요합니다", "현재 근거만으로 동일인을 확정할 수 없어 시연 분석을 멈췄습니다.", false);
-        actions.append(cancelButton("시연 종료"));
-        return;
-    }
     progress("구성원 확인이 필요합니다", "아래 후보와 원문 근거를 확인한 뒤 선택해 주세요.", false);
     const offer = session.confirmation;
     function respond(action, candidate_id = null) {
-        return run(async () => drive(await api(sessionUrl("/confirmation"), {
-            schema_version: "v0.3", request_id: session.request_id, revision: offer.revision, action, candidate_id,
-        })));
+        return run(async () => {
+            const view = await api(sessionUrl("/confirmation"), {
+                schema_version: "v0.3", request_id: session.request_id, revision: offer.revision, action, candidate_id,
+            });
+            if (action === "defer") {
+                session = view;
+                progress("구성원 확인을 보류했습니다", "같은 세션에서 확인을 이어갈 수 있습니다.", false);
+                actions.append(button("확인 이어가기", () => run(async () => drive(await api(sessionUrl())))),
+                    cancelButton());
+            } else {
+                await drive(view);
+            }
+        });
     }
     for (const candidate of offer.candidates) {
         const card = element("article", undefined, "card");
@@ -149,10 +154,7 @@ function membershipConfirmation() {
             button("이 후보 거절", () => respond("reject", candidate.candidate_id), "textbtn"));
         actions.append(card);
     }
-    actions.append(button("나중에 확인", () => {
-        progress("구성원 확인을 보류했습니다", "같은 세션에서 확인을 이어갈 수 있습니다.", false);
-        actions.append(button("확인 이어가기", membershipConfirmation), cancelButton());
-    }, "textbtn"), cancelButton());
+    actions.append(button("나중에 확인", () => respond("defer"), "textbtn"), cancelButton());
 }
 
 async function drive(view) {

@@ -350,27 +350,30 @@ def test_v03_web_requires_operator_configuration_and_hides_local_files(web_envir
     assert invalid.status_code == 422 and EMAIL not in invalid.text
 
 
-@pytest.mark.parametrize("hybrid", [True, False])
-def test_v03_demo_http_uses_approved_search_and_preserves_fallback(web_environment, search_wire, monkeypatch, hybrid):
+def web_factchat(monkeypatch, calls):
     from dfsa.modules.risk.llm_adapter_v03 import FactChatAdapter
 
+    adapter = run_path(str(_ROOT / "modules" / "risk" / "test_hybrid_v03.py"))["SuccessAdapter"]()
+    generate = adapter.generate
+    monkeypatch.setenv("DFSA_C_FACTCHAT_API_KEY", "synthetic-demo-factchat")
+
+    def record(request, prompt):
+        calls.append(request.model_dump_json())
+        return generate(request, prompt)
+
+    monkeypatch.setattr(adapter, "generate", record)
+    monkeypatch.setattr(FactChatAdapter, "from_env", lambda: adapter)
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_v03_demo_http_uses_approved_search_and_preserves_fallback(web_environment, search_wire, monkeypatch, hybrid):
     root = f"https://{urlsplit(MAIN).hostname}/"
     subject = enable_demo(monkeypatch, root)
     search = search_wire(result=root + "people")
     b_calls, c_calls = [], []
     gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch) if hybrid else None
     if hybrid:
-        class_dir = _ROOT / "modules" / "risk" / "test_hybrid_v03.py"
-        adapter = run_path(str(class_dir))["SuccessAdapter"]()
-        monkeypatch.setenv("DFSA_C_FACTCHAT_API_KEY", "synthetic-demo-factchat")
-
-        def factchat(request, prompt):
-            c_calls.append(request.model_dump_json())
-            return adapter.generate(request, prompt)
-
-        monkeypatch.setattr(FactChatAdapter, "from_env", lambda: type("MockFactChat", (), {
-            "generate": staticmethod(factchat),
-        })())
+        web_factchat(monkeypatch, c_calls)
     routes = {url.replace(MAIN, root, 1): html for url, html in _ST4["site"]().items()}
     service, wire, clock = setup(routes, scope=root, gateway=gateway)
     client = web_client(service)
@@ -415,20 +418,24 @@ def test_v03_demo_never_explores_without_an_approved_search_match(
     assert len(search) == int(not missing_search)
 
 
-@pytest.mark.parametrize("demo", [True, False])
-def test_v03_web_does_not_auto_confirm_membership(web_environment, search_wire, monkeypatch, demo):
+@pytest.mark.parametrize(("demo", "action"), [(True, "confirm"), (True, "reject"), (False, "confirm")])
+def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monkeypatch, demo, action):
     from dfsa.service import api_v03
 
     root = f"https://{urlsplit(MAIN).hostname}/"
     routes = {url.replace(MAIN, root, 1): html for url, html in _ST4["site"](address=None).items()}
     subject = {**SUBJECT.model_dump(), "email": EMAIL}
+    b_calls, c_calls = [], []
+    gateway = None
     if demo:
         enable_demo(monkeypatch, root)
-        search_wire(result=root + "people")
+        search = search_wire(result=root + "people")
+        gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
+        web_factchat(monkeypatch, c_calls)
     else:
         monkeypatch.setenv("DFSA_V03_LIVE_ENABLED", "1")
         monkeypatch.setattr(api_v03, "_DEFAULT_SCOPE", root)
-    service, wire, clock = setup(routes, scope=root)
+    service, wire, clock = setup(routes, scope=root, gateway=gateway)
     client = web_client(service)
     current = client.post("/api/v03/sessions", json={"subject": subject}).json()
     path = f'/api/v03/sessions/{current["request_id"]}'
@@ -439,20 +446,48 @@ def test_v03_web_does_not_auto_confirm_membership(web_environment, search_wire, 
         }}).json()
     pending = drive_web(client, current, clock)
     assert pending["phase"] == "awaiting_member_confirmation"
+    assert pending["confirmation"]["evidence"]
+    owner = client.cookies.get("dfsa_v03_owner")
+    checkpoint = service.get_state(pending["request_id"], owner=owner).state
     before = tuple(wire.urls)
+    assert not b_calls and not c_calls
     reply = {"schema_version": "v0.3", "revision": pending["revision"], "request_id": pending["request_id"]}
     confirm_path = path + "/confirmation"
-    defer = client.post(confirm_path, json={**reply, "action": "defer"})
-    assert tuple(wire.urls) == before
-    if demo:
-        assert defer.status_code == 403 and "confirmation" not in pending
-        assert client.post(path + "/advance", json={"revision": pending["revision"]}).status_code == 409
-    else:
-        assert defer.json() == pending
-        candidate_id = pending["confirmation"]["candidates"][0]["candidate_id"]
-        resumed = client.post(confirm_path, json={**reply, "action": "confirm", "candidate_id": candidate_id})
-        final = DFSAResult.model_validate(drive_web(client, resumed.json(), clock)["result"])
+    assert web_client(service).post(confirm_path, json={**reply, "action": "defer"}).status_code == 404
+    assert client.post(confirm_path, json={**reply, "action": "defer"}).json() == pending
+    assert client.get(path).json() == pending
+    assert client.post(path + "/advance", json={"revision": pending["revision"]}).status_code == 409
+    candidate_id = pending["confirmation"]["candidates"][0]["candidate_id"]
+    decision = {**reply, "action": action, "candidate_id": candidate_id}
+    resumed = client.post(confirm_path, json=decision)
+    assert resumed.status_code == 200
+    assert resumed.json()["phase"] == "running" and resumed.json()["request_id"] == pending["request_id"]
+    assert resumed.json()["revision"] == pending["revision"] + 1
+    assert client.post(confirm_path, json=decision).status_code == 409
+    assert tuple(wire.urls) == before and not b_calls and not c_calls
+    completed = drive_web(client, resumed.json(), clock)
+    final = DFSAResult.model_validate(completed["result"])
+    assert final.approval == checkpoint.approval
+    assert {item.snapshot_id: item for item in checkpoint.exploration.snapshots}.items() <= {
+        item.snapshot_id: item for item in final.exploration.snapshots
+    }.items()
+    assert tuple(wire.urls[:len(before)]) == before and len(set(wire.urls)) == len(wire.urls)
+    if action == "confirm":
         assert final.context.membership.method == "user_confirmed"
+        assert final.context.ownerships and final.analysis.personal_profile
+    else:
+        assert final.context.membership.reason == "user_rejected"
+        assert not final.context.ownerships and final.analysis.personal_profile is None
+    if demo:
+        assert len(search) == 1
+        expected_scopes = ["personal", "organization"] if action == "confirm" else ["organization"]
+        assert [payload["scope"] for _, payload in b_calls] == expected_scopes
+        if action == "confirm":
+            assert len(c_calls) == 1
+            assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness)
+    calls = len(b_calls), len(c_calls)
+    assert client.post(path + "/advance", json={"revision": completed["revision"]}).status_code == 409
+    assert (len(b_calls), len(c_calls)) == calls
 
 
 @pytest.mark.parametrize("address", ["other@example.org", None])
