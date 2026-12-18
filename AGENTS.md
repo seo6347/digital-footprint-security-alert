@@ -89,7 +89,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `frontend/` | 기존 Web UI — 정유채 담당 | 🟡 |
 | `src/dfsa/modules/risk/`             | Module C 구현 위치 — 강영림 담당                         | 🟡       |
 | `src/dfsa/modules/risk/analysis.py` | Module C v0.2 분석 진입점 (`run_analysis`) — 강영림 담당 | 🟡       |
-| `src/dfsa/modules/risk/analysis_v03.py` | Module C v0.3 분석 진입점 (`run_analysis`) — 강영림 담당 | 🟡 |
+| `src/dfsa/modules/risk/analysis_v03.py` | Module C v0.3 분석 진입점 (`run_analysis`) — Rule-only 기본 실행 및 선택적 LLM 개인화 지원, 강영림 담당 | 🟡 |
 | `src/dfsa/modules/risk/profile_v03.py` | 검증된 개인 프로필 및 기관 문맥 생성 | 🟡 |
 | `src/dfsa/modules/risk/graph_v03.py` | VerifiedRelation 기반 관계 그래프 생성 | 🟡 |
 | `src/dfsa/modules/risk/rules_v03.py` | 개인 Claim·Relation 기반 Rule Matching | 🟡 |
@@ -105,7 +105,11 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/modules/risk/security_merge_v03.py` | 관련 보안 분석 결과 그룹화 | 🟡 |
 | `src/dfsa/modules/risk/semantic_merge_v03.py` | 규칙별 보안 의미 통합 및 중복 제거 | 🟡 |
 | `src/dfsa/modules/risk/enhancement_v03.py` | 문맥 기반 고도화 분석 및 결과 검증 | 🟡 |
-| `src/dfsa/modules/risk/analysis_v03.py` | Module C v0.3 분석 진입점 (`run_analysis`), 기존 분석 및 고도화 Fallback — 강영림 담당 | 🟡 |
+| `src/dfsa/modules/risk/personalization_v03.py` | 검증된 Claim·Relation·Evidence 기반 개인화 문맥 생성 | 🟡 |
+| `src/dfsa/modules/risk/llm_contracts_v03.py`, `llm_input_v03.py` | LLM 내부 계약 및 개인정보 최소화·시간 의미 기반 입력 구성 | 🟡 |
+| `src/dfsa/modules/risk/llm_adapter_v03.py`, `llm_prompts_v03.py` | Module C 전용 FactChat 연동 및 개인화 프롬프트 관리 | 🟡 |
+| `src/dfsa/modules/risk/llm_validator_v03.py`, `llm_render_v03.py` | 생성 결과 검증 및 검증된 실제 정보의 로컬 렌더링 | 🟡 |
+| `src/dfsa/modules/risk/hybrid_v03.py` | Rule-LLM Hybrid 분석 실행 및 Rule-based Fallback | 🟡 |
 | `src/dfsa/service/`                  | 서동균 담당 상위 Pipeline service                         | 🟡       |
 | `src/dfsa/service/__init__.py`       | Public `run_pipeline` import 진입점                      | 🟡       |
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |

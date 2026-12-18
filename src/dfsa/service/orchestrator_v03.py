@@ -100,6 +100,8 @@ class _Session:
     deadline: float
     subject_input: SubjectInput | None = field(repr=False)
     discovery_seconds: float | None
+    use_analysis_llm: bool = False
+    analysis_llm_approved: bool = False
     lock: Lock = field(default_factory=Lock, repr=False)
     profiling: ProfilingState | None = field(default=None, repr=False)
     reply: ConfirmationResponse | None = field(default=None, repr=False)
@@ -154,7 +156,9 @@ class OrchestratorV03:
         self._sessions: dict[str, _Session] = {}
         self._registry_lock = Lock()
 
-    def start(self, subject: SubjectInput, *, owner: str, discover: bool = True) -> SessionView:
+    def start(
+        self, subject: SubjectInput, *, owner: str, discover: bool = True, use_analysis_llm: bool = False,
+    ) -> SessionView:
         if not owner:
             raise SessionError(422, "invalid_owner", "A server session owner is required")
         try:
@@ -192,7 +196,8 @@ class OrchestratorV03:
             subject=reference, discoverability=discovery,
         )
         now = self._clock()
-        entry = _Session(state, owner, started, now, now + _TTL, subject, elapsed)
+        entry = _Session(state, owner, started, now, now + _TTL, subject, elapsed,
+                         use_analysis_llm=use_analysis_llm is True)
         with self._registry_lock:
             self._sessions[request_id] = entry
         with entry.lock:
@@ -202,7 +207,11 @@ class OrchestratorV03:
         with self._locked(request_id, owner) as entry:
             return self._view(entry)
 
-    def approve(self, request_id: str, approval: ApprovalInput, *, owner: str, revision: int) -> SessionView:
+    def approve(
+        self, request_id: str, approval: ApprovalInput, *, owner: str, revision: int,
+        profiling_llm_approved: bool | None = None, analysis_llm_approved: bool = False,
+    ) -> SessionView:
+        """Set transfer approvals for this session. None preserves trusted B gateway injection."""
         with self._locked(request_id, owner) as entry:
             self._require_phase(entry, revision, SessionPhase.AWAITING_LABORATORY_APPROVAL)
             try:
@@ -236,13 +245,19 @@ class OrchestratorV03:
                     clock=self._clock, wall_clock=self._wall_clock, wait=self._wait,
                     synthetic_renderer=self._synthetic_renderer,
                 )
+                gateway = self._gateway
+                if profiling_llm_approved is True and gateway is None:
+                    gateway = ContextGateway()
+                elif profiling_llm_approved is not None and profiling_llm_approved is not True:
+                    gateway = None
                 entry.profiling = ProfilingState(
                     entry.subject_input, entry.state.subject, approved, exploration=exploration,
-                    gateway=self._gateway, organization_only_on_reject=True,
+                    gateway=gateway, organization_only_on_reject=True,
                 )
             except Exception:
                 raise SessionError(500, "setup_failed", "The analysis session could not be initialized") from None
             entry.subject_input = None
+            entry.analysis_llm_approved = analysis_llm_approved is True
             entry.approval_wait_seconds = now - entry.approval_wait_at
             entry.deadline = now + _TTL
             self._transition(entry, SessionPhase.RUNNING, approval=approved)
@@ -485,7 +500,9 @@ class OrchestratorV03:
                 ])
                 return
             try:
-                analysis = AnalysisResponse.model_validate(run_analysis(request))
+                analysis = AnalysisResponse.model_validate(run_analysis(
+                    request, use_llm=entry.use_analysis_llm and entry.analysis_llm_approved,
+                ))
                 analysis.validate_against(request)
             except Exception:
                 analysis = AnalysisResponse(

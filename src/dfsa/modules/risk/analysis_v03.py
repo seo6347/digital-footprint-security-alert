@@ -1,6 +1,6 @@
 """Public entry point for DFSA v0.3 Module C analysis."""
 from .enhancement_v03 import enhance_security_outputs
-
+from .hybrid_v03 import run_hybrid_analysis
 from dfsa.contracts.v03.analysis import (
     AnalysisRequest,
     AnalysisResponse,
@@ -189,10 +189,13 @@ def run_baseline_analysis(
 
         return response
 
+
 def run_analysis(
     request: AnalysisRequest,
+    *,
+    use_llm: bool = False,
 ) -> AnalysisResponse:
-    """Run baseline analysis and safely enhance its output."""
+    """Run Rule-based analysis with optional LLM personalization."""
 
     baseline = run_baseline_analysis(request)
 
@@ -206,15 +209,15 @@ def run_analysis(
     if not baseline.security_risk_awareness:
         return baseline
 
+    # 1. Existing context-aware Rule enhancement.
     try:
+
         enhanced = enhance_security_outputs(
             request,
             baseline,
         )
 
         enhanced.validate_against(request)
-
-        return enhanced
 
     except Exception:
 
@@ -239,3 +242,14 @@ def run_analysis(
         response.validate_against(request)
 
         return response
+
+    # 2. Optional LLM personalization.
+    if use_llm:
+
+        return run_hybrid_analysis(
+            request,
+            enhanced,
+        )
+
+    # 3. Default Rule-based output.
+    return enhanced

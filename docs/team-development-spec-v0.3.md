@@ -15,7 +15,7 @@ ST0의 계약은 `dfsa.contracts.v03`에서 가져온다. `dfsa.contracts`와 `d
 | 입력·Discovery·승인 UI/API 및 A | 정유채 | `SubjectInput`을 서비스에 전달. A는 `DiscoveryRequest → DiscoveryReport`로 검색. 사용자가 `ApprovalInput`으로 분석 범위를 승인 |
 | Explorer | 서동균 | `ExplorationRequest → ExplorationReport`. 확보 문서는 요청 내부 저장소에 등록 |
 | Membership·Ownership·Module B | 서동균 | `ProfilingRequest → ProfilingResponse`. 입력에 확보 목록·승인·대상과 기존 판정·근거를 담고, 확인 재개에는 B 후보·게시 요청·사용자 응답을 전달. 실제 인용과 귀속을 검증한 결과를 `ContextBundle`로 생성하고, 확인이 필요하면 `MemberConfirmationOffer` 반환 |
-| Module C | 강영림 | `AnalysisRequest → AnalysisResponse`. 검증된 Claim·Relation 소비. Rule-based 위험 설명 및 대응 |
+| Module C | 강영림 | `AnalysisRequest → AnalysisResponse`. 검증된 Claim·Relation 소비. Rule-based 위험 분석 및 선택적 LLM 기반 개인화 설명·대응 권고 |
 | Orchestrator·공통 계약 | 서동균, 팀 리뷰 | 서버 승인과 재개 상태 관리, 모듈 응답 검증, `SessionState` 및 `DFSAResult` 조합 |
 
 승인 이후 Membership 탐색을 실행하며, 필요하면 구성원 확인에서 일시 중지한다. 재개하면 같은 예산으로 Personal 및 Organization 탐색을 계속한다. B가 Ownership과 Claim·Relation을 검증하면 C로 전달한다. C는 개인 프로필, 기관 문맥, 관계 그래프, 보안 위험 인식, 대응 방안을 제공한다. Discovery와 함께 여섯 결과물을 구성한다.
@@ -76,6 +76,20 @@ B는 `needs_confirmation`일 때 `ProfilingResponse.candidate_offer`에 `MemberC
 - 모든 모듈 요청·응답은 `schema_version: "v0.3"`와 같은 `request_id`를 공유한다. Orchestrator는 요청·대상·연구실 ID, A는 질의·검색결과·연구실 후보 ID, Explorer는 Source·Snapshot ID, B는 구성원 후보·Evidence·Ownership·Claim·Relation 및 후속 Entity ID를 발급한다. C는 Graph에서 해당 참조를 재사용한다. 생산자와 소비자는 요청·응답 사이에서 `validate_against()`를 호출하고 최종 계약에서 교차 참조를 다시 검증한다.
 
 [합성 계약 fixture](../tests/fixtures/v03/)에는 B의 확인 후보 응답, Service의 구성원 확인 대기, Claim 없이 두 단계 관계가 있는 C 요청, 직접 승인 기관 전용 결과와 정상 결과가 있다.
+
+### Module C Rule-LLM Hybrid 분석
+
+- 기존 Rule-based 위험 분석을 기본 실행 방식으로 유지한다.
+- Rule은 위험 유형 판정, 근거 선택, 복합 문맥 및 시간 의미 분석을 담당한다.
+- LLM은 검증된 정보를 기반으로 한국어 위험 설명과 개인화된 대응 권고를 구체화한다.
+- 외부 LLM 전송 문맥은 사실 참조 토큰 중심으로 구성하며, 실제 정보 값은 로컬에 유지한다.
+- 의미와 시간 정보가 일치하는 Claim·Relation의 LLM 입력 표현을 통합하되 원본 근거 참조는 보존한다.
+- 생성 결과의 출력 구조, 근거 참조 및 명시적인 시간 의미 모순을 검증하고, 검증된 실제 값을 로컬에서 렌더링한다.
+- API 장애 및 검증 실패 시 기존 고도화된 Rule 결과를 반환한다.
+- `run_analysis(request, use_llm=False)`를 기본 실행 방식으로 유지한다.
+- `use_llm=True`는 외부 API 처리 범위가 승인된 경우에만 활성화한다. Service의 승인 절차 연동은 후속 작업으로 관리한다.
+- 기존 Public Contract, 개인 프로필, 기관 문맥 및 관계 그래프는 변경하지 않는다.
+- LLM 출력 검증은 구조 및 규칙 기반 검증이며 모든 자연어 사실 왜곡의 탐지를 보장하지 않는다.
 
 ## 7. PR 순서와 완료 기준
 
