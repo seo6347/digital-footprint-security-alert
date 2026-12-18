@@ -12,7 +12,7 @@ from dfsa.contracts.v03 import MembershipStatus
 from dfsa.modules.explorer.runner_v03 import LinkRef, ObservedDestination
 
 from . import identity_v2 as identity
-from ._evidence_v03 import Address, SnapshotEvidence, Span, contains_contact
+from ._evidence_v03 import _CONTACT_FIELD, _SHARED_CONTACT_FIELD, Address, SnapshotEvidence, Span, contains_contact
 from ._structure import _Document, _Unit, _HEADINGS, _NAME, _PAGE, _REGIONS, _chrome, _name, _normalize, _person, _property
 
 _ROSTER = re.compile(r"(?:our |lab |current )?(?:people|members|team|directory)|meet the team|(?:연구실 )?구성원|팀")
@@ -23,12 +23,10 @@ _ROLE = re.compile(
 )
 _PAST = re.compile(r"\b(?:alumni|alumnae|former|past members|previous members|emeritus)\b|졸업생|이전 구성원")
 _SHARED = re.compile(r"(?:lab |laboratory |department |group |team |general |main )(?:e-?mail|contact|office|research|projects|publications)")
-_CONTACT_LABEL = re.compile(r"\b(?:lab|laboratory|office|department|general|team) (?:e-?mail|contact)\b")
 _PERSONAL_CONTACT = re.compile(
     r"(?:(?:my )?(?:(?:personal|work|business|professional|academic|university) )?"
     r"(?:e-?mail(?: address)?|contact)(?: is)?|이메일|전자 우편)"
 )
-_CONTACT_FIELD = re.compile(r"\b(?:e-?mail(?: address)?|contact)$")
 _COMMON_MAILBOX = {"admin", "contact", "help", "info", "lab", "office", "support", "team", "webmaster"}
 _PROFILE_LINK = re.compile(r"(?:view )?(?:profile|homepage|website|personal page|bio(?:graphy)?|details|프로필|홈페이지)")
 _SECTIONS = identity._SECTIONS | {
@@ -478,9 +476,9 @@ def _private_contact(address, region):
         return False
     prefix = _contact_prefix(address.prefix)
     if address.refs[0].text_id is not None:
-        return not prefix or _personal_contact_label(prefix, region.names)
+        return not prefix or (not _SHARED_CONTACT_FIELD.search(prefix) and _personal_contact_label(prefix, region.names))
     label = _contact_prefix(address.link_text)
-    if _CONTACT_LABEL.search(label):
+    if _SHARED_CONTACT_FIELD.search(label):
         return False
     if _CONTACT_FIELD.search(label) and not _personal_contact_label(label, region.names):
         return False

@@ -122,6 +122,35 @@ def claims(response, scope):
     }
 
 
+def test_roster_email_claims_exclude_independent_link_labels():
+    alternate = "alex.work@example.org"
+    routes = {
+        MAIN: ST3["ROOT"],
+        PEOPLE: ST3["ROSTER"].format(
+            f'<a href="people/alex">Profile</a><a href="mailto:{EMAIL}">{EMAIL}</a>'
+            f'<p><span>alex.work</span>&#64;<strong>example.org</strong>'
+            '<a href="people/alex">Biography</a></p>'
+            '<p>Lab email: team@example.org</p>'
+        )
+        + '<section><h2>Jamie Lee</h2><p>PhD student</p><p>jamie@example.org</p></section>',
+        PROFILE: '<h1>Alex Kim</h1><p>I work on systems.</p>',
+    }
+    state, _, clock = setup(routes)
+    response = ST3["drive"](state, clock)
+    assert response.context.membership.method == "web_exact_email"
+    assert {entry for entry in claims(response, "personal") if entry[:2] == ("contact", "email")} == {
+        ("contact", "email", EMAIL, None),
+        ("contact", "email", alternate, None),
+    }
+    analysis_request(state, response)
+    evidence = {item.evidence_id: item for item in response.context.evidence}
+    alternate_claim = next(item for item in response.context.claims
+                           if item.content.kind == "taxonomy" and item.content.value == alternate)
+    spans = sorted((evidence[key] for key in alternate_claim.evidence_ids), key=lambda item: item.start)
+    assert [item.quote for item in spans] == ["alex.work", "@", "example.org"]
+    assert [routes[PEOPLE][item.start:item.end] for item in spans] == ["alex.work", "&#64;", "example.org"]
+
+
 def extensions(response):
     return {(item.content.label, item.content.value): item for item in response.context.claims
             if item.content.kind == "extension"}
