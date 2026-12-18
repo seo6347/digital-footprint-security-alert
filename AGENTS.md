@@ -115,6 +115,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |
 | `src/dfsa/service/orchestrator_v03.py` | ST5-A 정적 분석 서비스, 승인·확인·재개·만료와 실제 A/Explorer/B/C 연계 | 🟡 |
 | `src/dfsa/service/api.py` | 기존 로컬 HTTP API — 정유채 담당. v0.3 UI/API 전환은 ST5 | 🟡 |
+| `src/dfsa/service/api_v03.py` | v0.3 로컬 GUI 및 세션 API, 서버 Demo Mode — UI/API 담당 | 🟡 |
 | `src/dfsa/_v01/` | 임시 v0.1 실행 및 회귀 검증용 계약과 Orchestrator | 🟡 |
 | `tests/contract/`                    | Public Contract validation 회귀 테스트                     | 🟡       |
 | `tests/integration/`                 | Contract-valid Mock 기반 Orchestrator Pipeline 검증       | 🟡       |
@@ -156,6 +157,7 @@ Contract가 변경되면 관련 `tests/contract/`와 `tests/fixtures/`도 함께
 
 v0.2 실행은 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결), v0.3 전환 순서는 [v0.3 명세 §7](docs/team-development-spec-v0.3.md#7-pr-순서와-완료-기준)을 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
 v0.3 세션 상태, API 연결 예시와 진단은 [ST5-A 서비스 인계](docs/st5-a-service-handoff.md)를 참조한다.
+최종 시연 GUI의 기동과 사전 승인 설정은 [v0.3 시연 실행](docs/v03-demo-mode.md)을 참조한다.
 
 ---
 

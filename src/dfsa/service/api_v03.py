@@ -1,0 +1,249 @@
+"""Local web interface for the v0.3 service and server-approved demonstrations."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import re
+from secrets import token_urlsafe
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import TypeAdapter
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from dfsa.contracts.v03 import (
+    ApprovalInput, ConfirmationResponse, DirectURLApproval, SearchCandidateApproval, SessionPhase, SubjectInput,
+)
+from dfsa.contracts.v03.common import ContractModel, Count
+from dfsa.contracts.v03.discovery import scope_contains
+from dfsa.service.orchestrator_v03 import OrchestratorV03, SessionError, SessionView
+
+_COOKIE = "dfsa_v03_owner"
+_DEFAULT_SCOPE = "https://adsl.ssu.ac.kr/"
+
+
+class DemoTarget(ContractModel):
+    subject: SubjectInput
+    scope_url: str
+
+
+def _identity(subject: SubjectInput) -> tuple[str, str, str]:
+    return subject.name, subject.organization, subject.email.get_secret_value()
+
+
+def _same_scope(first: str, second: str) -> bool:
+    return scope_contains(first, second) and scope_contains(second, first)
+
+
+@dataclass(frozen=True)
+class Settings:
+    demo: bool
+    live: bool
+    search_ready: bool
+    profiling_ready: bool
+    analysis_ready: bool
+    scopes: tuple[str, ...]
+    targets: dict[tuple[str, str, str], str] = field(repr=False)
+
+    @classmethod
+    def from_env(cls):
+        demo = os.getenv("DFSA_DEMO_MODE") == "1"
+        live = demo or os.getenv("DFSA_V03_LIVE_ENABLED") == "1"
+        targets = {}
+        if demo:
+            try:
+                approved = TypeAdapter(list[DemoTarget]).validate_json(os.getenv("DFSA_DEMO_TARGETS", "[]"))
+                for target in approved:
+                    scope = DirectURLApproval(origin="direct_url", scope_url=target.scope_url).scope_url
+                    identity = _identity(target.subject)
+                    if identity in targets:
+                        raise ValueError("Duplicate demo target")
+                    targets[identity] = scope
+                if not targets:
+                    raise ValueError("Missing demo targets")
+            except ValueError:
+                raise RuntimeError("DFSA_DEMO_TARGETS must contain unique approved subjects and valid HTTPS scopes.") from None
+        scopes = tuple(dict.fromkeys(targets.values())) if demo else (_DEFAULT_SCOPE,)
+        return cls(
+            demo, live,
+            bool(os.getenv("SERPAPI_API_KEY", "").strip()),
+            bool(os.getenv("DFSA_LLM_API_KEY", "").strip()),
+            bool(os.getenv("DFSA_C_FACTCHAT_API_KEY", "").strip()),
+            scopes, targets,
+        )
+
+
+class StartInput(ContractModel):
+    subject: SubjectInput
+    search_approved: bool = False
+
+
+class RevisionInput(ContractModel):
+    revision: Count
+
+
+class ApproveInput(RevisionInput):
+    approval: ApprovalInput
+    profiling_llm_approved: bool = False
+    analysis_llm_approved: bool = False
+
+
+def _owner(request: Request) -> str:
+    owner = request.cookies.get(_COOKIE, "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", owner):
+        raise SessionError(404, "session_not_found", "분석 세션을 찾을 수 없습니다.")
+    return owner
+
+
+def _view(view: SessionView, settings: Settings) -> dict:
+    state = view.state
+    data = {
+        "request_id": state.request_id, "revision": state.revision, "phase": state.phase,
+        "retry_after_seconds": view.retry_after_seconds,
+    }
+    if state.phase == SessionPhase.AWAITING_LABORATORY_APPROVAL:
+        data["candidates"] = [
+            {"origin": "search_candidate", "candidate_id": candidate.candidate_id, "scope_url": scope}
+            for candidate in state.discoverability.candidates if candidate.candidate_id in view.selectable_candidate_ids
+            for scope in settings.scopes if _same_scope(scope, candidate.main_url)
+        ]
+        data["direct_scopes"] = settings.scopes
+    if state.confirmation is not None and not settings.demo:
+        data["confirmation"] = state.confirmation.model_dump(mode="json")
+    if state.result is not None:
+        data["result"] = state.result.model_dump(mode="json")
+    return data
+
+
+def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
+    settings = Settings.from_env()
+    if service is None:
+        try:
+            service = OrchestratorV03(approved_scopes=settings.scopes)
+        except ValueError:
+            raise RuntimeError("A configured laboratory scope is invalid.") from None
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async def expire_sessions():
+            while True:
+                await asyncio.sleep(60)
+                await asyncio.to_thread(service.expire_due)
+
+        task = asyncio.create_task(expire_sessions())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app = FastAPI(title="DFSA v0.3", lifespan=lifespan)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+    @app.middleware("http")
+    async def no_store(request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(_request, _error):
+        return JSONResponse({"detail": {"message": "입력 형식을 확인해 주세요."}}, status_code=422)
+
+    @app.exception_handler(SessionError)
+    async def session_error(_request, error):
+        return JSONResponse(
+            {"detail": {"code": error.code, "message": error.message}}, status_code=error.status_code,
+        )
+
+    @app.get("/api/v03/config")
+    def config():
+        return {
+            "mode": "demo" if settings.demo else "normal" if settings.live else "disabled",
+            "ready": settings.live and (not settings.demo or settings.search_ready),
+            "search_available": settings.search_ready,
+            "profiling_llm_available": settings.profiling_ready,
+            "analysis_llm_available": settings.analysis_ready,
+        }
+
+    @app.post("/api/v03/sessions")
+    def start(body: StartInput, request: Request, response: Response):
+        scope = None
+        if not settings.live:
+            raise SessionError(503, "live_disabled", "이 서버에서는 실제 분석이 꺼져 있습니다.")
+        if settings.demo:
+            scope = settings.targets.get(_identity(body.subject))
+            if scope is None:
+                raise SessionError(403, "demo_scope_denied", "시연을 위해 승인된 입력만 분석할 수 있습니다.")
+        if (settings.demo or body.search_approved) and not settings.search_ready:
+            raise SessionError(503, "search_unavailable", "서버의 검색 서비스 설정을 확인해 주세요.")
+        try:
+            owner = _owner(request)
+        except SessionError:
+            owner = token_urlsafe(32)
+            response.set_cookie(_COOKIE, owner, httponly=True, samesite="strict", secure=request.url.scheme == "https")
+        view = service.start(
+            body.subject, owner=owner, discover=settings.demo or body.search_approved,
+            use_analysis_llm=settings.analysis_ready,
+        )
+        if settings.demo:
+            candidates = [
+                candidate for candidate in view.state.discoverability.candidates
+                if candidate.candidate_id in view.selectable_candidate_ids and _same_scope(scope, candidate.main_url)
+            ]
+            if len(candidates) != 1:
+                service.cancel(view.state.request_id, owner=owner, revision=view.state.revision)
+                raise SessionError(409, "demo_lab_unresolved", "검색에서 승인된 연구실을 확인하지 못해 탐색을 시작하지 않았습니다.")
+            view = service.approve(
+                view.state.request_id,
+                SearchCandidateApproval(origin="search_candidate", candidate_id=candidates[0].candidate_id,
+                                        scope_url=scope),
+                owner=owner, revision=view.state.revision,
+                profiling_llm_approved=settings.profiling_ready, analysis_llm_approved=settings.analysis_ready,
+            )
+        return _view(view, settings)
+
+    @app.get("/api/v03/sessions/{request_id}")
+    def state(request_id: str, request: Request):
+        return _view(service.get_state(request_id, owner=_owner(request)), settings)
+
+    @app.post("/api/v03/sessions/{request_id}/approve")
+    def approve(request_id: str, body: ApproveInput, request: Request):
+        if settings.demo:
+            raise SessionError(403, "server_approval_only", "시연 범위는 서버에서 관리합니다.")
+        return _view(service.approve(
+            request_id, body.approval, owner=_owner(request), revision=body.revision,
+            profiling_llm_approved=body.profiling_llm_approved and settings.profiling_ready,
+            analysis_llm_approved=body.analysis_llm_approved and settings.analysis_ready,
+        ), settings)
+
+    @app.post("/api/v03/sessions/{request_id}/advance")
+    def advance(request_id: str, body: RevisionInput, request: Request):
+        return _view(service.advance(request_id, owner=_owner(request), revision=body.revision), settings)
+
+    @app.post("/api/v03/sessions/{request_id}/confirmation")
+    def confirm(request_id: str, body: ConfirmationResponse, request: Request):
+        if settings.demo:
+            raise SessionError(403, "demo_confirmation_required", "귀속 확인이 필요한 시연은 중단합니다.")
+        return _view(service.respond_confirmation(request_id, body, owner=_owner(request)), settings)
+
+    @app.post("/api/v03/sessions/{request_id}/cancel")
+    def cancel(request_id: str, body: RevisionInput, request: Request):
+        return _view(service.cancel(request_id, owner=_owner(request), revision=body.revision), settings)
+
+    frontend = Path(__file__).resolve().parents[3] / "frontend"
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(frontend / "index.html")
+
+    @app.get("/{asset}", include_in_schema=False)
+    def frontend_asset(asset: str):
+        if asset not in {"analysis.js", "background.png", "cat.png", "logo.png", "tubeCircle.png", "tubeRectangle.png"}:
+            raise HTTPException(404)
+        return FileResponse(frontend / asset)
+
+    return app
