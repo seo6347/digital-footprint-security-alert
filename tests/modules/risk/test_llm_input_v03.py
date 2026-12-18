@@ -461,3 +461,150 @@ def test_original_response_not_modified(
     )
 
     assert response.model_dump() == before
+
+
+def test_semantic_input_merge_count(prepared):
+
+    total = sum(
+        len(bindings)
+        for bindings in prepared.bindings.values()
+    )
+
+    assert total == 20
+
+
+def test_interest_claim_relation_merged(prepared):
+
+    bindings = prepared.bindings["awareness_R05"]
+
+    assert len(bindings) == 1
+
+    fact = bindings["F1"]
+
+    assert fact.category == "INTERESTED_IN"
+
+    assert fact.value == "programming languages"
+
+    assert len(fact.supporting_claim_ids) == 1
+
+
+def test_affiliation_claim_relation_merged(prepared):
+
+    bindings = prepared.bindings["awareness_G01"]
+
+    assert len(bindings) == 6
+
+    membership = next(
+        binding
+        for binding in bindings.values()
+        if binding.category == "MEMBER_OF"
+    )
+
+    assert membership.value == "Example Lab"
+
+    assert len(membership.supporting_claim_ids) == 1
+
+
+def test_activity_claim_relation_merged(prepared):
+
+    bindings = prepared.bindings["awareness_G03"]
+
+    assert len(bindings) == 3
+
+    activity = next(
+        binding
+        for binding in bindings.values()
+        if binding.category == "PARTICIPATED_IN"
+    )
+
+    assert activity.value == "systems workshop"
+
+    assert activity.temporal_state == "historical"
+
+    assert len(activity.supporting_claim_ids) == 1
+
+
+def test_original_reference_coverage(
+    prepared,
+    response,
+):
+
+    outputs = {
+        item.awareness_id: item
+        for item in response.security_risk_awareness
+    }
+
+    outputs.update({
+        item.recommendation_id: item
+        for item in response.security_recommendations
+    })
+
+    for output_id, bindings in prepared.bindings.items():
+
+        original = outputs[output_id]
+
+        claim_ids = set()
+        relation_ids = set()
+
+        for binding in bindings.values():
+
+            if binding.kind == "claim":
+                claim_ids.add(binding.original_id)
+
+            if binding.kind == "relation":
+                relation_ids.add(binding.original_id)
+
+            claim_ids.update(
+                binding.supporting_claim_ids
+            )
+
+        assert claim_ids == set(original.claim_ids)
+
+        assert relation_ids == set(original.relation_ids)
+
+
+def test_no_duplicate_original_bindings(prepared):
+
+    for bindings in prepared.bindings.values():
+
+        original = [
+            (binding.kind, binding.original_id)
+            for binding in bindings.values()
+        ]
+
+        assert len(original) == len(set(original))
+
+
+def test_different_temporal_meanings_not_merged():
+
+    from dfsa.modules.risk.llm_input_v03 import (
+        _equivalent_claim_relation,
+    )
+
+    claim = {
+        "owner_id": "subject",
+        "type": "activity",
+        "subtype": None,
+        "value": "systems workshop",
+        "temporal": {
+            "kind": "event",
+            "start": "2024",
+            "end": None,
+        },
+    }
+
+    relation = {
+        "from_id": "subject",
+        "kind": "PARTICIPATED_IN",
+        "to_label": "systems workshop",
+        "temporal": {
+            "kind": "event",
+            "start": "2025",
+            "end": None,
+        },
+    }
+
+    assert not _equivalent_claim_relation(
+        claim,
+        relation,
+    )
