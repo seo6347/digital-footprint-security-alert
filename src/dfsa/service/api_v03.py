@@ -1,4 +1,4 @@
-"""Local web interface for the v0.3 service and server-approved demonstrations."""
+"""Local web interface for server-approved DFSA v0.3 analysis."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -50,25 +50,28 @@ class Settings:
 
     @classmethod
     def from_env(cls):
-        demo = os.getenv("DFSA_DEMO_MODE") == "1"
-        live = demo or os.getenv("DFSA_V03_LIVE_ENABLED") == "1"
+        legacy_mode = os.getenv("DFSA_DEMO_MODE", "").strip()
+        advanced = os.getenv("DFSA_V03_LIVE_ENABLED") == "1"
+        configured_targets = os.getenv("DFSA_DEMO_TARGETS", "").strip()
+        use_approved_targets = legacy_mode == "1" or (not legacy_mode and not advanced and bool(configured_targets))
         targets = {}
-        if demo:
+        if use_approved_targets:
             try:
-                approved = TypeAdapter(list[DemoTarget]).validate_json(os.getenv("DFSA_DEMO_TARGETS", "[]"))
+                approved = TypeAdapter(list[DemoTarget]).validate_json(configured_targets or "[]")
                 for target in approved:
                     scope = DirectURLApproval(origin="direct_url", scope_url=target.scope_url).scope_url
                     identity = _identity(target.subject)
                     if identity in targets:
                         raise ValueError("Duplicate demo target")
                     targets[identity] = scope
-                if not targets:
+                if not targets and legacy_mode == "1":
                     raise ValueError("Missing demo targets")
             except ValueError:
                 raise RuntimeError("DFSA_DEMO_TARGETS must contain unique approved subjects and valid HTTPS scopes.") from None
+        demo = bool(targets)
         scopes = tuple(dict.fromkeys(targets.values())) if demo else (_DEFAULT_SCOPE,)
         return cls(
-            demo, live,
+            demo, demo or advanced,
             bool(os.getenv("SERPAPI_API_KEY", "").strip()),
             bool(os.getenv("DFSA_LLM_API_KEY", "").strip()),
             bool(os.getenv("DFSA_C_FACTCHAT_API_KEY", "").strip()),
@@ -177,7 +180,7 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
         if settings.demo:
             scope = settings.targets.get(_identity(body.subject))
             if scope is None:
-                raise SessionError(403, "demo_scope_denied", "시연을 위해 승인된 입력만 분석할 수 있습니다.")
+                raise SessionError(403, "demo_scope_denied", "사전에 승인된 대상 정보만 분석할 수 있습니다.")
         if (settings.demo or body.search_approved) and not settings.search_ready:
             raise SessionError(503, "search_unavailable", "서버의 검색 서비스 설정을 확인해 주세요.")
         try:
@@ -213,7 +216,7 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
     @app.post("/api/v03/sessions/{request_id}/approve")
     def approve(request_id: str, body: ApproveInput, request: Request):
         if settings.demo:
-            raise SessionError(403, "server_approval_only", "시연 범위는 서버에서 관리합니다.")
+            raise SessionError(403, "server_approval_only", "승인된 탐색 범위는 서버에서 관리합니다.")
         return _view(service.approve(
             request_id, body.approval, owner=_owner(request), revision=body.revision,
             profiling_llm_approved=body.profiling_llm_approved and settings.profiling_ready,

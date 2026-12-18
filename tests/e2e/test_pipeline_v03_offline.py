@@ -315,9 +315,8 @@ def web_client(service=None):
     return TestClient(create_app(service=service), base_url="http://localhost")
 
 
-def enable_demo(monkeypatch, scope):
+def configure_approved_subject(monkeypatch, scope):
     subject = {**SUBJECT.model_dump(), "email": EMAIL}
-    monkeypatch.setenv("DFSA_DEMO_MODE", "1")
     monkeypatch.setenv("DFSA_DEMO_TARGETS", json.dumps([{"subject": subject, "scope_url": scope}]))
     return subject
 
@@ -335,11 +334,16 @@ def drive_web(client, session, clock):
     pytest.fail("The web session did not reach a boundary")
 
 
-def test_v03_web_requires_operator_configuration_and_hides_local_files(web_environment):
+def test_v03_web_requires_operator_configuration_and_hides_local_files(web_environment, monkeypatch):
+    monkeypatch.setenv("SERPAPI_API_KEY", SERPAPI_KEY)
     client = web_client()
     assert client.get("/api/v03/config").json()["mode"] == "disabled"
-    assert client.get("/").status_code == 200
-    assert client.get("/analysis.js").status_code == 200
+    page, script = client.get("/"), client.get("/analysis.js")
+    assert page.status_code == script.status_code == 200
+    assert '<script src="analysis.js" defer></script>' in page.text
+    assert page.text.count("<script") == 1
+    assert '/api/v03/config' in script.text and '/api/v03/sessions' in script.text
+    assert all(route not in page.text + script.text for route in ("/api/analyze", "/api/v0.3/sessions"))
     assert client.get("/.env").status_code == 404
     assert client.get("/api/v03/config", headers={"Host": "external.example.org"}).status_code == 400
     subject = {**SUBJECT.model_dump(), "email": EMAIL}
@@ -365,10 +369,14 @@ def web_factchat(monkeypatch, calls):
     monkeypatch.setattr(FactChatAdapter, "from_env", lambda: adapter)
 
 
-@pytest.mark.parametrize("hybrid", [True, False])
-def test_v03_demo_http_uses_approved_search_and_preserves_fallback(web_environment, search_wire, monkeypatch, hybrid):
+@pytest.mark.parametrize(("hybrid", "legacy_flag"), [(True, False), (False, False), (True, True)])
+def test_v03_demo_http_uses_approved_search_and_preserves_fallback(
+    web_environment, search_wire, monkeypatch, hybrid, legacy_flag,
+):
     root = f"https://{urlsplit(MAIN).hostname}/"
-    subject = enable_demo(monkeypatch, root)
+    subject = configure_approved_subject(monkeypatch, root)
+    if legacy_flag:
+        monkeypatch.setenv("DFSA_DEMO_MODE", "1")
     search = search_wire(result=root + "people")
     b_calls, c_calls = [], []
     gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch) if hybrid else None
@@ -400,11 +408,20 @@ def test_v03_demo_http_uses_approved_search_and_preserves_fallback(web_environme
     assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness) == hybrid
 
 
+@pytest.mark.parametrize(("legacy_mode", "advanced", "expected"), [("0", False, "disabled"), ("", True, "normal")])
+def test_v03_web_retains_server_mode_overrides(web_environment, monkeypatch, legacy_mode, advanced, expected):
+    configure_approved_subject(monkeypatch, MAIN)
+    monkeypatch.setenv("DFSA_DEMO_MODE", legacy_mode)
+    if advanced:
+        monkeypatch.setenv("DFSA_V03_LIVE_ENABLED", "1")
+    assert web_client().get("/api/v03/config").json()["mode"] == expected
+
+
 @pytest.mark.parametrize("missing_search", [True, False])
 def test_v03_demo_never_explores_without_an_approved_search_match(
     web_environment, search_wire, monkeypatch, missing_search,
 ):
-    subject = enable_demo(monkeypatch, MAIN)
+    subject = configure_approved_subject(monkeypatch, MAIN)
     other_scope = "https://otherlab.example.org/"
     monkeypatch.setenv("DFSA_DEMO_TARGETS", json.dumps([
         {"subject": subject, "scope_url": MAIN},
@@ -428,7 +445,7 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
     b_calls, c_calls = [], []
     gateway = None
     if demo:
-        enable_demo(monkeypatch, root)
+        configure_approved_subject(monkeypatch, root)
         search = search_wire(result=root + "people")
         gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
         web_factchat(monkeypatch, c_calls)
