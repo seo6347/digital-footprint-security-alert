@@ -1,12 +1,16 @@
-"""Local web interface for server-approved DFSA v0.3 analysis."""
+"""Web interface for server-approved DFSA v0.3 analysis."""
 
 import asyncio
+from base64 import b64encode
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from math import ceil
 import os
 from pathlib import Path
 import re
-from secrets import token_urlsafe
+from secrets import compare_digest, token_urlsafe
+from time import monotonic
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -23,6 +27,34 @@ from dfsa.service.orchestrator_v03 import OrchestratorV03, SessionError, Session
 
 _COOKIE = "dfsa_v03_owner"
 _DEFAULT_SCOPE = "https://adsl.ssu.ac.kr/"
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_START_LIMIT = 5
+_START_WINDOW = 60
+
+
+def _deployment_boundary() -> tuple[list[str], bytes | None]:
+    hosts = ["localhost", "127.0.0.1"]
+    configured = (
+        os.getenv("RENDER_EXTERNAL_HOSTNAME", ""),
+        *os.getenv("DFSA_ALLOWED_HOSTS", "").split(","),
+    )
+    for value in configured:
+        host = value.strip().lower()
+        if not host:
+            continue
+        if len(host) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in host.split(".")):
+            raise RuntimeError("Allowed hosts must be explicit names without wildcards, URLs or ports.")
+        if host not in hosts:
+            hosts.append(host)
+    if len(hosts) == 2:
+        if os.getenv("RENDER", "").lower() == "true":
+            raise RuntimeError("Render requires RENDER_EXTERNAL_HOSTNAME or an explicit DFSA_ALLOWED_HOSTS entry.")
+        return hosts, None
+
+    password = os.getenv("DFSA_DEPLOYMENT_PASSWORD", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", password):
+        raise RuntimeError("Set DFSA_DEPLOYMENT_PASSWORD to a random URL-safe secret of at least 32 characters.")
+    return hosts, b64encode(f"dfsa:{password}".encode("ascii"))
 
 
 class DemoTarget(ContractModel):
@@ -122,6 +154,7 @@ def _view(view: SessionView, settings: Settings) -> dict:
 
 
 def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
+    allowed_hosts, deployment_token = _deployment_boundary()
     settings = Settings.from_env()
     if service is None:
         try:
@@ -144,13 +177,40 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             await asyncio.gather(task, return_exceptions=True)
 
     app = FastAPI(title="DFSA v0.3", lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    start_attempts: deque[float] = deque()
 
     @app.middleware("http")
-    async def no_store(request, call_next):
-        response = await call_next(request)
+    async def browser_boundary(request: Request, call_next):
+        response = None
+        if deployment_token is not None:
+            scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+            if scheme.lower() != "basic" or not compare_digest(credential.encode("latin-1"), deployment_token):
+                response = JSONResponse(
+                    {"detail": {"message": "시연 접속 권한이 필요합니다."}}, status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="DFSA Demo"'},
+                )
+            elif request.method not in {"GET", "HEAD", "OPTIONS"}:
+                origin = request.headers.get("origin")
+                if origin is not None and origin != f"https://{request.url.netloc}":
+                    response = JSONResponse({"detail": {"message": "같은 사이트에서 요청해 주세요."}}, status_code=403)
+                elif request.method == "POST" and request.url.path.rstrip("/") == "/api/v03/sessions":
+                    now = monotonic()
+                    while start_attempts and start_attempts[0] <= now - _START_WINDOW:
+                        start_attempts.popleft()
+                    if len(start_attempts) >= _START_LIMIT:
+                        retry_after = ceil(start_attempts[0] + _START_WINDOW - now)
+                        response = JSONResponse(
+                            {"detail": {"message": "요청이 많습니다. 잠시 뒤 새 분석을 시작해 주세요."}},
+                            status_code=429, headers={"Retry-After": str(retry_after)},
+                        )
+                    else:
+                        start_attempts.append(now)
+        if response is None:
+            response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts, www_redirect=False)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_input(_request, _error):
@@ -187,7 +247,10 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             owner = _owner(request)
         except SessionError:
             owner = token_urlsafe(32)
-            response.set_cookie(_COOKIE, owner, httponly=True, samesite="strict", secure=request.url.scheme == "https")
+            response.set_cookie(
+                _COOKIE, owner, httponly=True, samesite="strict",
+                secure=deployment_token is not None or request.url.scheme == "https",
+            )
         view = service.start(
             body.subject, owner=owner, discover=settings.demo or body.search_approved,
             use_analysis_llm=settings.analysis_ready,

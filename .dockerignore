@@ -27,7 +27,8 @@ build/
 # Environment & secrets
 .env
 .env.*
-!.env.example
+**/.env
+**/.env.*
 
 # OS & editor files
 .DS_Store
