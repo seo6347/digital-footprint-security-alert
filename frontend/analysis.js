@@ -193,7 +193,8 @@ form.addEventListener("submit", event => {
         const searching = settings.mode === "demo" || search_approved;
         progress(searching ? "연구실 검색 중" : "분석 준비 중",
             searching ? "검색 결과에서 허용된 연구실을 확인하고 있습니다." : "승인 가능한 사이트를 확인하고 있습니다.");
-        await drive(await api(sessions, {subject, search_approved}));
+        const body = settings.mode === "normal" ? {subject, search_approved} : {subject};
+        await drive(await api(sessions, body));
     });
 });
 
@@ -307,7 +308,8 @@ api("/api/v03/config").then(config => {
     }
     if (!settings.ready) {
         byId("formNotice").textContent = settings.mode === "demo"
-            ? "시연 서버의 검색 서비스 설정을 확인해 주세요." : "이 서버에서는 실제 분석이 꺼져 있습니다.";
+            ? "검색 서비스가 설정되지 않았습니다. 운영자에게 문의해 주세요."
+            : "분석 가능한 대상이 설정되지 않았습니다. 운영자에게 문의해 주세요.";
     } else if (settings.mode === "demo" && !(settings.profiling_llm_available && settings.analysis_llm_available)) {
         byId("formNotice").textContent = "서버 설정이 없는 개인화 단계는 규칙 기반으로 실행합니다.";
     }

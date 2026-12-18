@@ -6,7 +6,7 @@ DFSA는 사용자의 공개된 디지털 발자국을 모으고 구조화하여,
 
 ## 현재 개발 상태
 
-v0.3은 승인된 연구실을 중심으로 개인 정보와 기관 문맥을 각각 검증한다. ST0에서 v0.3 공통 계약과 합성 fixture를 도입했다. 실제 실행 경로와 UI/API는 후속 단계에서 연결한다. [v0.3 팀 개발 명세](docs/team-development-spec-v0.3.md)
+v0.3은 승인된 연구실을 중심으로 개인 정보와 기관 문맥을 각각 검증한다. 기본 GUI는 사전 승인 목록에 등록된 대상으로 실제 v0.3 파이프라인을 실행한다. [GUI 설정 및 실행](docs/v03-demo-mode.md) · [v0.3 팀 개발 명세](docs/team-development-spec-v0.3.md)
 
 v0.2 Explorer·Module B·Orchestrator 통합 및 평가 기준선은 `baseline/dfsa-v0.2-freeze` (`965e438521f7245306c2be8aeca8ea988977dd8c`)다. 승인된 검색부터 Module C까지의 통합 검증 결과는 [PR #26](https://github.com/seo6347/digital-footprint-security-alert/pull/26)에 기록했다. v0.1 실제 모듈과 오프라인 E2E도 회귀 검증에 사용한다.
 
@@ -17,7 +17,7 @@ v0.2 Explorer·Module B·Orchestrator 통합 및 평가 기준선은 `baseline/d
 | Profiling | Rule + 학교 LLM Hybrid, 영역 귀속·Evidence 검증 |
 | Analysis | Profile·1-hop Graph·교육 사례·대응 방안 생성 |
 | Orchestrator | 검색·탐색·Profiling·Analysis 호출 제어, 실행 시간, DFSAResult 구현 |
-| Web UI | 기존 화면, 로컬 API 및 합성 결과가 있다. 기본 `create_app()`의 모듈 연결 오류는 ST5 UI/API 전환 항목이다. |
+| Web UI | v0.3 로컬 GUI와 세션 API는 `dfsa.service.api_v03:create_app`으로 실행한다. |
 
 본인 또는 동의한 대상의 승인된 로컬 시연을 목표로 하며, 실제 피싱 메시지 생성·발송 및 무관한 제3자 개인정보 수집은 제외한다. v0.2에서는 필요에 따라 외부 라이브러리를 활용하고 별도 정량적 Evaluation은 요구하지 않는다.
 
