@@ -43,6 +43,38 @@ def test_href_evidence_has_original_value_offsets():
     assert not source.validate(replace(evidence, block_id=0))
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ('<a href="people/alice">Biography</a><a href="mailto:Alice@example.org">Alice@example.org</a>',
+     {"Alice@example.org"}),
+    ('<span>Alice@example.org</span><a href="people/alice">Details</a>', {"Alice@example.org"}),
+    ('<a href="people/alice"><b>Details</b></a><span>Alice@example.org</span>', {"Alice@example.org"}),
+    ('<a href="people/alice">Details</a><a href="people/alice">Alice@example.org</a>',
+     {"Alice@example.org"}),
+    ('<span>Ali</span><strong>ce</strong>&#64;<b>example</b><u>.org</u>', {"Alice@example.org"}),
+    ('<a id="contact">Alice</a>&#64;<b>example.org</b>', {"Alice@example.org"}),
+    ('<a href="mailto:Alice@example.org"><span>Alice</span>&commat;<b>example.org</b></a>',
+     {"Alice@example.org"}),
+    ('<a href="mailto:Alice@example.org">Alice@example.org</a>'
+     '<a href="mailto:Alice+work@example.org">Alice+work@example.org</a>',
+     {"Alice@example.org", "Alice+work@example.org"}),
+    ('<a href="contact">Alice@example.org</a>. Open for questions.', {"Alice@example.org"}),
+    ('<a href="contact">Alice@example.org</a><b>.</b><span>au</span>', set()),
+    ('<a href="contact">Alice@example.org.</a><span>au</span>', set()),
+    ('<span>prefix</span><a href="contact">Alice@example.org</a>', set()),
+    ('<b>prefix</b><span>Alice@example.org</span>', {"prefixAlice@example.org"}),
+    ('<span>Alice@example.org</span><b>.au</b>', {"Alice@example.org.au"}),
+    ('<span>Alice</span><br><b>@example.org</b>', set()),
+    ('<div>Alice</div><div>@example.org</div>', set()),
+])
+def test_inline_addresses_respect_link_and_text_boundaries(body, expected):
+    source = SnapshotEvidence(snapshot(f"<div>{body}</div>"))
+    addresses = source.addresses(allow_split_text=True)
+    assert {item.address for item in addresses} == expected
+    for item in addresses:
+        assert all(source.validate(ref) for ref in item.refs)
+        assert "".join(ref.quote for ref in item.refs).removeprefix("mailto:") == item.address
+
+
 def test_snapshot_title_and_text_tampering_are_rejected():
     original = snapshot("<p>Alice@example.org</p>")
     for changed in (
@@ -90,6 +122,49 @@ def test_membership_uses_original_bound_email(body, status):
     result = review(roster(card(body)))
     assert result.status.value == status
     assert all("other@example.org" not in ref.quote.lower() for ref in result.evidence)
+
+
+@pytest.mark.parametrize(("body", "status"), [
+    ('<p><a href="people/alice">Details</a><b>Alice</b>&#64;<u>example.org</u></p>', "verified"),
+    ('<p><b>Alice@example.org</b><a href="people/alice">Details</a></p>', "verified"),
+    ('<p><a href="people/alice">Details</a><b>prefix</b><u>Alice@example.org</u></p>', "conflict"),
+    ('<p><b>Alice@example.org</b><u>.au</u><a href="people/alice">Details</a></p>', "conflict"),
+    ('<p>Lab email: <a href="mailto:Alice@example.org">Alice@example.org</a></p>', "needs_confirmation"),
+    ('<p><a href="contact">Lab email:</a><span>Alice@example.org</span></p>', "needs_confirmation"),
+    ('<p><a href="contact">Lab email</a><span> Alice@example.org</span></p>', "needs_confirmation"),
+    ('<p><a href="contact">Lab email directory</a><span>Alice@example.org</span></p>', "needs_confirmation"),
+    ('<p>Bob Park\'s email: <a href="people/bob">Details</a><span>Alice@example.org</span></p>',
+     "needs_confirmation"),
+])
+def test_membership_keeps_exact_matching_and_contact_attribution_at_links(body, status):
+    result = review(roster(card(body)))
+    assert result.status.value == status
+    if status == "needs_confirmation":
+        assert result.offer_candidates
+        assert all("Alice@example.org" not in ref.quote for ref in result.evidence)
+
+
+@pytest.mark.parametrize("contact", [
+    "<span>Alice</span>&#64;<strong>example.org</strong>",
+    '<a href="mailto:Alice@example.org">Email</a>',
+])
+def test_definition_list_shared_address_does_not_verify_membership(contact):
+    result = review(roster(card(
+        "<dl><div><dt><strong>Department</strong> contact</dt><dt>Service desk</dt>"
+        f"<dd>By appointment</dd><dd><p>{contact}</p></dd></div></dl>"
+    )))
+    assert result.status.value == "needs_confirmation"
+    assert all("Alice@example.org" not in ref.quote for ref in result.evidence)
+
+
+def test_definition_list_personal_address_after_shared_group_verifies_membership():
+    result = review(roster(card(
+        '<dl><dt>Lab contact</dt><dd>helpdesk@example.org</dd>'
+        '<dt>Work email</dt><dd><a href="mailto:Alice@example.org">Email</a></dd></dl>'
+    )))
+    assert result.status.value == "verified"
+    assert any(ref.quote == "mailto:Alice@example.org" for ref in result.evidence)
+    assert all("helpdesk@example.org" not in ref.quote for ref in result.evidence)
 
 
 def test_split_name_is_kept_as_separate_original_spans():
