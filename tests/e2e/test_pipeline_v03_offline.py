@@ -109,11 +109,11 @@ def setup(routes=None, *, scope=MAIN, limits=Limits(), gateway=None, rules=None,
     return service, wire, clock
 
 
-def approve(service, state, url=MAIN, *, candidate_id=None):
+def approve(service, state, url=MAIN, *, candidate_id=None, **consent):
     approval = {"origin": "direct_url", "scope_url": url}
     if candidate_id is not None:
         approval.update(origin="search_candidate", candidate_id=candidate_id)
-    return service.approve(state.request_id, approval, owner=OWNER, revision=state.revision)
+    return service.approve(state.request_id, approval, owner=OWNER, revision=state.revision, **consent)
 
 
 def advance(service, state):
@@ -239,6 +239,66 @@ def test_real_confirmation_defer_and_resume(action, monkeypatch):
         assert not any(item.owner_id == result.subject.subject_id for item in result.context.claims)
         assert not any(result.subject.subject_id in (edge.from_id, edge.to_id) for edge in result.context.relations)
     assert_contract(result)
+
+
+@pytest.mark.parametrize(("b_approved", "c_enabled", "c_approved", "factchat"), [
+    (False, False, True, "unused"),
+    (True, True, False, "unused"),
+    (False, True, True, "applied"),
+    (True, True, True, "fallback"),
+])
+def test_independent_hybrid_approval_survives_confirmation(
+    b_approved, c_enabled, c_approved, factchat, monkeypatch,
+):
+    from dfsa.modules.risk.llm_adapter_v03 import FactChatAdapter, LLMRequestError
+
+    b_calls, c_calls = [], []
+    gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
+    monkeypatch.setenv("DFSA_C_FACTCHAT_API_KEY", "synthetic-factchat-key")
+
+    def post(adapter, payload):
+        wire = json.dumps(payload, ensure_ascii=False)
+        assert all(secret not in wire for secret in (EMAIL, SUBJECT.name, adapter.config.api_key))
+        c_calls.append(True)
+        if factchat == "fallback":
+            raise LLMRequestError("Synthetic gateway failure")
+        items = []
+        for item in json.loads(payload["messages"][1]["content"])["items"]:
+            common = {"output_id": item["output_id"], "output_type": item["output_type"],
+                      "title": "공개 정보 점검", "fact_refs": ["F1"]}
+            if item["output_type"] == "awareness":
+                common.update(explanation="[[F1]]의 공개 범위를 확인하세요.", safety_checks=["공개 범위를 점검하세요."])
+            else:
+                common.update(description="[[F1]]의 공개 필요성을 확인하세요.")
+            items.append(common)
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"items": items})}}]}
+
+    monkeypatch.setattr(FactChatAdapter, "_post", post)
+    service, _, clock = setup(_ST4["site"](address=None), gateway=gateway)
+    start = service.start(SUBJECT, owner=OWNER, discover=False, use_analysis_llm=c_enabled)
+    pending = drive(service, approve(service, start.state, profiling_llm_approved=b_approved,
+                                     analysis_llm_approved=c_approved), clock)
+    assert pending.phase == "awaiting_member_confirmation"
+    assert respond(service, pending, "defer").state == pending
+    assert not b_calls and not c_calls
+    resumed = respond(service, pending, "confirm")
+    result = drive(service, resumed, clock).result
+    with pytest.raises(SessionError, match="Refresh"):
+        advance(service, resumed.state)
+    assert len(b_calls) == (2 if b_approved else 0)
+    assert len(c_calls) == (1 if c_enabled and c_approved else 0)
+    assert result.context.membership.method == "user_confirmed"
+    assert result.context.evidence and result.context.relations
+    assert result.analysis.personal_profile and result.analysis.organization_context
+    assert_contract(result)
+    rule = analysis_v03.run_analysis(AnalysisRequest(
+        schema_version="v0.3", request_id=result.request_id, subject=result.subject, approval=result.approval,
+        sources=result.exploration.sources, snapshots=result.exploration.snapshots, context=result.context,
+    ))
+    assert result.analysis.relationship_graph == rule.relationship_graph
+    assert result.analysis.personal_profile == rule.personal_profile
+    assert result.analysis.organization_context == rule.organization_context
+    assert (result.analysis != rule) == (factchat == "applied")
 
 
 @pytest.mark.parametrize("address", ["other@example.org", None])
