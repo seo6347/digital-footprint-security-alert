@@ -8,18 +8,60 @@
 	<style>
 		:root {
 			--bg: #eff8fc;
-			--ink: #eff8fc;
-			--muted: #eff8fc;
-			--line: #d7e7ef;
+			--ink: #f4fbff;
+			--muted: rgba(235, 247, 255, 0.88);
+			--line: rgba(215, 231, 239, 0.35);
 			--orange: #f28a3b;
-			--sea: #227d94;
-			--radius: 20px
+			--sea: #1d7a92;
+			--mint: #0e9f83;
+			--slate-blue: #4f5e9c;
+			--card-bg: rgba(255, 255, 255, 0.22);
+			--card-sub-bg: rgba(16, 48, 66, 0.64);
+			--radius: 20px;
+		}
+
+		* {
+			box-sizing: border-box;
+		}
+
+		body {
+			color: var(--ink);
+			font-family: system-ui, 'Apple SD Gothic Neo', 'Nanum Gothic', sans-serif;
+			line-height: 1.6;
+			min-height: 100vh;
+			margin: 0;
+			background-image: url('./background.png');
+			background-size: 100% auto;
+			background-position: top center;
+			background-repeat: no-repeat;
+			background-attachment: scroll;
+		}
+
+		button,
+		input {
+			font: inherit;
+		}
+
+		button {
+			cursor: pointer;
+			border: 0;
+		}
+
+		button:focus-visible,
+		a:focus-visible,
+		input:focus-visible {
+			outline: 3px solid #63d2ec;
+			outline-offset: 3px;
+		}
+
+		a {
+			color: #7ee3f7;
 		}
 
 		.btn {
-			padding: 12px 28px;
+			padding: 12px 26px;
 			border-radius: 999px;
-			background: #f28a3b;
+			background: var(--orange);
 			color: #ffffff;
 			font-weight: 750;
 			border: none !important;
@@ -40,56 +82,39 @@
 			font-size: 13px;
 		}
 
-		* {
-			box-sizing: border-box
+		.btn.secondary {
+			background: rgba(255, 255, 255, 0.94);
+			border: 1px solid #cbdfe8 !important;
+			color: #163847;
 		}
 
-		body {
-			color: var(--ink);
-			font-family: system-ui, 'Apple SD Gothic Neo', 'Nanum Gothic', sans-serif;
-			line-height: 1.6;
-			min-height: 100vh;
-			background-image: url('./background.png');
-			background-size: 100% auto;
-			background-position: top center;
-			background-repeat: no-repeat;
-			background-attachment: scroll;
+		.btn.secondary:hover {
+			background: #ffffff;
 		}
 
-		button,
-		input {
-			font: inherit
+		.btn.danger {
+			background: rgba(214, 72, 72, 0.92);
+			color: #ffffff;
 		}
 
-		button {
-			cursor: pointer
-		}
-
-		button:focus-visible,
-		a:focus-visible,
-		input:focus-visible {
-			outline: 3px solid var(--sea);
-			outline-offset: 4px
-		}
-
-		button {
-			border: 0
-		}
-
-		a {
-			color: var(--sea)
+		.btn.ghost {
+			background: rgba(255, 255, 255, 0.14);
+			border: 1px solid rgba(255, 255, 255, 0.3) !important;
+			color: #ffffff;
+			padding: 7px 14px;
+			font-size: 12px;
+			border-radius: 999px;
 		}
 
 		.wrap {
 			max-width: 1200px;
 			margin: auto;
-			padding: 0 28px
+			padding: 0 28px;
 		}
 
 		header {
 			height: 86px;
 			background: transparent;
-			border-bottom: none
 		}
 
 		header .wrap {
@@ -107,123 +132,123 @@
 			display: flex;
 			align-items: center;
 			gap: 12px;
-			border: 0;
 			background: none;
-			color: var(--ink);
+			color: #ffffff;
 			padding: 0;
 			text-align: left;
+			text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 		}
 
 		.brand strong {
 			font-size: 26px;
-			letter-spacing: -1px
+			letter-spacing: -1px;
 		}
 
 		.brand small {
 			display: block;
 			font-size: 10px;
-			letter-spacing: 1.5px
+			letter-spacing: 1.5px;
+		}
+
+		.brand-logo {
+			display: block;
+			height: 50px;
+			width: auto;
+			object-fit: contain;
 		}
 
 		.nav {
 			display: flex;
 			align-items: center;
-			gap: 20px
-		}
-
-		.btn.secondary {
-			background: white;
-			border: 1px solid var(--line);
-			color: #193846;
-		}
-
-		.textbtn {
-			background: transparent;
-			color: var(--muted)
+			gap: 12px;
 		}
 
 		.tag {
 			display: inline-block;
 			border-radius: 7px;
-			padding: 3px 16px;
-			background: #e5f3f6;
-			color: #19586a;
+			padding: 3px 12px;
+			background: #e1f4f8;
+			color: #135061;
 			font-size: 12px;
-			font-weight: 700
+			font-weight: 700;
 		}
 
-		.demo {
+		.tag.demo {
 			background: #fff0df;
-			color: #79400c
+			color: #7c3f08;
+		}
+
+		.tag.mint {
+			background: #dff7f1;
+			color: #0b6b58;
 		}
 
 		.page {
 			display: none;
-			padding-top: 44px;
-			padding-bottom: 68px
+			padding-top: 38px;
+			padding-bottom: 68px;
 		}
 
 		.page.active {
-			display: block
+			display: block;
 		}
 
 		h1,
 		h2,
 		h3,
 		p {
-			margin-top: 0
+			margin-top: 0;
 		}
 
 		h1 {
 			font-size: 36px;
 			line-height: 1.3;
-			letter-spacing: -1.3px;
-			margin-bottom: 14px
+			letter-spacing: -1.2px;
+			margin-bottom: 14px;
 		}
 
 		h2 {
 			font-size: 21px;
-			letter-spacing: -.6px
+			letter-spacing: -0.5px;
 		}
 
 		h3 {
 			font-size: 17px;
-			margin-bottom: 8px
+			margin-bottom: 8px;
 		}
 
-		.muted {
-			color: var(--muted)
+		h1,
+		h2,
+		h3,
+		.eyebrow {
+			color: #ffffff;
+			text-shadow: 0 2px 8px rgba(0, 0, 0, 0.48);
+		}
+
+		.muted,
+		.sub {
+			color: var(--muted);
 		}
 
 		.sub {
 			font-size: 15px;
-			color: var(--muted)
 		}
 
 		.card {
-			background: rgba(255, 255, 255, 0.15);
-			backdrop-filter: blur(12px);
-			-webkit-backdrop-filter: blur(12px);
-			border-radius: 24px;
+			background: var(--card-bg);
+			backdrop-filter: blur(14px);
+			-webkit-backdrop-filter: blur(14px);
+			border-radius: 22px;
 			padding: 26px;
-			color: #ffffff;
-			border: 1px solid rgba(255, 255, 255, 0.25);
-			box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
-		}
-
-		.exposure-card,
-		.path,
-		.subject,
-		.candidate-item {
-			background: rgba(255, 255, 255, 0.1) !important;
-			color: #ffffff !important;
-			border: 1px solid rgba(255, 255, 255, 0.2);
+			color: #f4fbff;
+			border: 1px solid rgba(255, 255, 255, 0.24);
+			box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
 		}
 
 		.card .sub,
 		.card .muted,
 		.card .form-help {
-			color: rgba(255, 255, 255, 0.85);
+			color: rgba(235, 247, 255, 0.88);
 		}
 
 		.hero {
@@ -237,32 +262,220 @@
 		}
 
 		.hero h1 {
-			font-size: 52px
+			font-size: 50px;
 		}
 
 		.hero .btn {
-			margin-top: 16px
+			margin-top: 16px;
 		}
 
 		.eyebrow {
 			font-size: 12px;
 			letter-spacing: 2px;
-			color: var(--sea);
+			color: #7ee3f7;
 			font-weight: 750;
-			margin-bottom: 18px
+			margin-bottom: 16px;
 		}
 
 		.steps-grid {
 			display: grid;
 			grid-template-columns: repeat(3, 1fr);
-			gap: 18px
+			gap: 18px;
 		}
 
 		.step-number {
-			color: var(--sea);
+			color: #7ee3f7;
 			font-size: 13px;
 			font-weight: 800;
-			margin-bottom: 12px
+			margin-bottom: 10px;
+		}
+
+		.form-card {
+			max-width: 680px;
+			margin: 18px auto;
+		}
+
+		.form-card h1 {
+			font-size: 29px;
+		}
+
+		.field {
+			margin-bottom: 20px;
+		}
+
+		.field label {
+			display: block;
+			font-size: 14px;
+			font-weight: 700;
+			margin-bottom: 6px;
+			color: #ffffff;
+		}
+
+		.field input {
+			width: 100%;
+			border: 1px solid #b9d1dc;
+			border-radius: 11px;
+			background: #fbfdfe;
+			padding: 13px;
+			color: #163847;
+		}
+
+		.field input.invalid {
+			border-color: #ff6b6b;
+			background: #fff5f5;
+		}
+
+		.inline-error {
+			color: #ffb3b3;
+			font-size: 12px;
+			font-weight: 600;
+			margin-top: 6px;
+			min-height: 16px;
+		}
+
+		.email-row,
+		.url-row {
+			display: flex;
+			gap: 8px;
+			margin-bottom: 8px;
+		}
+
+		.email-row input,
+		.url-row input {
+			flex: 1;
+		}
+
+		.remove-btn {
+			background: rgba(255, 255, 255, 0.22);
+			color: #ffffff;
+			border-radius: 10px;
+			padding: 0 14px;
+			font-size: 13px;
+			font-weight: 700;
+		}
+
+		.check {
+			font-size: 13px;
+			display: flex;
+			gap: 9px;
+			align-items: flex-start;
+			margin: 12px 0;
+			cursor: pointer;
+		}
+
+		.check input {
+			margin-top: 4px;
+			width: 16px;
+			height: 16px;
+		}
+
+		.consent-panel {
+			background: rgba(16, 48, 66, 0.56);
+			border: 1px solid rgba(126, 227, 247, 0.34);
+			border-radius: 14px;
+			padding: 14px 16px;
+			margin: 16px 0;
+		}
+
+		.consent-panel h3 {
+			font-size: 14px;
+			margin-bottom: 8px;
+			text-shadow: none;
+			color: #9be8fa;
+		}
+
+		.form-help {
+			font-size: 12px;
+			color: var(--muted);
+			margin-bottom: 0;
+		}
+
+		.candidate-list {
+			display: flex;
+			flex-direction: column;
+			gap: 12px;
+			margin: 18px 0;
+		}
+
+		.candidate-item {
+			display: flex;
+			align-items: flex-start;
+			gap: 12px;
+			padding: 15px 16px;
+			border-radius: 14px;
+			background: var(--card-sub-bg);
+			border: 1px solid rgba(255, 255, 255, 0.24);
+			cursor: pointer;
+		}
+
+		.candidate-item input[type="radio"],
+		.candidate-item input[type="checkbox"] {
+			margin-top: 4px;
+			width: 18px;
+			height: 18px;
+		}
+
+		.candidate-url {
+			font-weight: 700;
+			color: #9be8fa;
+			word-break: break-all;
+		}
+
+		.direct-url-panel {
+			background: rgba(242, 138, 59, 0.16);
+			border: 1px solid rgba(242, 138, 59, 0.48);
+			border-radius: 14px;
+			padding: 16px;
+			margin-top: 18px;
+		}
+
+		.confirmation-card {
+			background: rgba(16, 48, 66, 0.72);
+			border: 1px solid rgba(126, 227, 247, 0.4);
+			border-radius: 14px;
+			padding: 16px;
+			margin-top: 14px;
+		}
+
+		.confirmation-actions {
+			display: flex;
+			gap: 10px;
+			flex-wrap: wrap;
+			margin-top: 16px;
+		}
+
+		.loading-card {
+			max-width: 580px;
+			margin: 56px auto;
+			text-align: center;
+		}
+
+		.spinner {
+			width: 56px;
+			height: 56px;
+			border: 5px solid rgba(255, 255, 255, 0.25);
+			border-top-color: #7ee3f7;
+			border-radius: 50%;
+			animation: spin 1s linear infinite;
+			margin: 24px auto;
+		}
+
+		.progress-list {
+			list-style: none;
+			text-align: left;
+			padding: 0;
+			margin: 26px 0 0;
+		}
+
+		.progress-list li {
+			padding: 13px;
+			border-bottom: 1px solid var(--line);
+			color: rgba(235, 247, 255, 0.72);
+		}
+
+		.progress-list li.current {
+			color: #7ee3f7;
+			font-weight: 750;
 		}
 
 		.intro {
@@ -270,94 +483,230 @@
 			justify-content: space-between;
 			gap: 20px;
 			align-items: flex-start;
-			margin-bottom: 22px
-		}
-
-		.intro p {
-			margin-bottom: 5px
+			margin-bottom: 20px;
 		}
 
 		.subject {
 			font-size: 13px;
 			text-align: right;
-			background: #fff;
-			border: 1px solid var(--line);
-			padding: 12px 17px;
-			border-radius: 13px
+			background: var(--card-bg);
+			border: 1px solid rgba(255, 255, 255, 0.25);
+			padding: 13px 18px;
+			border-radius: 14px;
+			backdrop-filter: blur(10px);
 		}
 
 		.notice {
-			background: #e4f0f5;
+			background: rgba(230, 245, 252, 0.94);
 			border-radius: 12px;
 			padding: 12px 16px;
 			font-size: 13px;
-			color: #38596b;
-			margin-bottom: 24px
+			color: #163b4b;
+			font-weight: 600;
+			margin-bottom: 22px;
 		}
 
 		.stats {
 			display: grid;
 			grid-template-columns: repeat(4, 1fr);
 			gap: 16px;
-			margin-bottom: 28px
+			margin-bottom: 26px;
 		}
 
 		.stat {
-			padding: 21px 24px
+			padding: 20px 22px;
 		}
 
 		.stat span {
 			font-size: 13px;
-			color: var(--muted)
+			color: var(--muted);
 		}
 
 		.stat strong {
 			display: block;
 			font-size: 30px;
-			margin-top: 4px
+			margin-top: 4px;
+			color: #ffffff;
+		}
+
+		.section-block {
+			margin-bottom: 28px;
+		}
+
+		.section-title-row {
+			display: flex;
+			align-items: baseline;
+			justify-content: space-between;
+			gap: 12px;
+			margin-bottom: 12px;
+			flex-wrap: wrap;
+		}
+
+		.profile-card,
+		.graph-card {
+			background: rgba(255, 255, 255, 0.96);
+			color: #163847;
+			border: 2px solid #cbe2ec;
+			border-radius: 22px;
+			padding: 24px 26px;
+			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+		}
+
+		.profile-card h2,
+		.profile-card h3 {
+			color: #163847;
+			text-shadow: none;
+		}
+
+		.profile-header {
+			display: flex;
+			justify-content: space-between;
+			align-items: center;
+			gap: 12px;
+			flex-wrap: wrap;
+			padding-bottom: 14px;
+			border-bottom: 1px solid #dcebf2;
+			margin-bottom: 16px;
+		}
+
+		.profile-grid {
+			display: grid;
+			grid-template-columns: repeat(2, 1fr);
+			gap: 14px;
+		}
+
+		.profile-item {
+			background: #f3f9fc;
+			border: 1px solid #d5e7ef;
+			border-radius: 14px;
+			padding: 14px 16px;
+		}
+
+		.profile-item-label {
+			font-size: 12px;
+			font-weight: 700;
+			color: #1d7a92;
+			margin-bottom: 4px;
+		}
+
+		.profile-item-value {
+			font-size: 15px;
+			font-weight: 700;
+			color: #163847;
+			overflow-wrap: anywhere;
+		}
+
+		.profile-source {
+			margin-top: 6px;
+			font-size: 12px;
+			color: #466675;
+			overflow-wrap: anywhere;
+		}
+
+		.profile-source a {
+			color: #15657d;
+			text-decoration: underline;
+		}
+
+		.graph-header {
+			display: flex;
+			justify-content: space-between;
+			align-items: center;
+			gap: 12px;
+			flex-wrap: wrap;
+			margin-bottom: 12px;
+		}
+
+		.graph-pill {
+			display: inline-block;
+			background: #173a5e;
+			color: #ffffff;
+			font-size: 15px;
+			font-weight: 750;
+			padding: 7px 18px;
+			border-radius: 999px;
+		}
+
+		.graph-svg-wrap {
+			width: 100%;
+			overflow-x: auto;
+		}
+
+		.graph-svg {
+			width: 100%;
+			min-width: 720px;
+			height: auto;
+			display: block;
+		}
+
+		.graph-node {
+			cursor: pointer;
+			transition: transform 0.15s ease, opacity 0.15s ease;
+		}
+
+		.graph-node:hover {
+			opacity: 0.9;
+		}
+
+		.graph-node.selected .node-ring {
+			stroke: #f28a3b;
+			stroke-width: 4;
+		}
+
+		.graph-inspector {
+			margin-top: 14px;
+			background: #eff7fb;
+			border-left: 4px solid #1d7a92;
+			border-radius: 10px;
+			padding: 14px 16px;
+			font-size: 14px;
+			color: #163847;
+		}
+
+		.graph-inspector-title {
+			font-weight: 800;
+			font-size: 15px;
+			color: #143d54;
+			margin-bottom: 6px;
+		}
+
+		.graph-inspector-body {
+			color: #214254;
+			overflow-wrap: anywhere;
 		}
 
 		.tabs {
 			display: flex;
-			border-bottom: 1px solid #cbdfe8;
+			border-bottom: 1px solid rgba(255, 255, 255, 0.28);
 			gap: 24px;
-			margin-bottom: 26px;
+			margin-bottom: 24px;
 			flex-wrap: wrap;
 		}
 
 		.tab {
-			padding: 13px 2px;
+			padding: 12px 2px;
 			background: none;
-			color: var(--muted);
+			color: rgba(235, 247, 255, 0.8);
 			border-bottom: 3px solid transparent;
-			font-size: 15px
+			font-size: 15px;
+			font-weight: 600;
 		}
 
-		.tab[aria-selected=true] {
-			color: var(--sea);
-			border-color: var(--sea);
-			font-weight: 800
+		.tab[aria-selected="true"] {
+			color: #7ee3f7;
+			border-color: #7ee3f7;
+			font-weight: 800;
 		}
 
 		.tab small {
-			margin-left: 5px
+			margin-left: 5px;
 		}
 
 		.result-grid {
 			display: grid;
-			grid-template-columns: minmax(0, 1.7fr) minmax(290px, 1fr);
+			grid-template-columns: minmax(0, 1.65fr) minmax(290px, 1fr);
 			gap: 22px;
-			align-items: start
-		}
-
-		h1, h2, h3, .eyebrow {
-			color: #ffffff !important;
-			-webkit-text-stroke: 0;
-			text-shadow:
-				-1px -1px 0 #000,
-				 1px -1px 0 #000,
-				-1px  1px 0 #000,
-				 1px  1px 0 #000;
+			align-items: start;
 		}
 
 		.path {
@@ -365,134 +714,79 @@
 			width: 100%;
 			text-align: left;
 			margin-bottom: 16px;
-			background: #fff
+			background: var(--card-bg);
+			color: #ffffff;
 		}
 
 		.path.selected {
-			border: 2px solid var(--sea);
-			padding: 25px
-		}
-
-		.path-head {
-			display: flex;
-			justify-content: space-between;
-			gap: 12px
-		}
-
-		.path .sub {
-			font-size: 13px
-		}
-
-		.badge {
-			display: inline-flex;
-			align-items: center;
-			gap: 5px;
-			background: #e7f3f5;
-			color: #19586a;
-			border-radius: 7px;
-			padding: 4px 9px;
-			font-size: 12px;
-			white-space: nowrap;
-			height: fit-content
-		}
-
-		.badge.candidate {
-			background: #fff0df;
-			color: #79400c
+			border: 2px solid #7ee3f7;
 		}
 
 		.path-flow {
 			display: flex;
 			align-items: center;
 			gap: 13px;
-			margin-top: 22px
+			margin-top: 18px;
 		}
 
 		.chips {
 			display: flex;
 			flex-wrap: wrap;
 			gap: 7px;
-			flex: 1
+			flex: 1;
 		}
 
 		.chip {
-			border: 1px solid var(--line);
+			border: 1px solid #cbe2ec;
 			border-radius: 9px;
-			padding: 7px 10px;
+			padding: 6px 10px;
 			background: #f7fbfd;
-			color: #193846;
-			font-size: 12px
+			color: #163847;
+			font-size: 12px;
+			font-weight: 600;
 		}
 
 		.arrow {
-			color: var(--sea);
-			font-size: 25px
+			color: #7ee3f7;
+			font-size: 24px;
 		}
 
 		.destination {
-			background: #eaf5f8;
-			color: #193846;
-			padding: 12px;
+			background: #e5f5f9;
+			color: #163847;
+			padding: 11px 13px;
 			border-radius: 12px;
 			font-size: 13px;
-			max-width: 180px;
-			font-weight: 700;
-			overflow-wrap: anywhere;
+			max-width: 190px;
+			font-weight: 750;
 		}
 
 		.detail {
 			position: sticky;
-			top: 20px
+			top: 20px;
 		}
 
 		.detail hr {
 			border: 0;
 			border-top: 1px solid var(--line);
-			margin: 22px 0
+			margin: 18px 0;
 		}
 
 		.detail p,
 		.detail li {
-			font-size: 14px
+			font-size: 14px;
 		}
 
 		.detail ul {
-			padding-left: 20px
-		}
-
-		.detail .btn {
-			width: 100%;
-			font-size: 13px
+			padding-left: 20px;
 		}
 
 		.detail-label {
 			font-size: 11px;
 			letter-spacing: 1px;
 			font-weight: 750;
-			color: var(--sea);
-			margin-bottom: 8px
-		}
-
-		.exposure-grid {
-			display: grid;
-			grid-template-columns: repeat(3, 1fr);
-			gap: 16px
-		}
-
-		.exposure-card {
-			background: #fff;
-			text-align: left;
-			min-height: 145px;
-			color: var(--ink)
-		}
-
-		.exposure-card h3 {
-			margin-top: 12px;
-			overflow-wrap: anywhere
-		}
-
-		.exposure-card small {
-			color: #a8e6f5
+			color: #7ee3f7;
+			margin-bottom: 6px;
 		}
 
 		.context-split {
@@ -511,7 +805,7 @@
 		}
 
 		.context-list li {
-			background: rgba(255, 255, 255, 0.12);
+			background: var(--card-sub-bg);
 			border: 1px solid rgba(255, 255, 255, 0.22);
 			border-radius: 12px;
 			padding: 12px 14px;
@@ -521,153 +815,25 @@
 		.recommendations {
 			display: grid;
 			grid-template-columns: repeat(2, 1fr);
-			gap: 18px
+			gap: 18px;
 		}
 
 		.recommendations .number {
-			font-size: 25px;
-			color: var(--sea);
-			font-weight: 800
+			font-size: 24px;
+			color: #7ee3f7;
+			font-weight: 800;
 		}
 
-		.form-card {
-			max-width: 580px;
-			margin: 20px auto
-		}
-
-		.form-card h1 {
-			font-size: 29px
-		}
-
-		.field {
-			margin-bottom: 20px
-		}
-
-		.field label {
-			display: block;
-			font-size: 14px;
-			font-weight: 700;
-			margin-bottom: 7px
-		}
-
-		.field input {
-			width: 100%;
-			border: 1px solid #bed3dd;
-			border-radius: 11px;
-			background: #fbfdfe;
-			padding: 13px;
-			color: #193846
-		}
-
-		.email-row,
-		.url-row {
+		.diag-grid {
 			display: flex;
+			flex-wrap: wrap;
 			gap: 8px;
-			margin-bottom: 8px;
-		}
-
-		.email-row input,
-		.url-row input {
-			flex: 1;
-		}
-
-		.remove-btn {
-			background: rgba(255, 255, 255, 0.25);
-			color: #ffffff;
-			border-radius: 10px;
-			padding: 0 14px;
-			font-size: 13px;
-			font-weight: 700;
-		}
-
-		.candidate-list {
-			display: flex;
-			flex-direction: column;
-			gap: 12px;
-			margin: 18px 0;
-		}
-
-		.candidate-item {
-			display: flex;
-			align-items: flex-start;
-			gap: 12px;
-			padding: 14px 16px;
-			border-radius: 14px;
-		}
-
-		.candidate-item input[type="checkbox"] {
-			margin-top: 5px;
-			width: 18px;
-			height: 18px;
-		}
-
-		.candidate-url {
-			font-weight: 700;
-			word-break: break-all;
-		}
-
-		.form-card .btn.submit-full {
-			width: 100%
-		}
-
-		.check {
-			font-size: 13px;
-			display: flex;
-			gap: 9px;
-			align-items: flex-start;
-			margin: 20px 0
-		}
-
-		.check input {
-			margin-top: 5px
-		}
-
-		.form-help {
-			font-size: 12px;
-			color: var(--muted)
-		}
-
-		.loading-card {
-			max-width: 580px;
-			margin: 65px auto;
-			text-align: center
-		}
-
-		.spinner {
-			width: 56px;
-			height: 56px;
-			border: 5px solid #dcecf2;
-			border-top-color: var(--sea);
-			border-radius: 50%;
-			animation: spin 1s linear infinite;
-			margin: 25px auto
-		}
-
-		.progress-list {
-			list-style: none;
-			text-align: left;
-			padding: 0;
-			margin: 28px 0
-		}
-
-		.progress-list li {
-			padding: 14px;
-			border-bottom: 1px solid var(--line);
-			color: var(--muted)
-		}
-
-		.progress-list li.current {
-			color: var(--sea);
-			font-weight: 750
+			margin-top: 10px;
 		}
 
 		.empty {
 			text-align: center;
-			padding: 65px 25px
-		}
-
-		.empty h2 {
-			margin-top: 12px
+			padding: 58px 25px;
 		}
 
 		.limitations-box {
@@ -680,241 +846,167 @@
 			font-size: 14px;
 		}
 
+		.demo-toggle-wrap {
+			margin-top: 24px;
+			display: flex;
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 10px;
+		}
+
 		.demo-controls {
 			display: flex;
 			align-items: center;
 			gap: 7px;
 			flex-wrap: wrap;
-			margin-top: 30px;
-			font-size: 11px;
-			color: var(--muted)
+			font-size: 12px;
+			color: var(--muted);
 		}
 
 		.demo-controls button {
-			background: white;
-			border: 1px solid var(--line);
-			color: #193846;
+			background: rgba(255, 255, 255, 0.94);
+			border: 1px solid #cbe2ec;
+			color: #163847;
 			border-radius: 7px;
-			padding: 5px 9px;
-			font-size: 11px
+			padding: 5px 10px;
+			font-size: 12px;
 		}
 
 		.demo-controls button.active {
 			border-color: var(--sea);
-			color: var(--sea);
+			background: #dff4f8;
+			color: #0e4c5d;
 			font-weight: 700;
 		}
 
 		footer {
-			border-top: 1px solid var(--line);
-			padding: 25px 0;
+			border-top: 1px solid rgba(255, 255, 255, 0.22);
+			padding: 24px 0;
 			color: var(--muted);
-			font-size: 12px
+			font-size: 12px;
 		}
 
 		footer .wrap {
 			display: flex;
 			justify-content: space-between;
-			gap: 20px
+			gap: 20px;
 		}
 
 		dialog {
-			border: 1px solid var(--line);
+			border: 1px solid #cbdfe8;
 			border-radius: 20px;
 			padding: 28px;
-			width: min(600px, calc(100% - 32px));
-			color: #193846;
+			width: min(620px, calc(100% - 32px));
+			color: #163847;
 			background: #ffffff;
-			max-height: 85vh
+			max-height: 85vh;
 		}
 
 		dialog::backdrop {
-			background: #183b4e66
+			background: rgba(12, 34, 48, 0.58);
+		}
+
+		dialog h2,
+		dialog h3 {
+			color: #163847;
+			text-shadow: none;
 		}
 
 		.modal-head {
 			display: flex;
 			justify-content: space-between;
 			align-items: center;
-			gap: 15px
+			gap: 15px;
 		}
 
 		.close {
 			background: #edf5f8;
 			border-radius: 8px;
 			padding: 7px 12px;
-			color: #193846
+			color: #163847;
+			font-weight: 600;
 		}
 
 		.evidence {
 			background: #f1f7fa;
 			border-left: 3px solid var(--sea);
-			padding: 14px;
+			padding: 12px 14px;
 			font-size: 14px;
-			margin: 14px 0
+			margin: 12px 0;
 		}
 
 		.source-block {
-			border-top: 1px solid var(--line);
+			border-top: 1px solid #dcebf2;
 			padding-top: 16px;
-			margin-top: 16px
+			margin-top: 16px;
 		}
 
 		.source-block a {
+			color: var(--sea);
 			font-size: 12px;
-			overflow-wrap: anywhere
+			overflow-wrap: anywhere;
 		}
 
 		.hidden {
-			display: none !important
+			display: none !important;
 		}
 
 		@keyframes spin {
 			to {
-				transform: rotate(360deg)
+				transform: rotate(360deg);
 			}
 		}
 
-		@media(prefers-reduced-motion:reduce) {
-			* {
-				animation: none !important
-			}
-		}
-
-		@media(max-width:850px) {
-			.hero {
-				gap: 25px
-			}
-
+		@media (max-width: 850px) {
 			.hero h1 {
-				font-size: 39px
+				font-size: 38px;
 			}
 
 			.result-grid,
-			.context-split {
-				grid-template-columns: 1fr
+			.context-split,
+			.profile-grid,
+			.steps-grid {
+				grid-template-columns: 1fr;
 			}
 
 			.detail {
-				position: static
-			}
-
-			.exposure-grid {
-				grid-template-columns: repeat(2, 1fr)
+				position: static;
 			}
 
 			.intro {
-				flex-direction: column
+				flex-direction: column;
 			}
 
 			.subject {
-				text-align: left
+				text-align: left;
 			}
 
 			.stats {
-				gap: 10px
-			}
-
-			.stat {
-				padding: 17px
-			}
-
-			.steps-grid {
-				grid-template-columns: 1fr
+				grid-template-columns: repeat(2, 1fr);
 			}
 		}
 
-		@media(max-width:600px) {
+		@media (max-width: 600px) {
 			.wrap {
-				padding: 0 18px
-			}
-
-			header {
-				height: 75px
+				padding: 0 18px;
 			}
 
 			.brand strong {
-				font-size: 21px
+				font-size: 20px;
 			}
 
 			.brand small {
-				font-size: 8px
+				font-size: 8px;
 			}
 
-			.nav {
-				gap: 8px
-			}
-
-			.btn {
-				padding: 10px 15px
-			}
-
-			.page {
-				padding-top: 30px
-			}
-
-			h1 {
-				font-size: 28px
-			}
-
-			.hero {
-				padding: 20px 0 35px
-			}
-
-			.hero h1 {
-				font-size: 38px
-			}
-
-			.stats {
-				grid-template-columns: repeat(2, 1fr)
-			}
-
-			.tabs {
-				gap: 16px
-			}
-
-			.tab {
-				font-size: 14px
-			}
-
-			.card {
-				padding: 20px
-			}
-
-			.path.selected {
-				padding: 19px
-			}
-
-			.path-flow {
-				flex-wrap: wrap
-			}
-
-			.destination {
-				max-width: none
-			}
-
-			.path-head {
-				flex-wrap: wrap
-			}
-
-			.exposure-grid,
 			.recommendations {
-				grid-template-columns: 1fr
+				grid-template-columns: 1fr;
 			}
 
 			footer .wrap {
 				flex-direction: column;
-				gap: 5px
+				gap: 6px;
 			}
-		}
-
-		.brand-logo {
-			display: block;
-			height: 50px;
-			width: auto;
-			max-width: none;
-			max-height: none;
-			object-fit: contain;
 		}
 	</style>
 </head>
@@ -935,62 +1027,66 @@
 			</nav>
 		</div>
 	</header>
+
 	<main class="wrap">
+		<!-- 서비스 소개 -->
 		<section class="page active" id="home">
 			<div class="hero">
 				<div>
 					<div class="eyebrow">A LITTLE MORE AWARE. A LITTLE SAFER.</div>
-					<h1 style="margin-top:18px">
+					<h1>
 						내 공개 정보가<br>
 						누군가의 미끼가<br>
-						되지 않도록.</h1>
+						되지 않도록.
+					</h1>
 					<p class="muted">
-						인터넷에 공개된 내 소속과 문맥 정보를 살펴보고,<br>정보의 연결이 만드는 잠재적 사칭 위험을 확인하세요.</p>
+						인터넷에 공개된 내 소속과 문맥 정보를 살펴보고,<br>
+						정보의 연결이 만드는 잠재적 사칭 위험을 확인하세요.
+					</p>
 					<button class="btn" data-go="input">내 공개 정보 확인하기 →</button>
-					<p class="form-help" style="margin-top:14px">대학교 연구실 구성원을 위한 소속·문맥 기반 공개 정보 점검 (v0.3)</p>
+					<p class="form-help" style="margin-top:14px">대학교 연구실 구성원을 위한 소속·문맥 기반 공개 정보 점검</p>
 				</div>
 			</div>
 			<div class="steps-grid">
-				<article class="card point-frame">
-					<div class="step-number">01 / DISCOVER &amp; APPROVE</div>
+				<article class="card">
+					<div class="step-number">01 / 후보 탐색 및 승인</div>
 					<h2>연구실 후보 탐색 및 승인</h2>
-					<p class="sub">이름과 대학교명으로 연구실 후보를 찾고, 분석 범위를 직접 승인합니다.</p>
+					<p class="sub">검색 승인 후 연구실 후보를 찾고, 모듈별 전송 동의를 독립적으로 승인합니다.</p>
 				</article>
-				<article class="card point-frame">
-					<div class="step-number">02 / MEMBERSHIP &amp; CONTEXT</div>
-					<h2>소속 관계 및 문맥 분리</h2>
-					<p class="sub">연구실 소속 확인 후 개인 정보(Personal)와 연구실 문맥(Organization)을 구분합니다.</p>
+				<article class="card">
+					<div class="step-number">02 / 소속 확인 및 재개</div>
+					<h2>구성원 소속 확인 및 문맥 분리</h2>
+					<p class="sub">필요 시 구성원 후보와 근거를 직접 확인하고, 개인·기관 문맥을 구분합니다.</p>
 				</article>
-				<article class="card point-frame">
-					<div class="step-number">03 / GRAPH &amp; PREPARE</div>
-					<h2>관계 그래프 및 대응 확인</h2>
-					<p class="sub">원문 근거와 분석 한계를 함께 확인하고 사칭 위험에 대비합니다.</p>
+				<article class="card">
+					<div class="step-number">03 / 프로필·그래프·경로</div>
+					<h2>프로필·관계 그래프 및 대응 확인</h2>
+					<p class="sub">수집된 프로필과 관계 그래프를 확인하고 잠재적 사칭 경로에 대비합니다.</p>
 				</article>
 			</div>
 		</section>
 
+		<!-- 입력 화면 -->
 		<section class="page" id="input">
 			<div class="card form-card">
-				<h1 style="margin-top:18px">내 공개 정보 확인하기</h1>
-				<p class="sub">이름, 공식 대학교명, 식별용 이메일(최소 1개)을 입력해주세요.</p>
-				<form id="subjectForm">
+				<h1>내 공개 정보 확인하기</h1>
+				<p class="sub">이름, 공식 대학교명, 연구실에서 사용중인 이메일(최소 1개)을 입력해주세요.</p>
+				<form id="subjectForm" novalidate>
 					<div class="field">
 						<label for="name">이름 *</label>
 						<input id="name" name="name" required maxlength="80" autocomplete="name" placeholder="홍길동">
+						<div class="inline-error" id="err-name" aria-live="polite"></div>
 					</div>
 					<div class="field">
 						<label for="official_organization">공식 대학교명 *</label>
 						<input id="official_organization" name="official_organization" required maxlength="120"
 							autocomplete="organization" placeholder="숭실대학교">
-					</div>
-					<div class="field">
-						<label for="verified_abbreviation">검증된 학교 약어 (선택)</label>
-						<input id="verified_abbreviation" name="verified_abbreviation" maxlength="80"
-							placeholder="숭실대">
+						<p class="form-help" style="margin-top:6px">학교 약어는 서버에서 공식 대학교명을 기준으로 자동 탐색합니다.</p>
+						<div class="inline-error" id="err-org" aria-live="polite"></div>
 					</div>
 					<div class="field">
 						<label>식별용 이메일 * (최소 1개, 복수 입력 가능)</label>
-						<p class="form-help" style="margin-bottom:8px">검색어에 직접 노출되지 않으며, 소속 및 본인 귀속 검증 근거로만 사용됩니다.</p>
+						<p class="form-help" style="margin-bottom:8px">이메일은 검색어에 직접 노출되지 않으며, 소속 및 본인 귀속 검증 근거로만 사용됩니다.</p>
 						<div id="emailList">
 							<div class="email-row">
 								<input type="email" name="emails[]" required maxlength="254" autocomplete="email"
@@ -998,71 +1094,119 @@
 							</div>
 						</div>
 						<button type="button" class="btn secondary sm" id="addEmailBtn">+ 이메일 추가</button>
+						<div class="inline-error" id="err-emails" aria-live="polite"></div>
 					</div>
-					<div class="field">
-						<label for="direct_url">직접 입력 연구실 Main URL (선택)</label>
-						<p class="form-help" style="margin-bottom:8px">검색에 연구실이 노출되지 않거나 특정 연구실 페이지를 바로 점검하려면 입력하세요.</p>
-						<input id="direct_url" name="direct_url" type="url" maxlength="500"
-							placeholder="https://lab.example.ac.kr/">
+
+					<div class="consent-panel">
+						<h3>실행 옵션</h3>
+						<label class="check">
+							<input type="checkbox" id="searchApprovedCheck" checked>
+							<span><strong>공개 검색 실행 승인</strong> — 이름과 공식 대학교명으로 연구실 후보를 탐색합니다. (해제 시 직접 URL 입력으로 진행)</span>
+						</label>
+						<label class="check">
+							<input type="checkbox" id="enableAnalysisLlmCheck">
+							<span><strong>개인화 분석(Module C) 사용 설정</strong> — 켜 두고 다음 단계에서 전송 승인까지 하면 Hybrid 경로로 분석합니다.</span>
+						</label>
 					</div>
+
 					<label class="check">
-						<input type="checkbox" required>
+						<input type="checkbox" id="consentCheck" required>
 						<span>본인 또는 검사에 동의한 대상의 정보만 입력합니다.</span>
 					</label>
-					<button class="btn submit-full" type="submit">1단계: 연구실 후보 탐색 시작 →</button>
-					<button class="textbtn" type="button" id="fillSample" style="width:100%;margin-top:12px">가상 예시 정보 채우기</button>
-					<p class="form-help" id="formError" role="alert"></p>
+					<div class="inline-error" id="err-consent" aria-live="polite"></div>
+					<button class="btn" style="width:100%; margin-top:6px;" type="submit">1단계: 세션 시작 →</button>
+					<p class="inline-error" id="formError" role="alert" style="margin-top:10px;"></p>
 				</form>
 			</div>
 		</section>
 
+		<!-- 후보 URL 승인 및 모듈별 전송 동의 화면 -->
 		<section class="page" id="approval">
-			<div class="card form-card">
-				<span class="tag" id="discoveryOutcomeBadge">DISCOVERY 완료</span>
-				<h1 style="margin-top:14px">연구실 후보 URL 확인 및 승인</h1>
-				<p class="sub">분석할 연구실 Main URL을 선택하거나 직접 추가한 뒤 본 분석(Membership &amp; Context 탐색)을 진행하세요.</p>
+			<div class="card form-card" style="max-width:720px;">
+				<span class="tag" id="discoveryOutcomeBadge">후보 탐색 완료</span>
+				<h1 style="margin-top:12px">연구실 후보 URL 및 모듈 승인</h1>
+				<p class="sub">승인할 연구실 후보를 선택하거나 URL을 직접 입력하고, 모듈별 외부 전송 동의를 독립적으로 결정해주세요.</p>
+
+				<div id="discoveryAlert" class="direct-url-panel hidden" role="status"></div>
 
 				<div id="candidateContainer" class="candidate-list"></div>
 
-				<div class="field" style="margin-top:18px">
-					<label for="extraLabUrl">분석할 연구실 URL 직접 추가 (선택)</label>
+				<div id="directUrlSection" class="direct-url-panel">
+					<h3 style="font-size:15px; margin-bottom:6px; text-shadow:none;">검토한 연구실 Main URL 직접 승인 (선택)</h3>
+					<p class="form-help" style="margin-bottom:10px;">검색 결과에 원하는 연구실이 없거나 검색을 건너뛴 경우, 직접 URL을 입력해 승인할 수 있습니다.</p>
 					<div class="url-row">
-						<input id="extraLabUrl" type="url" maxlength="500" placeholder="https://another-lab.ac.kr/">
-						<button type="button" class="btn secondary sm" id="addCandidateUrlBtn">추가</button>
+						<input id="directLabUrl" type="url" maxlength="500" placeholder="https://lab.example.ac.kr/">
+						<button type="button" class="btn secondary sm" id="applyDirectUrlBtn">직접 URL 사용</button>
 					</div>
+					<div class="inline-error" id="approvalUrlError" aria-live="polite"></div>
 				</div>
 
-				<div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:20px;">
-					<button type="button" class="btn secondary" data-go="input">← 입력 수정</button>
-					<button type="button" class="btn" id="confirmApproveBtn" style="flex:1">승인한 범위로 본 분석 실행 →</button>
+				<div class="consent-panel">
+					<h3>모듈별 외부 전송 승인 (독립 처리)</h3>
+					<label class="check">
+						<input type="checkbox" id="profilingLlmEnabledCheck">
+						<span><strong>Module B 사용 설정</strong> (ContextGateway 프로파일링)</span>
+					</label>
+					<label class="check">
+						<input type="checkbox" id="profilingLlmConsentCheck">
+						<span><strong>Module B 전송 동의</strong> — 프로파일링에 필요한 공개 문맥의 외부 전송을 승인합니다.</span>
+					</label>
+					<label class="check">
+						<input type="checkbox" id="analysisLlmConsentCheck">
+						<span><strong>Module C 전송 동의</strong> — 시작 시 Module C 사용 설정과 이 동의가 모두 체크된 경우에만 Hybrid 개인화를 실행합니다.</span>
+					</label>
 				</div>
-				<p class="form-help" id="approvalError" role="alert" style="margin-top:10px"></p>
+
+				<div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:22px;">
+					<button type="button" class="btn secondary" data-go="input">← 입력 정보 수정</button>
+					<button type="button" class="btn" id="confirmApproveBtn" style="flex:1">승인한 범위로 분석 실행 →</button>
+				</div>
+				<p class="inline-error" id="approvalError" role="alert" style="margin-top:10px"></p>
 			</div>
 		</section>
 
+		<!-- 구성원 확인 화면 (awaiting_member_confirmation) -->
+		<section class="page" id="confirmation">
+			<div class="card form-card" style="max-width:700px;">
+				<span class="tag demo">구성원 확인 필요</span>
+				<h1 style="margin-top:12px">연구실 구성원 본인 여부 확인</h1>
+				<p class="sub">아래 후보와 근거(Evidence)를 확인하고 본인 여부를 선택해주세요.</p>
+
+				<div id="confirmationContainer"></div>
+
+				<div class="confirmation-actions">
+					<button type="button" class="btn" data-confirm-action="confirm">본인 맞음 (confirm)</button>
+					<button type="button" class="btn danger" data-confirm-action="reject">본인 아님 (reject)</button>
+					<button type="button" class="btn secondary" data-confirm-action="defer">나중에 결정 (defer)</button>
+				</div>
+				<p class="inline-error" id="confirmationError" role="alert" style="margin-top:10px;"></p>
+			</div>
+		</section>
+
+		<!-- 로딩 화면 -->
 		<section class="page" id="loading" aria-live="polite">
 			<div class="card loading-card">
-				<span class="tag demo" id="loadingTag">v0.3 탐색 중</span>
+				<span class="tag demo" id="loadingTag">실행 중</span>
 				<div class="spinner" aria-hidden="true"></div>
 				<h1 style="font-size:27px" id="loadingTitle">인터넷 바다를 살펴보는 중</h1>
-				<p class="sub" id="loadingDesc">v0.3 서버 응답을 기다리는 중입니다.</p>
+				<p class="sub" id="loadingDesc">서버 응답을 기다리는 중입니다.</p>
 				<ol class="progress-list">
-					<li id="step1">01 Discovery: 공식 명칭·약어 기반 연구실 후보 탐색</li>
-					<li id="step2">02 Phase 1 (Membership): 연구실 구성원 소속 관계 검증</li>
-					<li id="step3">03 Phase 2 (Context): 개인·기관 문맥 분리 및 관계 그래프 생성</li>
+					<li id="step1">01 후보 탐색: 공식 대학교명 기반 연구실 후보 탐색</li>
+					<li id="step2">02 소속 검증: 연구실 구성원 소속 관계 검증 및 프로파일링</li>
+					<li id="step3">03 문맥·분석: 개인·기관 문맥 분리 및 위험 경로 생성</li>
 				</ol>
 			</div>
 		</section>
 
+		<!-- 분석 결과 화면 -->
 		<section class="page" id="result">
 			<div class="intro">
 				<div>
-					<div style="margin-bottom:12px; display:flex; gap:8px; flex-wrap:wrap;">
-						<span class="tag" id="resultBadge">v0.3 분석 결과</span>
-						<span class="tag demo" id="outcomeBadge">Discoverability</span>
+					<div style="margin-bottom:10px; display:flex; gap:8px; flex-wrap:wrap;" id="resultBadgesRow">
+						<span class="tag" id="resultBadge">분석 결과</span>
 					</div>
 					<h1>소속 관계와 문맥 연결을 확인했어요</h1>
-					<p class="sub">승인된 연구실 범위에서 확인된 소속 관계, 개인/기관 문맥, 잠재적 사칭 경로를 살펴보세요.</p>
+					<p class="sub">승인된 연구실 범위에서 수집된 프로필, 관계 그래프, 잠재적 사칭 경로를 살펴보세요.</p>
 				</div>
 				<div class="subject">
 					<strong id="subjectLabel"></strong>
@@ -1070,141 +1214,198 @@
 					<span id="emailLabel" class="muted"></span>
 				</div>
 			</div>
+
 			<div class="notice" id="resultNotice" role="status">이 결과는 실제 공격 발생 여부나 공격 성공 확률을 의미하지 않습니다.</div>
+
 			<div class="stats" id="stats"></div>
+
 			<div id="normalResult">
 				<div class="tabs" role="tablist" aria-label="분석 결과">
-					<button class="tab" id="tab-paths" role="tab" aria-controls="resultPanel" aria-selected="true"
-						data-tab="paths">
-						위험 경로 <small id="count-paths">0</small>
-					</button>
+					<button class="tab" id="tab-profile" role="tab" aria-controls="resultPanel" aria-selected="true"
+						data-tab="profile">프로필·관계 그래프</button>
+					<button class="tab" id="tab-paths" role="tab" aria-controls="resultPanel" aria-selected="false"
+						data-tab="paths">위험 경로 <small id="count-paths">0</small></button>
 					<button class="tab" id="tab-contexts" role="tab" aria-controls="resultPanel" aria-selected="false"
-						data-tab="contexts">
-						개인·기관 문맥 <small id="count-contexts">0</small>
-					</button>
-					<button class="tab" id="tab-exposures" role="tab" aria-controls="resultPanel" aria-selected="false"
-						data-tab="exposures">
-						원문 근거·출처 <small id="count-exposures">0</small>
-					</button>
+						data-tab="contexts">개인·기관 문맥 <small id="count-contexts">0</small></button>
 					<button class="tab" id="tab-actions" role="tab" aria-controls="resultPanel" aria-selected="false"
 						data-tab="actions">대응 방법</button>
 				</div>
-				<div id="resultPanel" role="tabpanel" aria-labelledby="tab-paths"></div>
+				<div id="resultPanel" role="tabpanel" aria-labelledby="tab-profile"></div>
 			</div>
+
 			<div id="emptyResult" class="card empty hidden"></div>
-			<div class="card limitations-box" id="limitationsBox">
-				<h3>분석 범위 및 한계 (Limitations)</h3>
+
+			<div class="card limitations-box" id="diagnosticsBox">
+				<h3>단계 상태 및 분석 한계</h3>
+				<div class="diag-grid" id="stageBadges"></div>
+				<p class="form-help" style="margin-top:10px;" id="fallbackHint">Module C가 success 상태여도 내부적으로 Rule fallback 결과가 포함될 수 있습니다.</p>
 				<ul id="limitationsList"></ul>
 			</div>
-			<div class="demo-controls">
-				<span>발표용 상태 전환</span>
-				<button class="active" data-mode="normal">정상 결과</button>
-				<button data-mode="partial">부분 성공</button>
-				<button data-mode="empty">공개 정보 0건</button>
-				<button data-mode="noPaths">위험 경로 0건</button>
-				<button data-mode="failed">전체 실패</button>
+
+			<div class="demo-toggle-wrap">
+				<button type="button" class="btn ghost" id="toggleDemoControlsBtn" aria-expanded="false">발표용 상태 전환 ▾</button>
+				<div class="demo-controls hidden" id="demoControlsPanel">
+					<button class="active" data-mode="normal">정상 결과</button>
+					<button data-mode="partial">부분 성공</button>
+					<button data-mode="empty">공개 정보 0건</button>
+					<button data-mode="noPaths">위험 경로 0건</button>
+					<button data-mode="failed">전체 실패</button>
+				</div>
 			</div>
 		</section>
 	</main>
+
 	<footer>
 		<div class="wrap">
 			<span>낚이지마! · Don'tBePhished</span>
 			<span>공개 정보의 연결을 이해하고, 사칭 위험에 대비하세요.</span>
 		</div>
 	</footer>
+
 	<dialog id="sourceDialog" aria-labelledby="dialogTitle">
 		<div class="modal-head">
-			<h2 id="dialogTitle" style="margin:0">공개 정보와 원문 근거</h2>
+			<h2 id="dialogTitle" style="margin:0">공개 정보와 출처</h2>
 			<button class="close" id="closeDialog" aria-label="상세 창 닫기">닫기</button>
 		</div>
-		<p class="form-help" id="dialogHint"></p>
+		<p style="font-size:13px; color:#4f6d7c; margin:6px 0 0;" id="dialogHint"></p>
 		<div id="dialogBody"></div>
 	</dialog>
-	<script>
-		const sampleSubject = {
-			name: '홍길동',
-			official_organization: '숭실대학교',
-			verified_abbreviation: '숭실대',
-			emails: ['gildong@soongsil.ac.kr', 'gildong.dev@example.com'],
-			direct_urls: [],
-		};
 
-		const demoDataV03 = {
-			schema_version: 'v0.3',
+	<script>
+		const API_BASE = '/api/v0.3/sessions';
+
+		const demoFallbackModel = {
 			status: 'success',
-			outcome: 'found',
+			discoverability: 'found',
+			approved_target_match: 'matched',
+			approval_origin: 'discovered',
 			summary: {
-				search_result_count: 2,
-				confirmed_source_count: 1,
-				total_exposures: 4,
-				total_risk_paths: 1,
+				personal_claims: 11,
+				org_claims: 12,
+				relations: 15,
+				evidence: 36,
 			},
-			candidates: [
-				{
-					candidate_id: 'cand_000001',
-					main_url: 'https://lab-alpha.example.ac.kr/',
-					search_result_ids: ['q_1_r_1'],
-					approved: true,
-				},
-			],
-			results: [
-				{
-					search_result_id: 'q_1_r_1',
-					url: 'https://lab-alpha.example.ac.kr/members/',
-					discovered_by: [{ query_id: 'q_1', provider_rank: 1 }],
-				},
-			],
 			membership: {
-				status: 'verified_member',
-				organization_name: '알파 지능형 보안 연구실',
+				member_name: '홍길동',
+				organization_name: '숭실대학교',
+				lab_name: '알파 지능형 보안 연구실',
+				pi_name: '김연구 교수',
+				research_areas: ['AI 보안', '모델 경량화 취약점'],
 				main_url: 'https://lab-alpha.example.ac.kr/',
 			},
 			personal_context: [
-				{ category: '소속·역할', value: '알파 지능형 보안 연구실 석사과정 연구원', evidence: 'Members 페이지 구성원 목록 확인' },
-				{ category: '연구 관심사', value: 'AI 보안 및 경량화 모델 취약점 분석', evidence: '개인 소개 및 프로젝트 참여 이력' },
+				{ category: '소속·역할', value: '알파 지능형 보안 연구실 구성원', evidence: 'https://lab-alpha.example.ac.kr/members/' },
+				{ category: '연구 관심사', value: 'AI 보안 및 경량화 모델 취약점 분석', evidence: 'https://lab-alpha.example.ac.kr/projects/' },
 			],
 			organization_context: [
-				{ category: '기관·연구실', value: '숭실대학교 알파 지능형 보안 연구실', evidence: '연구실 메인 페이지 소개' },
-				{ category: '최근 활동', value: '2026 하반기 산학 공동과제 및 학술대회 발표', evidence: 'News / Projects 게시판' },
+				{ category: '소속 기관', value: '숭실대학교', evidence: 'https://lab-alpha.example.ac.kr/' },
+				{ category: '연구책임자', value: '김연구 교수', evidence: 'https://lab-alpha.example.ac.kr/members/' },
+				{ category: '연구 주제', value: 'AI 보안 및 네트워크 침입 탐지', evidence: 'https://lab-alpha.example.ac.kr/projects/' },
 			],
 			exposures: [
-				{ id: 'exp_001', type: 'Membership', value: '숭실대학교 알파 지능형 보안 연구실 구성원', source: 'https://lab-alpha.example.ac.kr/members/', evidence: '구성원 목록 및 입력 이메일 도메인 일치' },
-				{ id: 'exp_002', type: 'Personal Context', value: 'AI 보안 연구 주제 및 참여 프로젝트', source: 'https://lab-alpha.example.ac.kr/projects/', evidence: '연구실 프로젝트 참여자 표기' },
-				{ id: 'exp_003', type: 'Organization Context', value: '최근 학술대회 발표 및 산학 과제 진행', source: 'https://lab-alpha.example.ac.kr/news/', evidence: '연구실 공지/뉴스 게시물' },
-				{ id: 'exp_004', type: '기본 정보', value: '홍길동', source: 'https://lab-alpha.example.ac.kr/', evidence: '대상 이름: 홍길동' },
+				{ id: 'exp_001', type: '공식 연구실', page_title: '연구실 구성원 정보', value: '숭실대학교 알파 지능형 보안 연구실 구성원', source: 'https://lab-alpha.example.ac.kr/members/', evidence: '' },
+				{ id: 'exp_002', type: '연구 프로젝트', page_title: '연구 과제 및 참여 프로젝트 정보', value: 'AI 보안 연구 주제 및 참여 프로젝트', source: 'https://lab-alpha.example.ac.kr/projects/', evidence: '' },
+				{ id: 'exp_003', type: '기관 문맥', page_title: '학술대회 발표 및 연구실 공지 정보', value: '학술대회 발표 및 산학 공동과제 진행', source: 'https://lab-alpha.example.ac.kr/news/', evidence: '' },
 			],
 			paths: [
 				{
-					title: '연구실 과제·학술대회 관계자 사칭',
-					status: '소속·문맥 연결',
+					title: '연구실 소속 및 공개 출처 기반 사칭 가능성',
 					description: '검증된 연구실 소속과 최근 연구실 활동 문맥이 결합된 사칭 경로',
 					ids: ['exp_001', 'exp_002', 'exp_003'],
-					reason: '연구실 구성원 소속(Membership)과 최근 과제·발표 문맥(Organization Context)이 공개 페이지에서 함께 확인됩니다.',
+					reason: '연구실 구성원 소속과 최근 과제·발표 문맥이 공개 페이지에서 함께 확인됩니다.',
 					actions: [
 						'지도교수·과제 담당자·학회 사무국을 사칭한 자료 요청은 연구실 공식 채널로 재확인하세요.',
 						'연구실 웹페이지에 불필요한 개인 연락처나 세부 일정이 함께 노출되어 있는지 점검하세요.',
 					],
 				},
 			],
+			recommendations: [
+				'지도교수·과제 담당자·학회 사무국을 사칭한 자료 요청은 연구실 공식 채널로 재확인하세요.',
+				'연구실 웹페이지에 불필요한 개인 연락처나 세부 일정이 함께 노출되어 있는지 점검하세요.',
+			],
+			stages: { discovery: 'success', profiling: 'success', analysis: 'success' },
 			limitations: [
 				'공개 웹페이지에서 확인 가능한 정보만 분석하며 비공개 학내 포털이나 메신저 정보는 포함되지 않습니다.',
 				'동명이인 가능성이 남아 있는 외부 검색 결과는 소속 검증을 통과하지 못하면 개인 정보로 귀속하지 않습니다.',
 			],
+			subject: {
+				name: '홍길동',
+				official_organization: '숭실대학교',
+				emails: ['example@soongsil.ac.kr'],
+			},
 		};
 
+		let sessionState = {
+			requestId: null,
+			revision: 0,
+			owner: null,
+			view: null,
+			selectedCandidateId: null,
+			directUrl: '',
+		};
 		let pendingInput = null;
-		let discoveryCache = null;
-		let candidateDrafts = [];
-		let liveResult = null;
-		let tab = 'paths';
+		let liveModel = null;
+		let tab = 'profile';
 		let selected = 0;
+		let selectedGraphNode = 'pi';
 		let mode = 'normal';
+		let pollTimer = null;
 		let analysisInProgress = false;
 
 		const $ = (id) => document.getElementById(id);
 		const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
 			'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 		}[c]));
+
+		const cleanValue = (v) => {
+			const s = String(v ?? '').trim();
+			if (!s || s === '미확인' || s.toLowerCase() === 'unknown') return '';
+			if (/검증된\s*v?0?\.\d+\s*프로파일링\s*근거/i.test(s)) return '';
+			return s;
+		};
+
+		const stripBoilerplate = (text) =>
+			String(text ?? '')
+				.replace(/검증된\s*v?0?\.\d+\s*프로파일링\s*근거/gi, '')
+				.replace(/\bv0\.3\b\s*/gi, '')
+				.trim();
+
+		function splitResearchAreas(rawArea, claims = []) {
+			const list = [];
+			const pushUnique = (val) => {
+				const cleaned = cleanValue(val);
+				if (cleaned && !list.includes(cleaned)) list.push(cleaned);
+			};
+
+			if (Array.isArray(claims)) {
+				claims.forEach((claim) => {
+					const content = claim?.content || {};
+					if (content.kind === 'taxonomy' && content.type === 'interest' && content.subtype === 'research_field') {
+						pushUnique(content.value);
+					}
+				});
+			}
+			if (Array.isArray(rawArea)) {
+				rawArea.forEach(pushUnique);
+			} else if (typeof rawArea === 'string') {
+				rawArea.split(/\s*[·|]\s*/).forEach(pushUnique);
+			}
+			return list;
+		}
+
+		function formatNodeBadge(items, fallback = '') {
+			if (!items || !items.length) return fallback;
+			const first = items[0];
+			const shortFirst = first.length > 16 ? `${first.slice(0, 15)}…` : first;
+			return items.length > 1 ? `${shortFirst} 외 ${items.length - 1}건` : shortFirst;
+		}
+
+		function stopPolling() {
+			if (pollTimer) {
+				clearTimeout(pollTimer);
+				pollTimer = null;
+			}
+		}
 
 		function setLoadingState(stageText, titleText, descText, activeStep) {
 			$('loadingTag').textContent = stageText;
@@ -1222,211 +1423,524 @@
 			input.type = 'email';
 			input.name = 'emails[]';
 			input.maxLength = 254;
-			input.placeholder = 'additional@example.com';
+			input.placeholder = 'additional@soongsil.ac.kr';
 			input.value = value;
-
 			const removeBtn = document.createElement('button');
 			removeBtn.type = 'button';
 			removeBtn.className = 'remove-btn';
 			removeBtn.textContent = '삭제';
 			removeBtn.onclick = () => row.remove();
-
 			row.append(input, removeBtn);
 			$('emailList').appendChild(row);
 		}
-
 		$('addEmailBtn').onclick = () => addEmailInput();
 
-		function renderCandidateApproval() {
+		async function fetchJson(url, options = {}) {
+			const response = await fetch(url, {
+				credentials: 'same-origin',
+				...options,
+				headers: {
+					'Content-Type': 'application/json',
+					'Accept': 'application/json',
+					...(options.headers || {}),
+				},
+			});
+			const data = await response.json().catch(() => null);
+			return { response, data };
+		}
+
+		async function syncStateOnConflict() {
+			if (!sessionState.requestId) return null;
+			const { response, data } = await fetchJson(`${API_BASE}/${encodeURIComponent(sessionState.requestId)}`);
+			if (response.ok && data) {
+				applyView(data);
+				return data;
+			}
+			return null;
+		}
+
+		function inferFindingTitle(url, fallbackText = '') {
+			const raw = `${url || ''} ${fallbackText || ''}`.toLowerCase();
+			if (/명예교수|emeritus/.test(raw)) return '명예교수 소개 정보';
+			if (/교수진|faculty|people|members/.test(raw)) return '교수진 및 구성원 정보';
+			if (/연구실|lab|adsl/.test(raw)) return '연구실 소개 페이지 정보';
+			if (/논문|article|kci|paper|horizon/.test(raw)) return '연구·논문 관련 정보';
+			if (/강의|edu|lifelongedu/.test(raw)) return '강의 및 교육 안내 정보';
+			if (url) {
+				try {
+					const parsed = new URL(url);
+					const seg = parsed.pathname.replace(/\/$/, '').split('/').filter(Boolean).pop();
+					if (seg) return `${decodeURIComponent(seg).replace(/[-_+]+/g, ' ')} 관련 정보`;
+					return `${parsed.hostname} 공개 정보`;
+				} catch {
+					// fallthrough
+				}
+			}
+			return fallbackText ? stripBoilerplate(fallbackText) : '공개 출처 정보';
+		}
+
+		function renderApprovalView(view) {
+			const selectableIds = new Set(view?.selectable_candidate_ids || view?.state?.selectable_candidate_ids || []);
+			const allCandidates = view?.state?.candidates || view?.candidates || [];
+			const candidates = selectableIds.size
+				? allCandidates.filter((c) => selectableIds.has(c.candidate_id))
+				: allCandidates;
+
 			const container = $('candidateContainer');
-			if (!candidateDrafts.length) {
+			if (!candidates.length) {
 				container.innerHTML = `
-					<div class="card" style="padding:18px;">
-						<span class="tag demo">자동 발견 후보 0건</span>
+					<div class="card" style="padding:18px; background:rgba(255,255,255,0.08);">
+						<span class="tag demo">선택 가능한 자동 후보 0건</span>
 						<p class="sub" style="margin-top:10px; margin-bottom:0;">
-							검색 결과에서 연구실 후보가 자동으로 발견되지 않았습니다. 아래 입력란에 연구실 Main URL을 직접 추가해 분석하거나, 후보 없이 진행할 수 있습니다.
+							아래 입력란에 검토한 연구실 Main URL을 직접 입력해 승인할 수 있습니다.
 						</p>
 					</div>`;
-				return;
+				sessionState.selectedCandidateId = null;
+			} else {
+				if (!sessionState.selectedCandidateId && !sessionState.directUrl) {
+					sessionState.selectedCandidateId = candidates[0].candidate_id;
+				}
+				container.innerHTML = candidates.map((c) => `
+					<label class="candidate-item">
+						<input type="radio" name="candidateChoice" value="${escapeHtml(c.candidate_id)}"
+							${sessionState.selectedCandidateId === c.candidate_id ? 'checked' : ''}>
+						<div>
+							<div class="candidate-url">${escapeHtml(c.main_url || c.url || '')}</div>
+							<div class="form-help" style="margin-top:4px;">${escapeHtml(inferFindingTitle(c.main_url || c.url, c.title || c.lab_name || '연구실 후보'))}</div>
+							${c.reason ? `<div style="font-size:12px; color:#c8f1ff; margin-top:4px;">추천 근거: ${escapeHtml(c.reason)}</div>` : ''}
+						</div>
+					</label>
+				`).join('');
 			}
 
-			container.innerHTML = candidateDrafts.map((item, idx) => `
-				<label class="candidate-item">
-					<input type="checkbox" data-cand-idx="${idx}" ${item.approved ? 'checked' : ''}>
-					<div>
-						<div class="candidate-url">${escapeHtml(item.main_url)}</div>
-						<div class="form-help">${escapeHtml(item.source_label)}</div>
-					</div>
-				</label>
-			`).join('');
+			$('enableAnalysisLlmCheck').checked && ($('analysisLlmConsentCheck').disabled = false);
+			$('discoveryOutcomeBadge').textContent = view?.state?.discoverability
+				? `후보 탐색 · ${view.state.discoverability}`
+				: '후보 승인 대기';
 		}
 
 		$('candidateContainer').addEventListener('change', (e) => {
-			const cb = e.target.closest('[data-cand-idx]');
-			if (!cb) return;
-			const idx = Number(cb.dataset.candIdx);
-			if (candidateDrafts[idx]) {
-				candidateDrafts[idx].approved = cb.checked;
+			if (e.target.name === 'candidateChoice') {
+				sessionState.selectedCandidateId = e.target.value;
+				sessionState.directUrl = '';
 			}
 		});
 
-		$('addCandidateUrlBtn').onclick = () => {
-			const input = $('extraLabUrl');
-			const url = input.value.trim();
-			$('approvalError').textContent = '';
-			if (!url) return;
+		$('applyDirectUrlBtn').onclick = () => {
+			const url = $('directLabUrl').value.trim();
+			$('approvalUrlError').textContent = '';
 			if (!/^https?:\/\//i.test(url)) {
-				$('approvalError').textContent = 'http:// 또는 https:// 로 시작하는 올바른 URL을 입력해주세요.';
+				$('approvalUrlError').textContent = 'http:// 또는 https:// 로 시작하는 올바른 URL을 입력해주세요.';
 				return;
 			}
-			if (candidateDrafts.some((c) => c.main_url === url)) {
-				$('approvalError').textContent = '이미 목록에 포함된 URL입니다.';
-				return;
-			}
-			candidateDrafts.push({
-				candidate_id: `direct_${candidateDrafts.length + 1}`,
-				main_url: url,
-				source_label: '사용자 직접 추가 URL',
-				approved: true,
-			});
-			input.value = '';
-			renderCandidateApproval();
+			sessionState.directUrl = url;
+			sessionState.selectedCandidateId = null;
+			document.querySelectorAll('input[name="candidateChoice"]').forEach((r) => { r.checked = false; });
+			$('approvalUrlError').textContent = `직접 승인 URL 설정됨: ${url}`;
 		};
 
-		function normalizeV03Payload(raw, values) {
-			const safeRaw = raw && typeof raw === 'object' ? raw : {};
-			const candidates = Array.isArray(safeRaw.candidates) ? safeRaw.candidates : [];
-			const results = Array.isArray(safeRaw.results) ? safeRaw.results : [];
-			const personalContext = Array.isArray(safeRaw.personal_context) ? safeRaw.personal_context : [];
-			const organizationContext = Array.isArray(safeRaw.organization_context) ? safeRaw.organization_context : [];
+		function renderConfirmationView(view) {
+			const conf = view?.state?.confirmation || {};
+			const candidates = Array.isArray(conf.candidates) ? conf.candidates : [];
+			const evidence = Array.isArray(conf.evidence) ? conf.evidence : [];
 
-			const derivedExposures = Array.isArray(safeRaw.exposures) && safeRaw.exposures.length
-				? safeRaw.exposures
-				: [
-					...candidates.map((c, idx) => ({
-						id: c.candidate_id || `cand_${idx + 1}`,
-						type: '승인 연구실 후보',
-						value: c.main_url,
-						source: c.main_url,
-						evidence: `연결된 검색 결과 ID: ${(c.search_result_ids || []).join(', ') || '직접 승인 URL'}`,
-					})),
-					...results.map((r, idx) => ({
-						id: r.search_result_id || `res_${idx + 1}`,
-						type: '검색 결과',
-						value: r.url,
-						source: r.url,
-						evidence: (r.discovered_by || []).map((d) => `${d.query_id} (#${d.provider_rank})`).join(', ') || 'v0.3 검색 결과',
-					})),
-					...personalContext.map((p, idx) => ({
-						id: `pctx_${idx + 1}`,
-						type: `Personal · ${p.category || '개인 문맥'}`,
-						value: p.value,
-						source: p.source || (candidates[0]?.main_url || ''),
-						evidence: p.evidence || '개인 귀속 검증 완료',
-					})),
-					...organizationContext.map((o, idx) => ({
-						id: `octx_${idx + 1}`,
-						type: `Organization · ${o.category || '기관 문맥'}`,
-						value: o.value,
-						source: o.source || (candidates[0]?.main_url || ''),
-						evidence: o.evidence || '소속 연구실 문맥 정보',
-					})),
-				];
+			$('confirmationContainer').innerHTML = `
+				${candidates.map((c) => `
+					<div class="confirmation-card">
+						<strong>${escapeHtml(c.name || c.display_name || '후보 구성원')}</strong>
+						${c.role ? `<span class="tag" style="margin-left:8px;">${escapeHtml(c.role)}</span>` : ''}
+						${c.url ? `<div class="form-help" style="margin-top:4px;">${escapeHtml(c.url)}</div>` : ''}
+					</div>
+				`).join('') || '<div class="confirmation-card">확인 대상 후보 정보를 불러왔습니다.</div>'}
+				${evidence.length ? `
+					<div class="confirmation-card">
+						<h3 style="font-size:15px; text-shadow:none; margin-bottom:8px;">확인 근거 (Evidence)</h3>
+						<ul style="margin:0; padding-left:18px; font-size:13px;">
+							${evidence.map((ev) => `<li>${escapeHtml(ev.snippet || ev.text || ev.url || JSON.stringify(ev))}</li>`).join('')}
+						</ul>
+					</div>` : ''}
+			`;
+		}
 
-			const derivedPaths = Array.isArray(safeRaw.paths)
-				? safeRaw.paths
-				: candidates.length > 0 && derivedExposures.length > 0
-					? [{
-						title: '연구실 소속·문맥 기반 사칭 가능성',
-						status: '승인 범위 분석',
-						description: '승인된 연구실 URL과 공개 검색 출처를 바탕으로 구성한 잠재 사칭 경로',
-						ids: derivedExposures.slice(0, 3).map((e) => e.id),
-						reason: '연구실 소속 후보와 공개 검색 출처가 연결되어 관계자 사칭 시나리오에 활용될 수 있습니다.',
-						actions: [
-							'연구실·학교 명의를 사용한 문의나 자료 요청은 공식 페이지 연락처로 검증하세요.',
-							'불필요한 외부 링크 클릭이나 첨부파일 실행을 피하세요.',
-						],
-					}]
-					: [];
+		function normalizeResultAndDiagnostics(resultPayload, diagPayload, subject) {
+			const res = resultPayload && typeof resultPayload === 'object' ? resultPayload : {};
+			const diag = diagPayload && typeof diagPayload === 'object' ? diagPayload : {};
+			const ctx = res.context || {};
+			const analysis = res.analysis || {};
+			const claims = Array.isArray(ctx.claims) ? ctx.claims : [];
+			const evidence = Array.isArray(ctx.evidence) ? ctx.evidence : [];
+			const relations = Array.isArray(ctx.relations) ? ctx.relations : [];
+			const evidenceById = new Map(evidence.map((ev) => [ev.evidence_id || ev.id, ev]));
 
-			const summary = {
-				search_result_count: safeRaw.summary?.search_result_count ?? results.length,
-				confirmed_source_count: safeRaw.summary?.confirmed_source_count ?? candidates.length,
-				total_exposures: safeRaw.summary?.total_exposures ?? derivedExposures.length,
-				total_risk_paths: safeRaw.summary?.total_risk_paths ?? derivedPaths.length,
-			};
+			const personalClaims = [];
+			const orgClaims = [];
+			claims.forEach((c) => {
+				const scope = String(c.scope || c.owner_scope || c.subject_scope || '').toLowerCase();
+				const firstEvId = Array.isArray(c.evidence_ids) ? c.evidence_ids[0] : c.evidence_id;
+				const evObj = evidenceById.get(firstEvId);
+				const entry = {
+					category: cleanValue(c.content?.subtype || c.content?.type || c.category || '문맥'),
+					value: cleanValue(c.content?.value || c.value || c.text),
+					evidence: cleanValue(evObj?.url || evObj?.source_url || evObj?.snippet || ''),
+				};
+				if (!entry.value) return;
+				if (/org|lab|institution/.test(scope)) orgClaims.push(entry);
+				else personalClaims.push(entry);
+			});
 
-			const limitations = Array.isArray(safeRaw.limitations) && safeRaw.limitations.length
-				? safeRaw.limitations
-				: [
-					'이메일 주소는 검색어에 직접 사용하지 않으며 로컬 소속 검증 근거로만 활용됩니다.',
-					'공개 웹페이지에서 확인 가능한 범위만 분석하며, 소속 검증을 통과하지 못한 동명이인 문서는 제외됩니다.',
-				];
+			const piEntry = orgClaims.find((o) => /pi|책임|교수|professor|advisor/i.test(`${o.category} ${o.value}`));
+			const researchAreas = splitResearchAreas(res.membership?.research_areas || res.membership?.research_area, claims);
+
+			const graph = analysis.relationship_graph || {};
+			const riskAwareness = Array.isArray(analysis.security_risk_awareness) ? analysis.security_risk_awareness : [];
+			const recommendations = Array.isArray(analysis.security_recommendations) ? analysis.security_recommendations : [];
+
+			const exposures = evidence.map((ev, idx) => ({
+				id: ev.evidence_id || ev.id || `ev_${idx + 1}`,
+				type: ev.source_type || '공개 출처',
+				page_title: inferFindingTitle(ev.url || ev.source_url, ev.title || ev.snippet || ''),
+				value: cleanValue(ev.title || ev.snippet || ''),
+				source: ev.url || ev.source_url || '',
+				evidence: stripBoilerplate(ev.snippet || ev.quote || ''),
+			}));
+
+			const paths = riskAwareness.map((item, idx) => ({
+				title: cleanValue(item.title || item.name || `잠재 사칭 경로 ${idx + 1}`),
+				description: stripBoilerplate(item.description || item.summary || ''),
+				ids: Array.isArray(item.evidence_ids) ? item.evidence_ids : exposures.slice(0, 3).map((e) => e.id),
+				reason: stripBoilerplate(item.reason || item.rationale || item.description || ''),
+				actions: Array.isArray(item.actions) ? item.actions : recommendations.slice(0, 2).map((r) => typeof r === 'string' ? r : (r.action || r.title || '')).filter(Boolean),
+			}));
+
+			const flatRecommendations = recommendations
+				.map((r) => (typeof r === 'string' ? r : cleanValue(r.description || r.action || r.title)))
+				.filter(Boolean);
+
+			const stages = diag.stages || res.stages || {};
+			const profilingErrors = Array.isArray(diag.profiling_errors) ? diag.profiling_errors : [];
+			const errors = Array.isArray(diag.errors) ? diag.errors : (Array.isArray(res.errors) ? res.errors : []);
+			const limitations = [
+				...profilingErrors.map((e) => `프로파일링 오류: ${typeof e === 'string' ? e : (e.message || e.code || '확인 필요')}`),
+				...errors.map((e) => `파이프라인 오류: ${typeof e === 'string' ? e : (e.message || e.code || '확인 필요')}`),
+				...(Array.isArray(res.limitations) ? res.limitations.map(stripBoilerplate).filter(Boolean) : [
+					'이메일 주소는 검색어에 직접 노출되지 않으며 소속 검증 근거로만 활용됩니다.',
+					'공개 웹페이지에서 확인 가능한 범위만 분석하며 비공개 포털 정보는 포함되지 않습니다.',
+				]),
+			];
 
 			return {
-				schema_version: 'v0.3',
-				status: safeRaw.status || 'success',
-				outcome: safeRaw.outcome || (candidates.length ? 'found' : 'not_found'),
-				errors: Array.isArray(safeRaw.errors) ? safeRaw.errors : [],
-				summary,
-				personal_context: personalContext,
-				organization_context: organizationContext,
-				exposures: derivedExposures,
-				paths: derivedPaths,
+				status: res.status || diag.status || 'success',
+				discoverability: res.discoverability || diag.discoverability || '',
+				approved_target_match: res.approved_target_match || diag.approved_target_match || '',
+				approval_origin: res.approval?.origin || diag.approval?.origin || '',
+				summary: {
+					personal_claims: personalClaims.length,
+					org_claims: orgClaims.length,
+					relations: relations.length,
+					evidence: evidence.length,
+				},
+				membership: {
+					member_name: cleanValue(subject?.name || graph.member_name || res.membership?.member_name),
+					organization_name: cleanValue(subject?.official_organization || graph.organization_name || res.membership?.organization_name),
+					lab_name: cleanValue(graph.lab_name || res.membership?.lab_name),
+					pi_name: cleanValue(graph.pi_name || res.membership?.pi_name || piEntry?.value),
+					research_areas: researchAreas,
+					main_url: cleanValue(res.approval?.approved_url || res.membership?.main_url || exposures[0]?.source),
+				},
+				claims,
+				personal_context: personalClaims,
+				organization_context: orgClaims,
+				exposures,
+				paths,
+				recommendations: flatRecommendations,
+				stages,
 				limitations,
-				subject: values,
+				subject,
 			};
+		}
+
+		function applyView(view) {
+	sessionState.view = view;
+
+	const state = view?.state && typeof view.state === 'object' ? view.state : {};
+	const requestId = state.request_id || view?.request_id;
+	if (requestId) sessionState.requestId = requestId;
+
+	if (typeof state.revision === 'number') sessionState.revision = state.revision;
+	else if (typeof view?.revision === 'number') sessionState.revision = view.revision;
+
+	const status =
+		state.phase ||
+		state.status ||
+		view?.phase ||
+		view?.status ||
+		'';
+
+	if (
+		status === 'awaiting_laboratory_approval' ||
+		status === 'awaiting_approval' ||
+		status === 'discovered' ||
+		status === 'pending_approval'
+	) {
+		stopPolling();
+		analysisInProgress = false;
+		renderApprovalView(view);
+		showPage('approval');
+		return;
+	}
+
+	if (status === 'awaiting_member_confirmation') {
+		stopPolling();
+		analysisInProgress = false;
+		renderConfirmationView(view);
+		showPage('confirmation');
+		return;
+	}
+
+	if (status === 'running' || status === 'pending') {
+		analysisInProgress = true;
+		const retryRaw = view?.retry_after_seconds ?? state.retry_after_seconds;
+		const retrySec = Number.isFinite(Number(retryRaw)) && Number(retryRaw) > 0 ? Number(retryRaw) : 2;
+		setLoadingState(
+			'파이프라인 실행 중',
+			'소속 관계와 문맥을 분석하는 중',
+			`진행 상태를 확인하며 다음 단계로 이동합니다. (revision: ${sessionState.revision})`,
+			2
+		);
+		showPage('loading');
+		stopPolling();
+		pollTimer = setTimeout(advanceSession, retrySec * 1000);
+		return;
+	}
+
+	if (
+		status === 'completed' ||
+		status === 'success' ||
+		status === 'partial_success' ||
+		status === 'failed'
+	) {
+		stopPolling();
+		analysisInProgress = false;
+		loadCompletedResult();
+	}
+}
+		async function advanceSession() {
+			if (!sessionState.requestId) return;
+			const { response, data } = await fetchJson(`${API_BASE}/${encodeURIComponent(sessionState.requestId)}/advance`, {
+				method: 'POST',
+				body: JSON.stringify({ revision: sessionState.revision }),
+			});
+			if (response.status === 409) {
+				await syncStateOnConflict();
+				return;
+			}
+			if (response.ok && data) {
+				applyView(data);
+				return;
+			}
+			analysisInProgress = false;
+			showPage('approval');
+			$('approvalError').textContent = data?.detail?.message || '진행 중 오류가 발생했습니다.';
+		}
+
+		async function loadCompletedResult() {
+			const id = encodeURIComponent(sessionState.requestId);
+			const [resObj, diagObj] = await Promise.all([
+				fetchJson(`${API_BASE}/${id}/result`),
+				fetchJson(`${API_BASE}/${id}/diagnostics`),
+			]);
+			if (!resObj.response.ok || !resObj.data) {
+				showPage('result');
+				return;
+			}
+			mode = 'normal';
+			liveModel = normalizeResultAndDiagnostics(resObj.data, diagObj.data, pendingInput);
+			showPage('result');
 		}
 
 		function getActiveModel() {
 			if (mode !== 'normal') {
-				if (mode === 'partial') {
-					return { ...demoDataV03, status: 'partial_success', outcome: 'indeterminate', subject: sampleSubject };
-				}
+				if (mode === 'partial') return { ...demoFallbackModel, status: 'partial_success' };
 				if (mode === 'empty') {
 					return {
-						...demoDataV03,
+						...demoFallbackModel,
 						status: 'success',
-						outcome: 'not_found',
-						summary: { search_result_count: 0, confirmed_source_count: 0, total_exposures: 0, total_risk_paths: 0 },
+						summary: { personal_claims: 0, org_claims: 0, relations: 0, evidence: 0 },
 						personal_context: [],
 						organization_context: [],
 						exposures: [],
 						paths: [],
-						subject: sampleSubject,
+						recommendations: [],
 					};
 				}
-				if (mode === 'noPaths') {
-					return {
-						...demoDataV03,
-						summary: { ...demoDataV03.summary, total_risk_paths: 0 },
-						paths: [],
-						subject: sampleSubject,
-					};
-				}
+				if (mode === 'noPaths') return { ...demoFallbackModel, paths: [] };
 				if (mode === 'failed') {
 					return {
-						...demoDataV03,
+						...demoFallbackModel,
 						status: 'failed',
-						outcome: 'indeterminate',
-						summary: { search_result_count: 0, confirmed_source_count: 0, total_exposures: 0, total_risk_paths: 0 },
+						summary: { personal_claims: 0, org_claims: 0, relations: 0, evidence: 0 },
 						personal_context: [],
 						organization_context: [],
 						exposures: [],
 						paths: [],
-						subject: sampleSubject,
+						recommendations: [],
 					};
 				}
 			}
+			return liveModel || demoFallbackModel;
+		}
 
-			if (liveResult) {
-				return normalizeV03Payload(liveResult.data, liveResult.values);
-			}
+		function buildProfileItems(model) {
+			const m = model.membership || {};
+			const subj = model.subject || {};
+			const primarySource = m.main_url || model.exposures?.[0]?.source || '';
+			const items = [];
+
+			const name = cleanValue(m.member_name || subj.name);
+			if (name) items.push({ label: '이름', value: name, source: primarySource });
+			const org = cleanValue(m.organization_name || subj.official_organization);
+			if (org) items.push({ label: '소속 대학', value: org, source: primarySource });
+			const lab = cleanValue(m.lab_name);
+			if (lab) items.push({ label: '소속 연구실', value: lab, source: primarySource });
+			const pi = cleanValue(m.pi_name);
+			if (pi) items.push({ label: '연구책임자', value: pi, source: primarySource });
+			const areas = splitResearchAreas(m.research_areas, model.claims);
+			if (areas.length) items.push({ label: '연구 분야', value: areas.join(' · '), source: primarySource });
+			return items;
+		}
+
+		function renderUserProfile(model) {
+			const container = $('profileSection');
+			if (!container) return;
+			const items = buildProfileItems(model);
+			const m = model.membership || {};
+			const titleName = cleanValue(m.member_name || model.subject?.name) || '사용자';
+
+			container.innerHTML = `
+				<section class="profile-card" aria-label="수집된 사용자 프로필">
+					<div class="profile-header">
+						<div>
+							<span class="tag mint">수집된 프로필</span>
+							<h2 style="margin-top:8px; margin-bottom:0;">${escapeHtml(titleName)}</h2>
+						</div>
+						${m.main_url ? `<a href="${escapeHtml(m.main_url)}" target="_blank" rel="noopener noreferrer" style="color:#15657d; font-size:13px; font-weight:700;">발견 출처: ${escapeHtml(m.main_url)} ↗</a>` : ''}
+					</div>
+					${items.length
+						? `<div class="profile-grid">${items.map((it) => `
+							<div class="profile-item">
+								<div class="profile-item-label">${escapeHtml(it.label)}</div>
+								<div class="profile-item-value">${escapeHtml(it.value)}</div>
+								${it.source && /^https?:\/\//i.test(it.source)
+									? `<div class="profile-source">출처: <a href="${escapeHtml(it.source)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.source)}</a></div>`
+									: ''}
+							</div>`).join('')}</div>`
+						: '<p style="margin:0; color:#466675;">확인된 프로필 항목이 없습니다.</p>'}
+				</section>`;
+		}
+
+		function buildGraphMeta(model) {
+			const m = model.membership || {};
+			const subj = model.subject || {};
+			const memberName = cleanValue(m.member_name || subj.name);
+			const labName = cleanValue(m.lab_name);
+			const orgName = cleanValue(m.organization_name || subj.official_organization);
+			const piName = cleanValue(m.pi_name);
+			const researchAreas = splitResearchAreas(m.research_areas, model.claims);
+			const personalSummary = (model.personal_context || []).map((p) => cleanValue(p.value)).filter(Boolean).join(' · ');
 
 			return {
-				...demoDataV03,
-				subject: sampleSubject,
+				member: { title: '연구실 구성원', badge: formatNodeBadge(memberName ? [memberName] : []), body: memberName ? (personalSummary ? `${memberName} · ${personalSummary}` : memberName) : '' },
+				lab: { title: '연구실', badge: formatNodeBadge(labName ? [labName] : []), body: labName ? (m.main_url ? `${labName} (${m.main_url})` : labName) : '' },
+				univ: { title: '대학', badge: formatNodeBadge(orgName ? [orgName] : []), body: orgName },
+				pi: { title: '연구책임자', badge: formatNodeBadge(piName ? [piName] : []), body: piName },
+				topic: { title: '연구 분야', badge: formatNodeBadge(researchAreas), body: researchAreas.join(' · ') },
 			};
+		}
+
+		function renderRelationshipGraph(model) {
+			const wrap = $('graphSvgWrap');
+			const inspector = $('graphInspector');
+			if (!wrap || !inspector) return;
+			const meta = buildGraphMeta(model);
+
+			wrap.innerHTML = `
+				<svg class="graph-svg" viewBox="0 0 860 320" role="img" aria-label="관계 그래프">
+					<defs>
+						<marker id="arrowBlue" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
+							<polygon points="0 0, 9 3.5, 0 7" fill="#1e6ab3"></polygon>
+						</marker>
+					</defs>
+					<line x1="168" y1="160" x2="328" y2="160" stroke="#1e6ab3" stroke-width="3" marker-end="url(#arrowBlue)" />
+					<path d="M 432 145 C 460 72, 505 56, 616 56" fill="none" stroke="#1e6ab3" stroke-width="3" marker-end="url(#arrowBlue)" />
+					<line x1="436" y1="160" x2="616" y2="160" stroke="#1e6ab3" stroke-width="3" marker-end="url(#arrowBlue)" />
+					<path d="M 432 175 C 460 248, 505 264, 616 264" fill="none" stroke="#1e6ab3" stroke-width="3" marker-end="url(#arrowBlue)" />
+
+					<g transform="translate(196,142)"><rect width="106" height="28" rx="10" fill="#e5f0fb" stroke="#b9d4ef" /><text x="53" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#163b5c">구성원 소속</text></g>
+					<g transform="translate(490,40)"><rect width="106" height="28" rx="10" fill="#e5f0fb" stroke="#b9d4ef" /><text x="53" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#163b5c">소속 기관</text></g>
+					<g transform="translate(490,146)"><rect width="106" height="28" rx="10" fill="#e5f0fb" stroke="#b9d4ef" /><text x="53" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#163b5c">연구실 책임</text></g>
+					<g transform="translate(490,250)"><rect width="106" height="28" rx="10" fill="#e5f0fb" stroke="#b9d4ef" /><text x="53" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#163b5c">연구 주제</text></g>
+
+					<g class="graph-node ${selectedGraphNode === 'member' ? 'selected' : ''}" data-node="member" transform="translate(110,160)">
+						<circle class="node-ring" r="52" fill="#d8ecfb" stroke="#a6d1f5" stroke-width="2" />
+						<circle cx="0" cy="-14" r="14" fill="#1f6fc2" />
+						<path d="M -22 20 C -22 2, 22 2, 22 20 Z" fill="#1f6fc2" />
+						<rect x="-56" y="32" width="112" height="28" rx="14" fill="#1f6fc2" />
+						<text x="0" y="50" text-anchor="middle" font-size="12" font-weight="750" fill="#ffffff">연구실 구성원</text>
+						${meta.member.badge ? `<text x="0" y="74" text-anchor="middle" font-size="11" font-weight="600" fill="#2c4e66">${escapeHtml(meta.member.badge)}</text>` : ''}
+					</g>
+					<g class="graph-node ${selectedGraphNode === 'lab' ? 'selected' : ''}" data-node="lab" transform="translate(382,160)">
+						<circle class="node-ring" r="54" fill="#dcf6ef" stroke="#9be3cf" stroke-width="2" />
+						<rect x="-22" y="-12" width="44" height="30" rx="4" fill="#0d967c" />
+						<polygon points="-26,-12 0,-28 26,-12" fill="#0d967c" />
+						<rect x="-8" y="2" width="16" height="16" rx="2" fill="#dcf6ef" />
+						<rect x="-46" y="32" width="92" height="28" rx="14" fill="#0d967c" />
+						<text x="0" y="50" text-anchor="middle" font-size="12.5" font-weight="750" fill="#ffffff">연구실</text>
+						${meta.lab.badge ? `<text x="0" y="74" text-anchor="middle" font-size="11" font-weight="600" fill="#1e594c">${escapeHtml(meta.lab.badge)}</text>` : ''}
+					</g>
+					<g class="graph-node ${selectedGraphNode === 'univ' ? 'selected' : ''}" data-node="univ" transform="translate(674,56)">
+						<circle class="node-ring" r="40" fill="#dcf6ef" stroke="#9be3cf" stroke-width="2" />
+						<polygon points="-20,-6 0,-22 20,-6" fill="#0d967c" />
+						<rect x="-18" y="-4" width="6" height="18" fill="#0d967c" />
+						<rect x="-3" y="-4" width="6" height="18" fill="#0d967c" />
+						<rect x="12" y="-4" width="6" height="18" fill="#0d967c" />
+						<rect x="-22" y="14" width="44" height="5" rx="2" fill="#0d967c" />
+						<rect x="-48" y="26" width="96" height="25" rx="12" fill="#0d967c" />
+						<text x="0" y="43" text-anchor="middle" font-size="11.5" font-weight="750" fill="#ffffff">대학</text>
+						${meta.univ.badge ? `<text x="54" y="4" text-anchor="start" font-size="11" font-weight="700" fill="#1c4a40">${escapeHtml(meta.univ.badge)}</text>` : ''}
+					</g>
+					<g class="graph-node ${selectedGraphNode === 'pi' ? 'selected' : ''}" data-node="pi" transform="translate(674,160)">
+						<circle class="node-ring" r="40" fill="#e5e7f8" stroke="#bcc2ec" stroke-width="2" />
+						<circle cx="0" cy="-12" r="11" fill="#4f5e9c" />
+						<path d="M -18 16 C -18 1, 18 1, 18 16 Z" fill="#4f5e9c" />
+						<rect x="-56" y="24" width="112" height="26" rx="13" fill="#4f5e9c" />
+						<text x="0" y="41" text-anchor="middle" font-size="11.5" font-weight="750" fill="#ffffff">연구책임자</text>
+						${meta.pi.badge ? `<text x="54" y="4" text-anchor="start" font-size="11" font-weight="700" fill="#3a4576">${escapeHtml(meta.pi.badge)}</text>` : ''}
+					</g>
+					<g class="graph-node ${selectedGraphNode === 'topic' ? 'selected' : ''}" data-node="topic" transform="translate(674,264)">
+						<circle class="node-ring" r="40" fill="#dcf6ef" stroke="#9be3cf" stroke-width="2" />
+						<rect x="-18" y="-12" width="16" height="24" rx="2" fill="#0d967c" />
+						<rect x="2" y="-12" width="16" height="24" rx="2" fill="#0d967c" />
+						<rect x="-14" y="-6" width="8" height="2.5" fill="#dcf6ef" />
+						<rect x="-14" y="-1" width="8" height="2.5" fill="#dcf6ef" />
+						<rect x="6" y="-6" width="8" height="2.5" fill="#dcf6ef" />
+						<rect x="6" y="-1" width="8" height="2.5" fill="#dcf6ef" />
+						<rect x="-48" y="24" width="96" height="25" rx="12" fill="#0d967c" />
+						<text x="0" y="41" text-anchor="middle" font-size="11.5" font-weight="750" fill="#ffffff">연구 분야</text>
+						${meta.topic.badge ? `<text x="54" y="4" text-anchor="start" font-size="11" font-weight="700" fill="#1c4a40">${escapeHtml(meta.topic.badge)}</text>` : ''}
+					</g>
+				</svg>`;
+
+			const active = meta[selectedGraphNode] || meta.lab;
+			inspector.innerHTML = `
+				<div class="graph-inspector-title">[${escapeHtml(active.title)}]</div>
+				<div class="graph-inspector-body">${escapeHtml(active.body || '수집된 정보가 없습니다.')}</div>`;
+
+			wrap.querySelectorAll('.graph-node').forEach((nodeEl) => {
+				nodeEl.addEventListener('click', () => {
+					selectedGraphNode = nodeEl.dataset.node;
+					renderRelationshipGraph(model);
+				});
+			});
 		}
 
 		function showPage(id) {
@@ -1439,212 +1953,139 @@
 			b.addEventListener('click', () => showPage(b.dataset.go));
 		});
 
-		$('fillSample').onclick = () => {
-			$('name').value = sampleSubject.name;
-			$('official_organization').value = sampleSubject.official_organization;
-			$('verified_abbreviation').value = sampleSubject.verified_abbreviation;
-			$('emailList').innerHTML = '';
-			sampleSubject.emails.forEach((em, idx) => {
-				if (idx === 0) {
-					const row = document.createElement('div');
-					row.className = 'email-row';
-					row.innerHTML = `<input type="email" name="emails[]" required maxlength="254" value="${escapeHtml(em)}">`;
-					$('emailList').appendChild(row);
-				} else {
-					addEmailInput(em);
-				}
-			});
-			$('direct_url').value = '';
-		};
-
 		$('subjectForm').addEventListener('submit', async (e) => {
 			e.preventDefault();
 			if (analysisInProgress) return;
+			['err-name', 'err-org', 'err-emails', 'err-consent', 'formError'].forEach((id) => { $(id).textContent = ''; });
 
-			const form = $('subjectForm');
 			const name = $('name').value.trim();
 			const officialOrganization = $('official_organization').value.trim();
-			const verifiedAbbreviation = $('verified_abbreviation').value.trim() || null;
-			const emails = [...form.querySelectorAll('input[name="emails[]"]')]
-				.map((el) => el.value.trim())
-				.filter(Boolean);
-			const directUrl = $('direct_url').value.trim();
+			const emails = [...$('subjectForm').querySelectorAll('input[name="emails[]"]')].map((el) => el.value.trim()).filter(Boolean);
+			const searchApproved = $('searchApprovedCheck').checked;
+			const enableC = $('enableAnalysisLlmCheck').checked;
 
-			if (!name || !officialOrganization) {
-				$('formError').textContent = '이름과 공식 대학교명을 입력해주세요.';
-				return;
+			let hasError = false;
+			if (!name) { $('err-name').textContent = '이름을 입력해주세요.'; hasError = true; }
+			if (!officialOrganization) { $('err-org').textContent = '공식 대학교명을 입력해주세요.'; hasError = true; }
+			if (!emails.length || emails.some((em) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em))) {
+				$('err-emails').textContent = '올바른 이메일 주소를 최소 1개 이상 입력해주세요.';
+				hasError = true;
 			}
-			if (emails.length === 0) {
-				$('formError').textContent = '식별용 이메일을 최소 1개 이상 입력해주세요.';
-				return;
+			if (!$('consentCheck').checked) {
+				$('err-consent').textContent = '본인 또는 동의한 대상의 정보 입력 확인에 체크해주세요.';
+				hasError = true;
 			}
-			if (!form.reportValidity()) return;
+			if (hasError) return;
 
-			$('formError').textContent = '';
+			pendingInput = { name, official_organization: officialOrganization, emails };
 			analysisInProgress = true;
-			setLoadingState(
-				'v0.3 DISCOVERY 진행 중',
-				'연구실 후보를 탐색하는 중',
-				'공식 대학교명과 검증된 약어로 공개 검색 결과를 수집하고 있습니다.',
-				1
-			);
+			setLoadingState('세션 시작 중', '연구실 후보를 탐색하는 중', 'Orchestrator 세션을 초기화하고 있습니다.', 1);
 			showPage('loading');
 
-			pendingInput = {
-				name,
-				official_organization: officialOrganization,
-				verified_abbreviation: verifiedAbbreviation,
-				emails,
-				direct_urls: directUrl ? [directUrl] : [],
-			};
-
 			try {
-				const response = await fetch('/api/v0.3/discovery', {
+				const { response, data } = await fetchJson(API_BASE, {
 					method: 'POST',
-					headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
 					body: JSON.stringify({
-						schema_version: 'v0.3',
-						request_id: `req_ui_${Date.now()}`,
-						name,
-						official_organization: officialOrganization,
-						verified_abbreviation: verifiedAbbreviation,
+						subject: pendingInput,
+						discover: searchApproved,
+						use_analysis_llm: enableC,
 					}),
 				});
-
-				const discData = await response.json().catch(() => null);
-				if (!response.ok || !discData) {
-					throw new Error('연구실 후보 탐색(Discovery) 요청에 실패했습니다.');
+				if (!response.ok || !data) {
+					throw new Error(data?.detail?.message || '세션을 시작하지 못했습니다.');
 				}
-
-				discoveryCache = discData;
-				const discovered = Array.isArray(discData.candidates) ? discData.candidates : [];
-				candidateDrafts = discovered.map((c, idx) => ({
-					candidate_id: c.candidate_id || `cand_${idx + 1}`,
-					main_url: c.main_url,
-					source_label: `검색 결과 자동 발견 (${(c.search_result_ids || []).join(', ') || '후보'})`,
-					approved: true,
-				}));
-
-				if (directUrl && !candidateDrafts.some((c) => c.main_url === directUrl)) {
-					candidateDrafts.unshift({
-						candidate_id: 'direct_1',
-						main_url: directUrl,
-						source_label: '사용자 직접 입력 연구실 URL',
-						approved: true,
-					});
-				}
-
-				$('discoveryOutcomeBadge').textContent = `DISCOVERY · ${discData.outcome || 'completed'}`;
-				renderCandidateApproval();
-				showPage('approval');
-			} catch (error) {
-				showPage('input');
-				$('formError').textContent =
-					error instanceof TypeError
-						? '서버에 연결하지 못했습니다. FastAPI 서버 실행 상태를 확인해주세요.'
-						: error instanceof Error
-							? error.message
-							: '탐색 중 오류가 발생했습니다.';
-			} finally {
+				applyView(data);
+			} catch (err) {
 				analysisInProgress = false;
+				showPage('input');
+				$('formError').textContent = err instanceof Error ? err.message : '세션 시작 중 오류가 발생했습니다.';
 			}
 		});
 
 		$('confirmApproveBtn').onclick = async () => {
-			if (analysisInProgress || !pendingInput) return;
+			if (analysisInProgress || !sessionState.requestId) return;
 			$('approvalError').textContent = '';
 
-			const approvedUrls = candidateDrafts.filter((c) => c.approved).map((c) => c.main_url);
-			const directUrls = candidateDrafts
-				.filter((c) => c.approved && String(c.candidate_id).startsWith('direct_'))
-				.map((c) => c.main_url);
+			const approval = sessionState.directUrl
+				? { origin: 'direct', main_url: sessionState.directUrl }
+				: sessionState.selectedCandidateId
+					? { origin: 'discovered', candidate_id: sessionState.selectedCandidateId }
+					: null;
+
+			if (!approval) {
+				$('approvalError').textContent = '연구실 후보를 선택하거나 직접 URL을 입력해주세요.';
+				return;
+			}
+
+			const consentB = Boolean($('profilingLlmEnabledCheck').checked && $('profilingLlmConsentCheck').checked);
+			const consentC = Boolean($('analysisLlmConsentCheck').checked);
 
 			analysisInProgress = true;
-			setLoadingState(
-				'v0.3 본 분석 실행 중',
-				'소속 관계와 문맥을 분석하는 중',
-				'승인된 연구실 범위에서 Membership 검증 및 Personal/Organization 문맥을 추출합니다.',
-				2
-			);
+			setLoadingState('승인 처리 중', '분석 파이프라인을 시작하는 중', '승인된 범위와 모듈 동의를 서버에 전달하고 있습니다.', 2);
 			showPage('loading');
 
-			const payload = {
-				name: pendingInput.name,
-				official_organization: pendingInput.official_organization,
-				verified_abbreviation: pendingInput.verified_abbreviation,
-				email: pendingInput.emails[0] || null,
-				emails: pendingInput.emails,
-				approved_urls: approvedUrls,
-				direct_urls: directUrls,
-			};
+			const { response, data } = await fetchJson(`${API_BASE}/${encodeURIComponent(sessionState.requestId)}/approve`, {
+				method: 'POST',
+				body: JSON.stringify({
+					approval,
+					revision: sessionState.revision,
+					profiling_llm_approved: consentB,
+					analysis_llm_approved: consentC,
+				}),
+			});
 
-			try {
-				const response = await fetch('/api/analyze', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-					body: JSON.stringify(payload),
-				});
-
-				const data = await response.json().catch(() => null);
-				if (!response.ok || !data) {
-					const msg = data?.detail?.message || 'v0.3 분석 요청을 처리하지 못했습니다.';
-					throw new Error(msg);
-				}
-
-				if (discoveryCache && (!Array.isArray(data.results) || data.results.length === 0)) {
-					data.results = discoveryCache.results || [];
-				}
-
-				mode = 'normal';
-				document.querySelectorAll('[data-mode]').forEach((btn) => {
-					btn.classList.toggle('active', btn.dataset.mode === 'normal');
-				});
-				liveResult = { data, values: payload };
-				showPage('result');
-			} catch (error) {
-				showPage('approval');
-				$('approvalError').textContent = error instanceof Error ? error.message : '분석 중 오류가 발생했습니다.';
-			} finally {
-				analysisInProgress = false;
+			if (response.status === 409) {
+				await syncStateOnConflict();
+				return;
 			}
+			if (!response.ok || !data) {
+				analysisInProgress = false;
+				showPage('approval');
+				$('approvalError').textContent = data?.detail?.message || '승인 요청을 처리하지 못했습니다.';
+				return;
+			}
+			applyView(data);
 		};
 
-		document.addEventListener('click', (event) => {
-			if (!analysisInProgress) return;
-			if (event.target.closest('[data-go]')) {
-				event.preventDefault();
-				event.stopImmediatePropagation();
-			}
-		}, true);
+		document.querySelectorAll('[data-confirm-action]').forEach((btn) => {
+			btn.addEventListener('click', async () => {
+				if (!sessionState.requestId) return;
+				$('confirmationError').textContent = '';
+				const decision = btn.dataset.confirmAction;
+
+				const { response, data } = await fetchJson(`${API_BASE}/${encodeURIComponent(sessionState.requestId)}/confirmation`, {
+					method: 'POST',
+					body: JSON.stringify({ decision, revision: sessionState.revision }),
+				});
+				if (response.status === 409) {
+					await syncStateOnConflict();
+					return;
+				}
+				if (!response.ok || !data) {
+					$('confirmationError').textContent = data?.detail?.message || '확인 응답을 처리하지 못했습니다.';
+					return;
+				}
+				applyView(data);
+			});
+		});
 
 		function renderResult() {
 			const model = getActiveModel();
-			const subj = model.subject || sampleSubject;
-			const abbrSuffix = subj.verified_abbreviation ? ` (${subj.verified_abbreviation})` : '';
-			$('subjectLabel').textContent = `${subj.name} · ${subj.official_organization}${abbrSuffix}`;
+			const subj = model.subject || demoFallbackModel.subject;
+			$('subjectLabel').textContent = `${subj.name} · ${subj.official_organization}`;
+			$('emailLabel').textContent = subj.emails?.length ? `식별 이메일: ${subj.emails.join(', ')}` : '이메일 미입력';
 
-			const emailArr = Array.isArray(subj.emails) && subj.emails.length
-				? subj.emails
-				: subj.email ? [subj.email] : [];
-			$('emailLabel').textContent = emailArr.length ? `식별 이메일: ${emailArr.join(', ')}` : '이메일 미입력';
-
-			$('resultBadge').textContent = liveResult && mode === 'normal'
-				? `v0.3 · ${model.status}`
-				: `v0.3 예시 (${mode})`;
-			$('outcomeBadge').textContent = `Discoverability: ${model.outcome}`;
-
-			const noticeMap = {
-				failed: 'v0.3 분석을 완료하지 못했습니다. 표시된 건수는 정보가 없다는 뜻이 아닙니다.',
-				partial_success: '일부 탐색 예산 또는 단계가 제한되어 부분 결과(partial_success)로 표시됩니다.',
-				success: '이 결과는 실제 공격 발생 여부나 공격 성공 확률을 의미하지 않습니다.',
-			};
-			$('resultNotice').textContent = noticeMap[model.status] || noticeMap.success;
+			const badges = [`<span class="tag" id="resultBadge">${liveModel && mode === 'normal' ? `분석 결과 · ${escapeHtml(model.status)}` : `예시 (${escapeHtml(mode)})`}</span>`];
+			if (model.discoverability) badges.push(`<span class="tag mint">탐색: ${escapeHtml(model.discoverability)}</span>`);
+			if (model.approved_target_match) badges.push(`<span class="tag">승인 일치: ${escapeHtml(model.approved_target_match)}</span>`);
+			if (model.approval_origin) badges.push(`<span class="tag">승인 경로: ${escapeHtml(model.approval_origin)}</span>`);
+			$('resultBadgesRow').innerHTML = badges.join('');
 
 			const statDefs = [
-				['검색 결과', 'search_result_count'],
-				['승인·후보 URL', 'confirmed_source_count'],
-				['문맥·근거 항목', 'total_exposures'],
-				['위험 경로', 'total_risk_paths'],
+				['개인 Claim', 'personal_claims'],
+				['기관 Claim', 'org_claims'],
+				['Relation', 'relations'],
+				['Evidence', 'evidence'],
 			];
 			$('stats').replaceChildren(...statDefs.map(([label, key]) => {
 				const card = document.createElement('div');
@@ -1653,30 +2094,27 @@
 				title.textContent = label;
 				const count = document.createElement('strong');
 				const val = model.summary?.[key];
-				count.textContent = Number.isInteger(val) ? `${val}개` : '—';
+				count.textContent = Number.isInteger(val) ? `${val}건` : '—';
 				card.append(title, count);
 				return card;
 			}));
 
-			const ctxCount = (model.personal_context?.length || 0) + (model.organization_context?.length || 0);
-			$('count-contexts').textContent = String(ctxCount);
-			$('count-exposures').textContent = String(model.exposures.length);
 			$('count-paths').textContent = String(model.paths.length);
+			$('count-contexts').textContent = String((model.personal_context?.length || 0) + (model.organization_context?.length || 0));
 
-			$('limitationsList').innerHTML = (model.limitations || [])
-				.map((item) => `<li>${escapeHtml(item)}</li>`)
+			const stageEntries = Object.entries(model.stages || {});
+			$('stageBadges').innerHTML = stageEntries
+				.map(([name, st]) => `<span class="tag">${escapeHtml(name)}: ${escapeHtml(st)}</span>`)
 				.join('');
+			$('limitationsList').innerHTML = (model.limitations || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('');
 
 			if (model.status === 'failed' || (model.exposures.length === 0 && model.paths.length === 0 && mode === 'empty')) {
 				$('normalResult').classList.add('hidden');
 				$('emptyResult').classList.remove('hidden');
 				$('emptyResult').innerHTML = `
-					<span class="tag">${escapeHtml(model.status)} / ${escapeHtml(model.outcome)}</span>
-					<h2>${model.status === 'failed' ? 'v0.3 분석을 완료하지 못했습니다' : '표시할 공개 정보가 없습니다'}</h2>
-					<p class="sub">${model.status === 'failed'
-						? '입력값이나 검색/파이프라인 상태를 확인한 뒤 다시 시도해주세요.'
-						: '검색 결과나 연구실 후보가 없더라도 직접 URL 입력으로 재점검할 수 있습니다.'}</p>
-				`;
+					<span class="tag">${escapeHtml(model.status)}</span>
+					<h2>${model.status === 'failed' ? '분석을 완료하지 못했습니다' : '표시할 공개 정보가 없습니다'}</h2>
+					<p class="sub">${model.status === 'failed' ? '입력값이나 파이프라인 상태를 확인한 뒤 다시 시도해주세요.' : '직접 URL 입력으로 재점검할 수 있습니다.'}</p>`;
 				return;
 			}
 
@@ -1692,56 +2130,90 @@
 			});
 			$('resultPanel').setAttribute('aria-labelledby', 'tab-' + tab);
 
+			if (tab === 'profile') {
+				$('resultPanel').innerHTML = `
+					<div class="section-block" id="profileSection"></div>
+					<section class="section-block graph-card" id="relationshipGraphSection">
+						<div class="graph-header">
+							<span class="graph-pill">검증된 소속을 기반으로 한 정보 연결</span>
+							<span style="font-size:12px; color:#456878;">노드를 클릭하면 연결된 상세 정보가 표시됩니다.</span>
+						</div>
+						<div class="graph-svg-wrap" id="graphSvgWrap"></div>
+						<div class="graph-inspector" id="graphInspector"></div>
+					</section>`;
+				renderUserProfile(model);
+				renderRelationshipGraph(model);
+				return;
+			}
+
+			if (tab === 'paths') {
+				const p = model.paths[selected] || model.paths[0];
+				const resolveTitle = (id) => {
+					const found = model.exposures.find((x) => x.id === id);
+					return found ? inferFindingTitle(found.source, found.page_title || found.value) : inferFindingTitle('', id);
+				};
+
+				const pathsHtml = model.paths.length
+					? model.paths.map((path, i) => `
+						<button class="card path ${i === selected ? 'selected' : ''}" data-path="${i}" aria-pressed="${i === selected}">
+							<h2>${escapeHtml(path.title)}</h2>
+							<p class="sub">${escapeHtml(path.description || '')}</p>
+							<div class="path-flow">
+								<div class="chips">${(path.ids || []).map((id) => `<span class="chip">${escapeHtml(resolveTitle(id))}</span>`).join('')}</div>
+								<span class="arrow" aria-hidden="true">→</span>
+								<span class="destination">${escapeHtml(path.title)}</span>
+							</div>
+						</button>`).join('')
+					: `<div class="card empty"><h2>현재 분석 규칙에 해당하는 위험 경로가 없어요</h2><p class="sub">모든 사칭 위험이 없거나 완전히 안전하다는 뜻은 아닙니다.</p></div>`;
+
+				const detailHtml = p
+					? `<aside class="card detail">
+						<div class="detail-label">선택된 위험 경로</div>
+						<h2>${escapeHtml(p.title)}</h2>
+						<p class="sub" style="margin-top:13px">${escapeHtml(p.description || '')}</p>
+						<hr>
+						<h3>판단 근거</h3>
+						<p>${escapeHtml(p.reason || '')}</p>
+						<h3>연결된 출처</h3>
+						<ul>${(p.ids || []).map((id) => `<li>${escapeHtml(resolveTitle(id))}</li>`).join('')}</ul>
+						<hr>
+						<h3>대응 방법</h3>
+						<ul>${(p.actions || []).map((a) => `<li>${escapeHtml(a)}</li>`).join('')}</ul>
+						<button class="btn secondary" style="width:100%;" data-path-sources="">연결된 출처 보기 ↗</button>
+					</aside>`
+					: '';
+
+				$('resultPanel').innerHTML = `<div class="result-grid"><div>${pathsHtml}</div>${detailHtml}</div>`;
+				return;
+			}
+
 			if (tab === 'contexts') {
-				const pList = model.personal_context || [];
-				const oList = model.organization_context || [];
+				const pList = (model.personal_context || []).filter((p) => cleanValue(p.value));
+				const oList = (model.organization_context || []).filter((o) => cleanValue(o.value));
 				$('resultPanel').innerHTML = `
 					<div class="context-split">
 						<section class="card">
-							<span class="tag">PERSONAL CONTEXT</span>
+							<span class="tag">개인 문맥</span>
 							<h2 style="margin-top:12px">개인 귀속 문맥 (${pList.length}건)</h2>
-							<p class="sub">소속 및 개인 프로필 소유권 검증을 통과한 개인 관련 정보입니다.</p>
 							${pList.length
-								? `<ul class="context-list">${pList.map((p) => `
-									<li>
-										<strong>${escapeHtml(p.category || '개인 정보')}</strong>: ${escapeHtml(p.value)}
-										<div class="form-help">${escapeHtml(p.evidence || '')}</div>
-									</li>`).join('')}</ul>`
+								? `<ul class="context-list">${pList.map((p) => `<li><strong>${escapeHtml(p.category)}</strong>: ${escapeHtml(p.value)}${cleanValue(p.evidence) ? `<div class="form-help">${escapeHtml(p.evidence)}</div>` : ''}</li>`).join('')}</ul>`
 								: '<p class="sub">분리된 개인 문맥 항목이 없습니다.</p>'}
 						</section>
 						<section class="card">
-							<span class="tag demo">ORGANIZATION CONTEXT</span>
+							<span class="tag mint">기관 문맥</span>
 							<h2 style="margin-top:12px">연구실·기관 문맥 (${oList.length}건)</h2>
-							<p class="sub">개인과 분리해 관리되는 연구실·소속 기관의 활동 및 배경 문맥입니다.</p>
 							${oList.length
-								? `<ul class="context-list">${oList.map((o) => `
-									<li>
-										<strong>${escapeHtml(o.category || '기관 문맥')}</strong>: ${escapeHtml(o.value)}
-										<div class="form-help">${escapeHtml(o.evidence || '')}</div>
-									</li>`).join('')}</ul>`
+								? `<ul class="context-list">${oList.map((o) => `<li><strong>${escapeHtml(o.category)}</strong>: ${escapeHtml(o.value)}${cleanValue(o.evidence) ? `<div class="form-help">${escapeHtml(o.evidence)}</div>` : ''}</li>`).join('')}</ul>`
 								: '<p class="sub">분리된 기관 문맥 항목이 없습니다.</p>'}
 						</section>
 					</div>`;
 				return;
 			}
 
-			if (tab === 'exposures') {
-				if (!model.exposures.length) {
-					$('resultPanel').innerHTML = '<div class="card empty"><span class="tag">0건</span><h2>확인된 원문 근거가 없습니다</h2></div>';
-					return;
-				}
-				$('resultPanel').innerHTML = '<div class="exposure-grid">' + model.exposures.map((e) => `
-					<button class="card exposure-card" data-exposure="${escapeHtml(e.id)}">
-						<span class="tag">${escapeHtml(e.type)}</span>
-						<h3>${escapeHtml(e.value)}</h3>
-						<small>원문 근거와 출처 보기 ↗</small>
-					</button>
-				`).join('') + '</div>';
-				return;
-			}
-
 			if (tab === 'actions') {
-				const actions = [...new Set(model.paths.flatMap((p) => p.actions || []))];
+				const actions = model.recommendations?.length
+					? model.recommendations
+					: [...new Set(model.paths.flatMap((p) => p.actions || []))];
 				const list = actions.length ? actions : [
 					'출처가 불분명한 연락이나 링크는 연구실·학교 공식 채널을 통해 직접 확인하세요.',
 					'공개된 소속·연락처 정보의 노출 범위를 주기적으로 점검하세요.',
@@ -1750,74 +2222,20 @@
 					<article class="card">
 						<div class="number">0${i + 1}</div>
 						<h3>${escapeHtml(a)}</h3>
-						<p class="sub">소속 관계와 문맥 정보의 연결을 이해하고, 연락의 진위를 직접 확인하세요.</p>
-					</article>
-				`).join('') + '</div>';
-				return;
+					</article>`).join('') + '</div>';
 			}
-
-			if (!model.paths.length) {
-				$('resultPanel').innerHTML = `
-					<div class="card empty">
-						<span class="tag">위험 경로 0건</span>
-						<h2>현재 분석 규칙에 해당하는 경로가 없어요</h2>
-						<p class="sub">모든 사칭 위험이 없거나 완전히 안전하다는 뜻은 아닙니다.<br>개인·기관 문맥 및 원문 근거 탭에서 확인된 정보를 살펴보세요.</p>
-					</div>`;
-				return;
-			}
-
-			const p = model.paths[selected] || model.paths[0];
-			const resolveValue = (id) => model.exposures.find((x) => x.id === id)?.value || id;
-
-			$('resultPanel').innerHTML = `
-				<div class="result-grid">
-					<div>
-						${model.paths.map((path, i) => `
-							<button class="card path ${i === selected ? 'selected' : ''}" data-path="${i}" aria-pressed="${i === selected}">
-								<div class="path-head">
-									<h2>${escapeHtml(path.title)}</h2>
-									<span class="badge ${i ? 'candidate' : ''}">${i ? '◇' : '✓'} ${escapeHtml(path.status)}</span>
-								</div>
-								<p class="sub">${escapeHtml(path.description)}</p>
-								<div class="path-flow">
-									<div class="chips">
-										${(path.ids || []).map((id) => `<span class="chip">${escapeHtml(resolveValue(id))}</span>`).join('')}
-									</div>
-									<span class="arrow" aria-hidden="true">→</span>
-									<span class="destination">${escapeHtml(path.title)}</span>
-								</div>
-							</button>
-						`).join('')}
-						<p class="form-help">정보 간 연결은 관계 그래프 기반의 잠재적 경로이며 실제 공격 이력이 아닙니다.</p>
-					</div>
-					<aside class="card detail">
-						<div class="detail-label">SELECTED PATH</div>
-						<h2>${escapeHtml(p.title)}</h2>
-						<span class="badge ${selected ? 'candidate' : ''}">${escapeHtml(p.status)}</span>
-						<p class="sub" style="margin-top:13px">${escapeHtml(p.description || '')}</p>
-						<hr>
-						<h3>판단 근거</h3>
-						<p>${escapeHtml(p.reason || '')}</p>
-						<h3>연결된 공개 정보</h3>
-						<ul>
-							${(p.ids || []).map((id) => `<li>${escapeHtml(resolveValue(id))}</li>`).join('')}
-						</ul>
-						<hr>
-						<h3>대응 방법</h3>
-						<ul>
-							${(p.actions || []).map((a) => `<li>${escapeHtml(a)}</li>`).join('')}
-						</ul>
-						<button class="btn secondary" data-path-sources="">연결된 정보와 출처 보기 ↗</button>
-					</aside>
-				</div>`;
 		}
 
 		document.querySelectorAll('[data-tab]').forEach((b) => {
-			b.onclick = () => {
-				tab = b.dataset.tab;
-				renderTab();
-			};
+			b.onclick = () => { tab = b.dataset.tab; renderTab(); };
 		});
+
+		$('toggleDemoControlsBtn').onclick = () => {
+			const panel = $('demoControlsPanel');
+			const isHidden = panel.classList.toggle('hidden');
+			$('toggleDemoControlsBtn').setAttribute('aria-expanded', String(!isHidden));
+			$('toggleDemoControlsBtn').textContent = isHidden ? '발표용 상태 전환 ▾' : '발표용 상태 전환 ▴';
+		};
 
 		document.querySelectorAll('[data-mode]').forEach((b) => {
 			b.onclick = () => {
@@ -1836,11 +2254,6 @@
 				renderTab();
 				return;
 			}
-			const expBtn = e.target.closest('[data-exposure]');
-			if (expBtn) {
-				openSources([expBtn.dataset.exposure]);
-				return;
-			}
 			if (e.target.closest('[data-path-sources]')) {
 				const model = getActiveModel();
 				openSources(model.paths[selected]?.ids || []);
@@ -1849,29 +2262,21 @@
 
 		function openSources(ids) {
 			const model = getActiveModel();
-			$('dialogHint').textContent = liveResult && mode === 'normal'
-				? 'v0.3 응답에서 확인된 항목과 출처 정보입니다.'
-				: '출처와 원문은 화면 상태 확인을 위한 예시 데이터입니다.';
+			$('dialogHint').textContent = liveModel && mode === 'normal'
+				? '응답에서 확인된 출처 제목, 출처 유형 및 근거입니다.'
+				: '출처는 화면 상태 확인을 위한 예시 데이터입니다.';
 
 			$('dialogBody').innerHTML = (ids || []).map((id) => {
-				const e = model.exposures.find((x) => x.id === id) || {
-					type: '항목',
-					value: id,
-					evidence: '상세 근거 정보',
-					source: '',
-				};
+				const e = model.exposures.find((x) => x.id === id) || { type: '출처', page_title: inferFindingTitle('', id), value: '', evidence: '', source: '' };
 				const safeUrl = /^https?:\/\//i.test(e.source || '') ? e.source : '';
 				return `
 					<section class="source-block">
 						<span class="tag">${escapeHtml(e.type)}</span>
-						<h3 style="margin-top:10px">${escapeHtml(e.value)}</h3>
-						<div class="evidence">“${escapeHtml(e.evidence)}”</div>
-						${safeUrl
-							? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeUrl)} ↗</a>`
-							: '<span class="form-help">외부 링크 없음</span>'}
+						<h3 style="margin-top:10px">${escapeHtml(inferFindingTitle(e.source, e.page_title || e.value))}</h3>
+						${e.evidence ? `<div class="evidence">“${escapeHtml(e.evidence)}”</div>` : ''}
+						${safeUrl ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeUrl)} ↗</a>` : '<span style="font-size:12px; color:#5a7886;">외부 링크 없음</span>'}
 					</section>`;
 			}).join('');
-
 			$('sourceDialog').showModal();
 		}
 
