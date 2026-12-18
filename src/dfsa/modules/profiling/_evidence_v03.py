@@ -1,6 +1,7 @@
 """Original locators and published address tokens from one current snapshot."""
 
 from bisect import bisect_right
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
@@ -36,7 +37,9 @@ _ATTRIBUTE = re.compile(r"""\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([
 _PHONE = re.compile(r"(?<!\w)\+?\d(?:[\d ()-]{6,})\d(?!\w)")
 _CONTACT_FIELD = re.compile(r"\b(?:e-?mail(?: address)?|contact)$", re.I)
 _SHARED_CONTACT_FIELD = re.compile(
-    r"\b(?:lab|laboratory|office|department|general|team) (?:e-?mail|contact)\b", re.I,
+    r"\b(?:lab|laboratory|office|department|general|team|group|shared|common|"
+    r"organization|institution|university) (?:e-?mail|contact)\b"
+    r"|(?:연구실|학과|대학|기관|대표|공용)\s*(?:연락처|이메일|메일)", re.I,
 )
 
 
@@ -96,6 +99,7 @@ class Address:
     exact_eligible: bool
     prefix: str = field(default="", repr=False)
     link_text: str = field(default="", repr=False)
+    shared_field: bool = False
 
 
 class SnapshotEvidence:
@@ -246,8 +250,50 @@ class SnapshotEvidence:
         return "".join(reversed(prefix))
 
     @cached_property
+    def _shared_definition_blocks(self) -> set[int]:
+        blocks = {block.block_id: block for block in self.document.blocks}
+        term_owner = {}
+        for block in self.document.blocks:
+            term_owner[block.block_id] = (
+                block.block_id if block.tag == "dt" else
+                None if block.tag in {"dd", "dl"} else term_owner.get(block.parent_id)
+            )
+        labels = defaultdict(list)
+        for part in self.document.texts:
+            if (owner := term_owner[part.block_id]) is not None:
+                labels[owner].append(part.raw_text)
+        shared_terms = {term for term, parts in labels.items()
+                        if _SHARED_CONTACT_FIELD.search(" ".join("".join(parts).split()))}
+
+        previous = {}
+        shared_group = {}
+        shared_blocks = set()
+        for block in self.document.blocks:
+            parent = blocks.get(block.parent_id)
+            grandparent = blocks.get(parent.parent_id) if parent else None
+            if parent and (parent.tag == "dl" or
+                           (parent.tag == "div" and grandparent and grandparent.tag == "dl")):
+                # A group has consecutive terms followed by consecutive values.
+                # A wrapper directly under the list has its own groups.
+                if block.tag == "dt":
+                    shared_group[parent.block_id] = (
+                        (previous.get(parent.block_id) == "dt" and shared_group[parent.block_id])
+                        or block.block_id in shared_terms
+                    )
+                elif block.tag == "dd":
+                    if shared_group.get(parent.block_id, False):
+                        shared_blocks.add(block.block_id)
+                else:
+                    shared_group.pop(parent.block_id, None)
+                previous[parent.block_id] = block.tag
+            if block.parent_id in shared_blocks:
+                shared_blocks.add(block.block_id)
+        return shared_blocks
+
+    @cached_property
     def _addresses(self) -> tuple[Address, ...]:
         addresses = []
+        shared_blocks = self._shared_definition_blocks
         groups = self._text_groups
         context = []
         for position, group in enumerate(groups):
@@ -269,7 +315,8 @@ class SnapshotEvidence:
                     if offset < right and left < end:
                         spans.append(part)
                     offset = end
-                addresses.append(Address(token, tuple(spans), True, prefix=" ".join((*context, text[:left]))))
+                addresses.append(Address(token, tuple(spans), True, prefix=" ".join((*context, text[:left])),
+                                         shared_field=any(part.block_id in shared_blocks for part in spans)))
             # Keep surrounding prose and explicit field labels for attribution
             # across link boundaries, without borrowing navigation labels.
             label = " ".join(text.split())
@@ -281,12 +328,13 @@ class SnapshotEvidence:
                 continue
             prefix = self._href_prefix(index, ref)
             label = self.document.links[index].text
+            shared_field = ref.block_id in shared_blocks
             value = ref.quote[7:]
             path, _, query = value.partition("?")
             recipients = path.split("#", 1)[0]
             encoded = bool(re.search(r"%[0-9a-fA-F]{2}", recipients))
             if value == recipients and not encoded and _is_address(value):
-                addresses.append(Address(value, (ref,), True, prefix, label))
+                addresses.append(Address(value, (ref,), True, prefix, label, shared_field=shared_field))
                 continue
             # Unsupported URI forms never establish an exact match. A clearly
             # published recipient can still refute the target candidate.
@@ -296,7 +344,7 @@ class SnapshotEvidence:
                 mailboxes = []
             mailboxes.extend(item for key, value in parse_qsl(query, errors="replace")
                              if key.casefold() == "to" for item in value.split(","))
-            addresses.extend(Address(item.strip(), (ref,), False, prefix, label)
+            addresses.extend(Address(item.strip(), (ref,), False, prefix, label, shared_field=shared_field)
                              for item in mailboxes if _is_address(item.strip()))
         return tuple(addresses)
 

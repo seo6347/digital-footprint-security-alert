@@ -131,6 +131,8 @@ def test_roster_email_claims_exclude_independent_link_labels():
             f'<p><span>alex.work</span>&#64;<strong>example.org</strong>'
             '<a href="people/alex">Biography</a></p>'
             '<p>Lab email: team@example.org</p>'
+            '<dl><dt>Lab contact</dt><dd><a href="mailto:service-desk@example.org">'
+            'service-desk@example.org</a></dd></dl>'
         )
         + '<section><h2>Jamie Lee</h2><p>PhD student</p><p>jamie@example.org</p></section>',
         PROFILE: '<h1>Alex Kim</h1><p>I work on systems.</p>',

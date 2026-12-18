@@ -144,6 +144,29 @@ def test_membership_keeps_exact_matching_and_contact_attribution_at_links(body, 
         assert all("Alice@example.org" not in ref.quote for ref in result.evidence)
 
 
+@pytest.mark.parametrize("contact", [
+    "<span>Alice</span>&#64;<strong>example.org</strong>",
+    '<a href="mailto:Alice@example.org">Email</a>',
+])
+def test_definition_list_shared_address_does_not_verify_membership(contact):
+    result = review(roster(card(
+        "<dl><div><dt><strong>Department</strong> contact</dt><dt>Service desk</dt>"
+        f"<dd>By appointment</dd><dd><p>{contact}</p></dd></div></dl>"
+    )))
+    assert result.status.value == "needs_confirmation"
+    assert all("Alice@example.org" not in ref.quote for ref in result.evidence)
+
+
+def test_definition_list_personal_address_after_shared_group_verifies_membership():
+    result = review(roster(card(
+        '<dl><dt>Lab contact</dt><dd>helpdesk@example.org</dd>'
+        '<dt>Work email</dt><dd><a href="mailto:Alice@example.org">Email</a></dd></dl>'
+    )))
+    assert result.status.value == "verified"
+    assert any(ref.quote == "mailto:Alice@example.org" for ref in result.evidence)
+    assert all("helpdesk@example.org" not in ref.quote for ref in result.evidence)
+
+
 def test_split_name_is_kept_as_separate_original_spans():
     result = review(roster(card("<p>Alice@example.org</p>", "<span>Alice</span> <b>Kim</b>")))
     assert result.status.value == "verified"

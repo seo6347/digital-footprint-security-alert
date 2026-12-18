@@ -470,6 +470,8 @@ def _personal_contact_label(label, names):
 
 
 def _private_contact(address, region):
+    if address.shared_field:
+        return False
     if any(ref.block_id not in region.blocks or ref.end <= region.name_refs[0].start for ref in address.refs):
         return False
     if address.address.partition("@")[0].casefold() in _COMMON_MAILBOX:
