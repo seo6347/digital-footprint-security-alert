@@ -24,17 +24,29 @@
 			box-sizing: border-box;
 		}
 
+		html {
+			background-color: #104b83;
+		}
+
 		body {
 			color: var(--ink);
 			font-family: system-ui, 'Apple SD Gothic Neo', 'Nanum Gothic', sans-serif;
 			line-height: 1.6;
 			min-height: 100vh;
 			margin: 0;
+			isolation: isolate;
+		}
+
+		body::before {
+			content: "";
+			position: fixed;
+			inset: 0;
+			z-index: -1;
+			pointer-events: none;
 			background-image: url('./background.png');
-			background-size: 100% auto;
+			background-size: cover;
 			background-position: top center;
 			background-repeat: no-repeat;
-			background-attachment: scroll;
 		}
 
 		button,
@@ -634,17 +646,21 @@
 
 		.graph-svg-wrap {
 			width: 100%;
-			overflow-x: auto;
+			max-height: 520px;
+			overflow: auto;
 		}
 
 		.graph-svg {
 			width: 100%;
-			min-width: 720px;
+			min-width: 800px;
+			max-width: 960px;
+			margin-inline: auto;
 			height: auto;
 			display: block;
 		}
 
-		.graph-node {
+		.graph-node,
+		.graph-edge {
 			cursor: pointer;
 			transition: transform 0.15s ease, opacity 0.15s ease;
 		}
@@ -653,7 +669,8 @@
 			opacity: 0.9;
 		}
 
-		.graph-node.selected .node-ring {
+		.graph-node.selected .node-ring,
+		.graph-node:focus-visible .node-ring {
 			stroke: #f28a3b;
 			stroke-width: 4;
 		}
@@ -679,6 +696,24 @@
 			color: #214254;
 			overflow-wrap: anywhere;
 		}
+
+		.graph-edge:hover .graph-edge-label,
+		.graph-edge.selected .graph-edge-label,
+		.graph-edge:focus-visible .graph-edge-label {
+			fill: #fff0df;
+			stroke: #a75a20;
+		}
+
+		.profile-card { margin-bottom: 18px; }
+		.profile-group + .profile-group { margin-top: 18px; }
+		.profile-group h3 { margin: 0 0 8px; }
+		.profile-research-list { margin: 0; padding-inline-start: 20px; }
+		.profile-research-list li + li { margin-top: 5px; }
+		.profile-research-list .textbtn { margin-inline-start: 8px; }
+		.graph-card h2 { color: inherit; text-shadow: none; }
+		.graph-inspector p { margin: 0 0 8px; }
+		.graph-inspector ul { margin: 8px 0 0; padding-inline-start: 22px; max-height: 260px; overflow: auto; }
+		.profile-card .textbtn, .graph-card .textbtn { padding-inline: 0; }
 
 		.tabs {
 			display: flex;
@@ -973,16 +1008,60 @@
 		}
 		#sessionActions .check { text-align: left; }
 		#formError:not(:empty) { color: #9f351c; }
-		.relationship-edge {
-			display: grid;
-			grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-			align-items: center;
-			gap: 12px;
-			margin-bottom: 12px;
-			overflow-wrap: anywhere;
-		}
-		.relationship-edge button { background: transparent; color: #227d94; }
 		#resultPanel article { margin-bottom: 12px; overflow-wrap: anywhere; }
+
+		.claim-grid {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 12px;
+		}
+
+		#resultPanel .claim-card {
+			display: flex;
+			flex-direction: column;
+			align-items: flex-start;
+			margin: 0;
+			padding: 12px 16px;
+			background: #f3f9fc;
+			color: #163847;
+			border-color: #cbe2ec;
+		}
+
+		.claim-card h2,
+		.claim-card p {
+			max-width: 100%;
+			text-shadow: none;
+		}
+
+		.claim-card h2 {
+			margin: 0;
+			font-size: 16px;
+			color: inherit;
+		}
+
+		.claim-card p {
+			margin: 3px 0 8px;
+			font-size: 13px;
+			color: #466675;
+		}
+
+		.claim-evidence {
+			margin-top: auto;
+			padding: 5px 10px;
+			border: 1px solid #cbe2ec;
+			border-radius: 8px;
+			background: #e1f4f8;
+			color: #15657d;
+			font-size: 13px;
+			font-weight: 700;
+		}
+
+		.claim-evidence:hover { background: #cbeaf2; }
+
+		@media (max-width: 760px) {
+			.claim-grid { grid-template-columns: minmax(0, 1fr); }
+		}
+
 		.hidden {
 			display: none !important;
 		}
@@ -1152,6 +1231,7 @@
 			<p class="notice" id="resultNotice" role="status"></p>
 			<div class="stats" id="stats"></div>
 			<div class="tabs" role="tablist" aria-label="분석 결과">
+				<button class="tab" id="tab-profile" role="tab" aria-controls="resultPanel" data-tab="profile">공개 프로필</button>
 				<button class="tab" id="tab-graph" role="tab" aria-controls="resultPanel" data-tab="graph">관계 그래프</button>
 				<button class="tab" id="tab-claims" role="tab" aria-controls="resultPanel" data-tab="claims">공개 정보</button>
 				<button class="tab" id="tab-risk" role="tab" aria-controls="resultPanel" data-tab="risk">위험 설명</button>
