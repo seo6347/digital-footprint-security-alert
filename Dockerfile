@@ -10,8 +10,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY src ./src
+COPY frontend ./frontend
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "python -m uvicorn dfsa.service.api_v03:create_app --factory --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "exec python -m uvicorn dfsa.service.api_v03:create_app --factory --host 0.0.0.0 --port \"${PORT:-8000}\" --workers 1"]

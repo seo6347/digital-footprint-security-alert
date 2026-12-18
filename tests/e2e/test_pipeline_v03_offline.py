@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 from runpy import run_path
+from secrets import token_urlsafe
 import socket
 from threading import Barrier, local
 from urllib.parse import parse_qs, urlsplit
@@ -304,15 +305,27 @@ def test_independent_hybrid_approval_survives_confirmation(
 @pytest.fixture
 def web_environment(monkeypatch):
     for key in ("DFSA_DEMO_MODE", "DFSA_DEMO_TARGETS", "DFSA_V03_LIVE_ENABLED",
-                "SERPAPI_API_KEY", "DFSA_LLM_API_KEY", "DFSA_C_FACTCHAT_API_KEY"):
+                "SERPAPI_API_KEY", "DFSA_LLM_API_KEY", "DFSA_C_FACTCHAT_API_KEY",
+                "RENDER", "RENDER_EXTERNAL_HOSTNAME", "DFSA_ALLOWED_HOSTS", "DFSA_DEPLOYMENT_PASSWORD"):
         monkeypatch.delenv(key, raising=False)
 
 
-def web_client(service=None):
+def web_client(service=None, *, base_url="http://localhost", auth=None):
     from fastapi.testclient import TestClient
     from dfsa.service.api_v03 import create_app
 
-    return TestClient(create_app(service=service), base_url="http://localhost")
+    client = TestClient(create_app(service=service), base_url=base_url)
+    client.auth = auth
+    return client
+
+
+@pytest.fixture
+def render_config(monkeypatch, web_environment):
+    password = token_urlsafe(32)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "dfsa.example.onrender.com")
+    monkeypatch.setenv("DFSA_DEPLOYMENT_PASSWORD", password)
+    return "https://dfsa.example.onrender.com", ("dfsa", password)
 
 
 def configure_approved_subject(monkeypatch, scope):
@@ -352,6 +365,53 @@ def test_v03_web_requires_operator_configuration_and_hides_local_files(web_envir
     assert result.headers["cache-control"] == "no-store"
     invalid = client.post("/api/v03/sessions", json={"subject": subject, "demo": True})
     assert invalid.status_code == 422 and EMAIL not in invalid.text
+
+
+@pytest.mark.parametrize(("host", "message"), [
+    ("", "Render requires"),
+    ("*", "explicit names"),
+    ("https://dfsa.example.org", "explicit names"),
+    ("dfsa.example.org:443", "explicit names"),
+    ("dfsa.example.org", "DFSA_DEPLOYMENT_PASSWORD"),
+])
+def test_v03_render_rejects_incomplete_deployment_configuration(web_environment, monkeypatch, host, message):
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", host)
+    with pytest.raises(RuntimeError, match=message):
+        web_client()
+
+
+def test_v03_render_protects_host_api_and_new_session_budget(render_config, monkeypatch):
+    from dfsa.service import api_v03
+
+    base_url, auth = render_config
+    monkeypatch.setenv("DFSA_ALLOWED_HOSTS", "demo.example.org")
+    monkeypatch.setenv("SERPAPI_API_KEY", SERPAPI_KEY)
+    clock = iter([100] * 6 + [161])
+    monkeypatch.setattr(api_v03, "monotonic", lambda: next(clock))
+    client = web_client(base_url=base_url, auth=auth)
+    for path in ("/", "/analysis.js", "/docs", "/api/v03/config", "/api/v03/sessions/unknown"):
+        denied = client.get(path, auth=("dfsa", "incorrect"))
+        assert denied.status_code == 401
+        assert denied.headers["www-authenticate"] == 'Basic realm="DFSA Demo"'
+        assert denied.headers["cache-control"] == "no-store"
+    assert client.get("https://demo.example.org/").status_code == 200
+    assert client.get("https://wrong.example.org/").status_code == 400
+    for path in ("/", "/analysis.js", "/api/v03/config", "/.env"):
+        response = client.get(path)
+        assert auth[1] not in response.text and SERPAPI_KEY not in response.text
+        assert response.status_code == (404 if path == "/.env" else 200)
+
+    body = {"subject": {**SUBJECT.model_dump(), "email": EMAIL}}
+    path = "/api/v03/sessions"
+    denied = client.post(path, json=body, headers={"Origin": "https://other.example.org"})
+    assert denied.status_code == 403 and EMAIL not in denied.text
+    for _ in range(5):
+        assert client.post(path, json=body, headers={"Origin": base_url}).status_code == 503
+    throttled = client.post(path, json=body, headers={"Origin": base_url})
+    assert throttled.status_code == 429 and int(throttled.headers["retry-after"]) > 0
+    assert client.get("/api/v03/config").status_code == 200
+    assert client.post(path, json=body, headers={"Origin": base_url}).status_code == 503
 
 
 def web_factchat(monkeypatch, calls):
@@ -435,8 +495,10 @@ def test_v03_demo_never_explores_without_an_approved_search_match(
     assert len(search) == int(not missing_search)
 
 
-@pytest.mark.parametrize(("demo", "action"), [(True, "confirm"), (True, "reject"), (False, "confirm")])
-def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monkeypatch, demo, action):
+@pytest.mark.parametrize(("demo", "action", "deployed"), [
+    (True, "confirm", False), (True, "reject", False), (False, "confirm", False), (True, "confirm", True),
+])
+def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monkeypatch, request, demo, action, deployed):
     from dfsa.service import api_v03
 
     root = f"https://{urlsplit(MAIN).hostname}/"
@@ -453,9 +515,26 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
         monkeypatch.setenv("DFSA_V03_LIVE_ENABLED", "1")
         monkeypatch.setattr(api_v03, "_DEFAULT_SCOPE", root)
     service, wire, clock = setup(routes, scope=root, gateway=gateway)
-    client = web_client(service)
-    current = client.post("/api/v03/sessions", json={"subject": subject}).json()
+    options = {}
+    if deployed:
+        base_url, auth = request.getfixturevalue("render_config")
+        options = {"base_url": base_url, "auth": auth}
+    client = web_client(service, **options)
+    if deployed:
+        assert web_client(service, base_url=base_url).post("/api/v03/sessions", json={"subject": subject}).status_code == 401
+        assert not search and not wire.urls
+        # The proxy forwards over HTTP while the browser sees the HTTPS origin.
+        proxy_url = base_url.replace("https:", "http:", 1)
+        started = client.post(proxy_url + "/api/v03/sessions", json={"subject": subject}, headers={"Origin": base_url})
+        cookie = started.headers["set-cookie"].lower()
+        assert all(attribute in cookie for attribute in ("secure", "httponly", "samesite=strict"))
+    else:
+        started = client.post("/api/v03/sessions", json={"subject": subject})
+    assert started.status_code == 200
+    current = started.json()
     path = f'/api/v03/sessions/{current["request_id"]}'
+    if deployed:
+        assert client.get(proxy_url + path).status_code == 404
     if not demo:
         assert current["phase"] == "awaiting_laboratory_approval" and not wire.urls
         current = client.post(path + "/approve", json={"revision": current["revision"], "approval": {
@@ -470,7 +549,7 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
     assert not b_calls and not c_calls
     reply = {"schema_version": "v0.3", "revision": pending["revision"], "request_id": pending["request_id"]}
     confirm_path = path + "/confirmation"
-    assert web_client(service).post(confirm_path, json={**reply, "action": "defer"}).status_code == 404
+    assert web_client(service, **options).post(confirm_path, json={**reply, "action": "defer"}).status_code == 404
     assert client.post(confirm_path, json={**reply, "action": "defer"}).json() == pending
     assert client.get(path).json() == pending
     assert client.post(path + "/advance", json={"revision": pending["revision"]}).status_code == 409
