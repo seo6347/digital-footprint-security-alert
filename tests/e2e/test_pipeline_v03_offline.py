@@ -301,6 +301,195 @@ def test_independent_hybrid_approval_survives_confirmation(
     assert (result.analysis != rule) == (factchat == "applied")
 
 
+@pytest.fixture
+def web_environment(monkeypatch):
+    for key in ("DFSA_DEMO_MODE", "DFSA_DEMO_TARGETS", "DFSA_V03_LIVE_ENABLED",
+                "SERPAPI_API_KEY", "DFSA_LLM_API_KEY", "DFSA_C_FACTCHAT_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def web_client(service=None):
+    from fastapi.testclient import TestClient
+    from dfsa.service.api_v03 import create_app
+
+    return TestClient(create_app(service=service), base_url="http://localhost")
+
+
+def enable_demo(monkeypatch, scope):
+    subject = {**SUBJECT.model_dump(), "email": EMAIL}
+    monkeypatch.setenv("DFSA_DEMO_MODE", "1")
+    monkeypatch.setenv("DFSA_DEMO_TARGETS", json.dumps([{"subject": subject, "scope_url": scope}]))
+    return subject
+
+
+def drive_web(client, session, clock):
+    for _ in range(60):
+        if session["phase"] != "running":
+            return session
+        if session["retry_after_seconds"]:
+            clock.wait(session["retry_after_seconds"])
+        response = client.post(f'/api/v03/sessions/{session["request_id"]}/advance',
+                               json={"revision": session["revision"]})
+        assert response.status_code == 200
+        session = response.json()
+    pytest.fail("The web session did not reach a boundary")
+
+
+def test_v03_web_requires_operator_configuration_and_hides_local_files(web_environment):
+    client = web_client()
+    assert client.get("/api/v03/config").json()["mode"] == "disabled"
+    assert client.get("/").status_code == 200
+    assert client.get("/analysis.js").status_code == 200
+    assert client.get("/.env").status_code == 404
+    assert client.get("/api/v03/config", headers={"Host": "external.example.org"}).status_code == 400
+    subject = {**SUBJECT.model_dump(), "email": EMAIL}
+    result = client.post("/api/v03/sessions", json={"subject": subject, "search_approved": True})
+    assert result.status_code == 503
+    assert result.headers["cache-control"] == "no-store"
+    invalid = client.post("/api/v03/sessions", json={"subject": subject, "demo": True})
+    assert invalid.status_code == 422 and EMAIL not in invalid.text
+
+
+def web_factchat(monkeypatch, calls):
+    from dfsa.modules.risk.llm_adapter_v03 import FactChatAdapter
+
+    adapter = run_path(str(_ROOT / "modules" / "risk" / "test_hybrid_v03.py"))["SuccessAdapter"]()
+    generate = adapter.generate
+    monkeypatch.setenv("DFSA_C_FACTCHAT_API_KEY", "synthetic-demo-factchat")
+
+    def record(request, prompt):
+        calls.append(request.model_dump_json())
+        return generate(request, prompt)
+
+    monkeypatch.setattr(adapter, "generate", record)
+    monkeypatch.setattr(FactChatAdapter, "from_env", lambda: adapter)
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_v03_demo_http_uses_approved_search_and_preserves_fallback(web_environment, search_wire, monkeypatch, hybrid):
+    root = f"https://{urlsplit(MAIN).hostname}/"
+    subject = enable_demo(monkeypatch, root)
+    search = search_wire(result=root + "people")
+    b_calls, c_calls = [], []
+    gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch) if hybrid else None
+    if hybrid:
+        web_factchat(monkeypatch, c_calls)
+    routes = {url.replace(MAIN, root, 1): html for url, html in _ST4["site"]().items()}
+    service, wire, clock = setup(routes, scope=root, gateway=gateway)
+    client = web_client(service)
+    denied = client.post("/api/v03/sessions", json={"subject": {**subject, "email": "other@example.org"}})
+    assert denied.status_code == 403 and not search and not wire.urls
+    started = client.post("/api/v03/sessions", json={"subject": subject})
+    assert started.status_code == 200 and len(search) == 1 and not wire.urls
+    assert "httponly" in started.headers["set-cookie"].lower()
+    path = f'/api/v03/sessions/{started.json()["request_id"]}'
+    assert web_client(service).get(path).status_code == 404
+    assert client.post(path + "/approve", json={"revision": 1, "approval": {
+        "origin": "direct_url", "scope_url": "https://outside.example.org/",
+    }}).status_code == 403
+    end = drive_web(client, started.json(), clock)
+    assert end["phase"] == "completed"
+    final = DFSAResult.model_validate(end["result"])
+    assert final.affiliated_laboratory_discovered
+    assert final.context.membership.method == "web_exact_email"
+    assert final.analysis.relationship_graph.edges and final.analysis.security_risk_awareness
+    assert all(urlsplit(url).hostname == urlsplit(root).hostname for url in wire.urls)
+    assert bool(b_calls) == hybrid and len(c_calls) == int(hybrid)
+    assert EMAIL not in repr(search) and EMAIL not in repr(c_calls)
+    assert "synthetic-demo-factchat" not in repr(end)
+    assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness) == hybrid
+
+
+@pytest.mark.parametrize("missing_search", [True, False])
+def test_v03_demo_never_explores_without_an_approved_search_match(
+    web_environment, search_wire, monkeypatch, missing_search,
+):
+    subject = enable_demo(monkeypatch, MAIN)
+    other_scope = "https://otherlab.example.org/"
+    monkeypatch.setenv("DFSA_DEMO_TARGETS", json.dumps([
+        {"subject": subject, "scope_url": MAIN},
+        {"subject": {**subject, "name": "Another Approved Researcher"}, "scope_url": other_scope},
+    ]))
+    search = search_wire(result=other_scope + "people")
+    if missing_search:
+        monkeypatch.delenv("SERPAPI_API_KEY")
+    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+    assert response.status_code == (503 if missing_search else 409)
+    assert len(search) == int(not missing_search)
+
+
+@pytest.mark.parametrize(("demo", "action"), [(True, "confirm"), (True, "reject"), (False, "confirm")])
+def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monkeypatch, demo, action):
+    from dfsa.service import api_v03
+
+    root = f"https://{urlsplit(MAIN).hostname}/"
+    routes = {url.replace(MAIN, root, 1): html for url, html in _ST4["site"](address=None).items()}
+    subject = {**SUBJECT.model_dump(), "email": EMAIL}
+    b_calls, c_calls = [], []
+    gateway = None
+    if demo:
+        enable_demo(monkeypatch, root)
+        search = search_wire(result=root + "people")
+        gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
+        web_factchat(monkeypatch, c_calls)
+    else:
+        monkeypatch.setenv("DFSA_V03_LIVE_ENABLED", "1")
+        monkeypatch.setattr(api_v03, "_DEFAULT_SCOPE", root)
+    service, wire, clock = setup(routes, scope=root, gateway=gateway)
+    client = web_client(service)
+    current = client.post("/api/v03/sessions", json={"subject": subject}).json()
+    path = f'/api/v03/sessions/{current["request_id"]}'
+    if not demo:
+        assert current["phase"] == "awaiting_laboratory_approval" and not wire.urls
+        current = client.post(path + "/approve", json={"revision": current["revision"], "approval": {
+            "origin": "direct_url", "scope_url": root,
+        }}).json()
+    pending = drive_web(client, current, clock)
+    assert pending["phase"] == "awaiting_member_confirmation"
+    assert pending["confirmation"]["evidence"]
+    owner = client.cookies.get("dfsa_v03_owner")
+    checkpoint = service.get_state(pending["request_id"], owner=owner).state
+    before = tuple(wire.urls)
+    assert not b_calls and not c_calls
+    reply = {"schema_version": "v0.3", "revision": pending["revision"], "request_id": pending["request_id"]}
+    confirm_path = path + "/confirmation"
+    assert web_client(service).post(confirm_path, json={**reply, "action": "defer"}).status_code == 404
+    assert client.post(confirm_path, json={**reply, "action": "defer"}).json() == pending
+    assert client.get(path).json() == pending
+    assert client.post(path + "/advance", json={"revision": pending["revision"]}).status_code == 409
+    candidate_id = pending["confirmation"]["candidates"][0]["candidate_id"]
+    decision = {**reply, "action": action, "candidate_id": candidate_id}
+    resumed = client.post(confirm_path, json=decision)
+    assert resumed.status_code == 200
+    assert resumed.json()["phase"] == "running" and resumed.json()["request_id"] == pending["request_id"]
+    assert resumed.json()["revision"] == pending["revision"] + 1
+    assert client.post(confirm_path, json=decision).status_code == 409
+    assert tuple(wire.urls) == before and not b_calls and not c_calls
+    completed = drive_web(client, resumed.json(), clock)
+    final = DFSAResult.model_validate(completed["result"])
+    assert final.approval == checkpoint.approval
+    assert {item.snapshot_id: item for item in checkpoint.exploration.snapshots}.items() <= {
+        item.snapshot_id: item for item in final.exploration.snapshots
+    }.items()
+    assert tuple(wire.urls[:len(before)]) == before and len(set(wire.urls)) == len(wire.urls)
+    if action == "confirm":
+        assert final.context.membership.method == "user_confirmed"
+        assert final.context.ownerships and final.analysis.personal_profile
+    else:
+        assert final.context.membership.reason == "user_rejected"
+        assert not final.context.ownerships and final.analysis.personal_profile is None
+    if demo:
+        assert len(search) == 1
+        expected_scopes = ["personal", "organization"] if action == "confirm" else ["organization"]
+        assert [payload["scope"] for _, payload in b_calls] == expected_scopes
+        if action == "confirm":
+            assert len(c_calls) == 1
+            assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness)
+    calls = len(b_calls), len(c_calls)
+    assert client.post(path + "/advance", json={"revision": completed["revision"]}).status_code == 409
+    assert (len(b_calls), len(c_calls)) == calls
+
+
 @pytest.mark.parametrize("address", ["other@example.org", None])
 def test_unverified_or_conflicting_membership_limits_to_org(address):
     site = _ST4["site"](address=address, member=address is not None)
