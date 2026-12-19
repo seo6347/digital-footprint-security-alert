@@ -48,7 +48,9 @@ async function api(path, body) {
     });
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
-        throw new Error(data?.detail?.message || "서버 응답을 읽을 수 없습니다.");
+        const error = new Error(data?.detail?.message || "서버 응답을 읽을 수 없습니다.");
+        error.code = data?.detail?.code;
+        throw error;
     }
     return data;
 }
@@ -79,7 +81,7 @@ async function run(task) {
         }
     } finally {
         busy = false;
-        submit.disabled = !settings?.ready;
+        refreshOtp();
     }
 }
 
@@ -106,7 +108,8 @@ function consentOption(label, available) {
 }
 
 function laboratoryApproval() {
-    progress("탐색 범위를 확인해 주세요", "승인한 사이트와 해당 호스트의 robots.txt를 방문합니다.", false);
+    progress(session.direct_scopes.length ? "등록된 연구실 직접 분석" : "검색 후보 선택",
+        session.diagnostic.message + " 선택한 사이트와 해당 호스트의 robots.txt를 방문합니다.", false);
     const b = consentOption("검증에 필요한 공개 원문 발췌를 프로파일링 서비스에 전송하는 데 동의합니다.",
         settings.profiling_llm_available);
     const c = consentOption("검증된 사실 유형과 참조를 개인화 서비스에 전송하는 데 동의합니다.",
@@ -127,7 +130,7 @@ function laboratoryApproval() {
 }
 
 function membershipConfirmation() {
-    progress("구성원 확인이 필요합니다", "아래 후보와 원문 근거를 확인한 뒤 선택해 주세요.", false);
+    progress("구성원 확인이 필요합니다", "원문 근거를 확인해 주세요. 공개 이메일이 일치해야 개인 분석이 가능합니다.", false);
     const offer = session.confirmation;
     function respond(action, candidate_id = null) {
         return run(async () => {
@@ -177,24 +180,96 @@ async function drive(view) {
     }
 }
 
+const sendCode = byId("sendCode");
+const verifyCode = byId("verifyCode");
+const otp = byId("otp");
+const fields = ["name", "organization", "email", "subjectConsent"].map(byId);
+let expires = 0;
+let resendAt = 0;
+let verified = false;
+let sending = false;
+
+function identity() {
+    const subject = Object.fromEntries(fields.slice(0, 3).map(node => [node.id, node.value.trim()]));
+    return {subject, consent: byId("subjectConsent").checked};
+}
+
+function refreshOtp() {
+    const remaining = deadline => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const left = remaining(expires);
+    const wait = remaining(resendAt);
+    const ready = settings?.ready && form.checkValidity() && !busy && !sending;
+    submit.disabled = !(ready && verified && left);
+    sendCode.disabled = !ready || wait > 0 || (verified && left > 0);
+    sendCode.textContent = (resendAt ? "인증번호 재발송" : "이메일 인증번호 발송") + (wait ? " (" + wait + "초)" : "");
+    verifyCode.disabled = !ready || !left || !/^[0-9]{6}$/.test(otp.value);
+    byId("codeRow").classList.toggle("hidden", !expires || verified);
+    const timer = byId("otpTimer");
+    const message = sending ? "처리 중…" : !expires ? "" : !left ? "인증 시간이 만료되었습니다. 다시 발송해 주세요."
+        : (verified ? "이메일 인증 완료 · 분석 시작까지 " : "인증번호 유효 시간 ")
+        + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+    if (timer.textContent !== message) timer.textContent = message;
+}
+
+function clearOtp() {
+    expires = 0;
+    verified = false;
+    otp.value = "";
+    byId("formError").textContent = "";
+    refreshOtp();
+}
+
+async function emailAction(check) {
+    if (sending || busy || !form.reportValidity()) return;
+    const body = identity();
+    if (check) body.code = otp.value;
+    else clearOtp();
+    byId("formError").textContent = "";
+    sending = true;
+    fields.forEach(node => { node.disabled = true; });
+    refreshOtp();
+    try {
+        const response = await api("/api/v03/email/" + (check ? "verify" : "send"), body);
+        expires = Date.now() + response.expires_in * 1000;
+        verified = check;
+        if (check) otp.value = "";
+        else resendAt = Date.now() + response.resend_after * 1000;
+    } catch (error) {
+        if (error.code === "delivery_failed") resendAt = Date.now() + 60000;
+        if (["otp_locked", "otp_expired"].includes(error.code)) clearOtp();
+        byId("formError").textContent = error instanceof TypeError ? "서버 연결을 확인해 주세요." : error.message;
+    } finally {
+        sending = false;
+        fields.forEach(node => { node.disabled = false; });
+        refreshOtp();
+        if (!check && expires) otp.focus();
+    }
+}
+
+fields.forEach(node => node.addEventListener("input", clearOtp));
+otp.addEventListener("input", refreshOtp);
+sendCode.addEventListener("click", () => emailAction(false));
+verifyCode.addEventListener("click", () => emailAction(true));
+setInterval(refreshOtp, 1000);
+
 form.addEventListener("submit", event => {
     event.preventDefault();
-    if (!settings?.ready || busy) return;
-    const subject = Object.fromEntries(["name", "organization", "email"].map(key => [key, byId(key).value.trim()]));
-    if (Object.values(subject).some(value => !value)) {
-        byId("formError").textContent = "이름·대학교·이메일을 모두 입력해 주세요.";
-        return;
-    }
-    const search_approved = settings.mode === "normal" && settings.search_available
-        && window.confirm("연구실 검색을 위해 이름과 학교를 외부 검색 서비스에 전송할까요? 취소하면 직접 URL 승인으로 진행합니다.");
+    refreshOtp();
+    if (submit.disabled) return;
+    const body = identity();
     session = null;
-    byId("formError").textContent = "";
     run(async () => {
-        const searching = settings.mode === "demo" || search_approved;
-        progress(searching ? "연구실 검색 중" : "분석 준비 중",
-            searching ? "검색 결과에서 허용된 연구실을 확인하고 있습니다." : "승인 가능한 사이트를 확인하고 있습니다.");
-        const body = settings.mode === "normal" ? {subject, search_approved} : {subject};
-        await drive(await api(sessions, body));
+        progress("연구실 검색 중", "검색 결과에서 허용된 연구실을 확인하고 있습니다.");
+        let started;
+        try {
+            started = await api(sessions, body);
+        } catch (error) {
+            // The deployment middleware throttles before consuming the grant.
+            if (error.code !== "dfsa_rate_limited") clearOtp();
+            throw error;
+        }
+        clearOtp();
+        await drive(started);
     });
 });
 
@@ -616,8 +691,8 @@ function showResult(data) {
         failed: "분석을 완료하지 못했습니다.",
     };
     const membership = data.context?.membership.status;
-    byId("resultNotice").textContent = status[data.status]
-        + (membership && membership !== "verified" ? " 개인 귀속은 확정되지 않았습니다." : "");
+    byId("resultNotice").textContent = (data.approval?.origin === "direct_url" ? "승인 URL 직접 분석 · " : "검색 후보 분석 · ") + status[data.status]
+        + (membership && membership !== "verified" ? " 이메일 인증은 완료됐지만 공개 프로필 귀속 근거가 부족해 개인 분석을 보류했습니다." : "");
     renderTab("profile");
     page("result");
 }
@@ -629,16 +704,10 @@ document.querySelectorAll("[data-go]").forEach(node => node.addEventListener("cl
 }));
 api("/api/v03/config").then(config => {
     settings = config;
-    submit.disabled = !settings.ready;
-    if (settings.mode === "normal") {
-        byId("consentRow").classList.remove("hidden");
-        byId("subjectConsent").required = true;
-    }
+    refreshOtp();
     if (!settings.ready) {
-        byId("formNotice").textContent = settings.mode === "demo"
-            ? "검색 서비스가 설정되지 않았습니다. 운영자에게 문의해 주세요."
-            : "분석 가능한 대상이 설정되지 않았습니다. 운영자에게 문의해 주세요.";
-    } else if (settings.mode === "demo" && !(settings.profiling_llm_available && settings.analysis_llm_available)) {
+        byId("formNotice").textContent = "이메일 인증이 설정되지 않았습니다. 운영자에게 문의해 주세요.";
+    } else if (!(settings.profiling_llm_available && settings.analysis_llm_available)) {
         byId("formNotice").textContent = "서버 설정이 없는 개인화 단계는 규칙 기반으로 실행합니다.";
     }
 }).catch(() => {

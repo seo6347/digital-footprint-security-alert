@@ -109,3 +109,9 @@ B는 `needs_confirmation`일 때 `ProfilingResponse.candidate_offer`에 `MemberC
 - **H1**은 동일한 자료에서 여러 페이지에 분산된 검증 사실의 복구를 비교한다. **H2**의 주 비교는 v0.2 Hybrid와 v0.3 Context-aware Hybrid다. 가능한 같은 원문·사례·예산에서 Rule 선행 필터와 문맥 후보 생성·후단 검증의 차이를 확인한다. Rule-only는 보조 비교로 사용한다. Membership 변경이 함께 영향을 준 사례는 H1과 H2 효과가 겹친 것으로 표시한다. Mock 결과는 구조와 후보 처리의 근거로 해석하고 실제 LLM 검증은 별도 승인한 제한적 ST6 실행으로 보완한다. **H3**은 동일 탐색 예산 내 검증 정보량과 실제 HTTP 사용량을 비교한다.
 - 기존 PR #26의 합성과 평가 결과는 버전 기준선을 유지한다. 오프라인 검증은 신규 Contract, 기존 Contract·Integration, 전체 pytest, `git diff --check` 순으로 실행한다. Windows에서는 LF 원본을 사용하는 격리된 검증본을 추천한다. `tests/modules/fixtures/html/people.html`의 CRLF 변환은 v0.2 offset 테스트의 기존 실패이며, Windows 아카이브는 `api.py:Zone.Identifier`를 제외한다.
 - 실제 사이트, Search API와 Gateway는 동의한 대상과 명시적으로 승인한 실행에서만 사용한다. 공개 저장소에는 합성 예시와 집계 지표를 남긴다.
+
+## v0.3 웹 배포의 추가 승인 조건
+
+- Basic Auth 이후 `POST /api/v03/email/send`에 subject와 consent=true를 보내고 `POST /api/v03/email/verify`에 같은 입력과 6자리 문자열 code를 보낸다. `POST /api/v03/sessions`는 같은 owner와 입력에 대한 미소비 인증을 필수로 요구한다. 새 분석에만 인증을 소비하며 이후 owner 및 revision 검증을 유지한다.
+- 검색 후보가 유일하면 자동 승인한다. 선택 대기 응답은 diagnostic, candidates, direct_scopes를 포함한다. 후보가 복수이면 검색 후보 선택만, 선택 가능한 후보가 없으면 등록 URL 직접 승인만 허용한다. 기존 /approve 및 DirectURLApproval을 사용한다. 직접 승인은 검색 성공을 의미하지 않는다.
+- 위 ST3의 사용자 확인 방식과 공통 Contract는 유지한다. 웹 분석에서는 사용자 확인만으로 개인 탐색 권한을 부여하지 않는다. 같은 후보에 유일한 공개 이메일 일치가 없으면 unverified로 제한하고 B Gateway 이전에 중단한다. 웹 정책은 내부 오프라인 평가의 기존 귀속 기준과 구분한다. [운영 설정](v03-demo-mode.md)을 참조한다.

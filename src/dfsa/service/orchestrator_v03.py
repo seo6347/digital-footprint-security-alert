@@ -102,6 +102,7 @@ class _Session:
     deadline: float
     subject_input: SubjectInput | None = field(repr=False)
     discovery_seconds: float | None
+    require_public_email: bool = False
     use_analysis_llm: bool = False
     analysis_llm_approved: bool = False
     lock: Lock = field(default_factory=Lock, repr=False)
@@ -160,6 +161,7 @@ class OrchestratorV03:
 
     def start(
         self, subject: SubjectInput, *, owner: str, discover: bool = True, use_analysis_llm: bool = False,
+        require_public_email: bool = False,
     ) -> SessionView:
         if not owner:
             raise SessionError(422, "invalid_owner", "A server session owner is required")
@@ -199,7 +201,7 @@ class OrchestratorV03:
         )
         now = self._clock()
         entry = _Session(state, owner, started, now, now + _TTL, subject, elapsed,
-                         use_analysis_llm=use_analysis_llm is True)
+                         use_analysis_llm=use_analysis_llm is True, require_public_email=require_public_email)
         with self._registry_lock:
             self._sessions[request_id] = entry
         with entry.lock:
@@ -255,6 +257,7 @@ class OrchestratorV03:
                 entry.profiling = ProfilingState(
                     entry.subject_input, entry.state.subject, approved, exploration=exploration,
                     gateway=gateway, organization_only_on_reject=True,
+                    require_public_email=entry.require_public_email,
                 )
             except Exception:
                 raise SessionError(500, "setup_failed", "The analysis session could not be initialized") from None

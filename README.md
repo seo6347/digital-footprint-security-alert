@@ -6,7 +6,7 @@ DFSA는 사용자의 공개된 디지털 발자국을 모으고 구조화하여,
 
 ## 현재 개발 상태
 
-v0.3은 승인된 연구실을 중심으로 개인 정보와 기관 문맥을 각각 검증한다. 기본 GUI는 사전 승인 목록에 등록된 대상으로 실제 v0.3 파이프라인을 실행한다. [GUI 설정 및 실행](docs/v03-demo-mode.md) · [v0.3 팀 개발 명세](docs/team-development-spec-v0.3.md)
+v0.3은 승인된 연구실을 중심으로 개인 정보와 기관 문맥을 각각 검증한다. 기본 GUI는 본인 분석 동의와 EmailJS(Gmail) 이메일 인증을 거쳐 실제 v0.3 파이프라인을 실행한다. [GUI 설정 및 실행](docs/v03-demo-mode.md) · [v0.3 팀 개발 명세](docs/team-development-spec-v0.3.md)
 
 v0.2 Explorer·Module B·Orchestrator 통합 및 평가 기준선은 `baseline/dfsa-v0.2-freeze` (`965e438521f7245306c2be8aeca8ea988977dd8c`)다. 승인된 검색부터 Module C까지의 통합 검증 결과는 [PR #26](https://github.com/seo6347/digital-footprint-security-alert/pull/26)에 기록했다. v0.1 실제 모듈과 오프라인 E2E도 회귀 검증에 사용한다.
 
@@ -100,13 +100,13 @@ v0.2 Integration 테스트는 Contract를 만족하는 합성 Mock을 사용합�
 
 1. Render에서 GitHub 저장소를 연결해 **Web Service**를 만들고 런타임을 **Docker**로 선택합니다. 저장소 루트의 `Dockerfile`을 사용하고 **Docker Command**는 비워 둡니다. 컨테이너는 `dfsa.service.api_v03:create_app`을 `0.0.0.0:$PORT`에서 실행하며, 로컬 Docker의 기본 포트는 8000입니다. **Health Check Path**를 비워 기본 TCP 상태 확인을 사용합니다. [Render Docker 설정](https://render.com/docs/docker) · [포트 및 HTTPS](https://render.com/docs/web-services) · [상태 확인](https://render.com/docs/health-checks)
 2. Render 환경변수에 `DFSA_DEPLOYMENT_PASSWORD`를 등록합니다. `python -c "import secrets; print(secrets.token_urlsafe(32))"`로 임의의 값을 생성해 운영자와 승인받은 시연 참가자에게만 전달합니다. HTTPS 주소에서 브라우저의 로그인 창에 사용자명 `dfsa`와 이 비밀번호를 입력합니다. API와 GUI 모두 로그인 후 제공됩니다. Render가 설정하는 `RENDER_EXTERNAL_HOSTNAME`은 자동 허용됩니다. 커스텀 도메인을 연결했다면 `DFSA_ALLOWED_HOSTS`에 호스트 이름을 쉼표로 구분해 추가합니다. [Render 기본 환경변수](https://render.com/docs/environment-variables)
-3. 같은 환경변수 화면에 `DFSA_DEMO_MODE=1`, `DFSA_DEMO_TARGETS`, `SERPAPI_API_KEY`를 등록합니다. B/C Hybrid를 사용하려면 각각 `DFSA_LLM_API_KEY`, `DFSA_C_FACTCHAT_API_KEY`를 등록합니다. 모델은 필요에 따라 `DFSA_LLM_MODEL`, `DFSA_C_FACTCHAT_MODEL`로 지정합니다. 승인 목록은 [v0.3 설정 안내](docs/v03-demo-mode.md)의 JSON 형식을 사용합니다. 실제 대상 정보와 키는 Render 환경변수에만 저장하고, 저장소에는 값 없는 `.env.example`만 둡니다. [Render 환경변수 및 비밀값 설정](https://render.com/docs/configure-environment-variables)
-4. 인스턴스는 **1개**로 운영합니다. 세션과 신규 분석 요청 제한은 메모리에 유지되며 재시작이나 재배포 시 초기화됩니다. 인증된 사용자의 새 분석 요청은 인스턴스 전체에서 60초에 최대 5회 허용합니다. 기존 세션의 조회·동일인 확인·재개에는 이 제한을 적용하지 않습니다. 시연 비밀번호는 접속을 제한하며 대상의 동의와 사전 승인 확인은 별도로 적용됩니다.
+3. [메일 및 탐색 범위 설정 안내](docs/v03-demo-mode.md)에 따라 `DFSA_EMAILJS_PUBLIC_KEY`, `DFSA_EMAILJS_PRIVATE_KEY`, `DFSA_OTP_SECRET`을 추가합니다. EmailJS는 Server-side 모드와 Private Key 필수 설정을 유지합니다. 기존 `DFSA_EMAIL_API_KEY`, `DFSA_EMAIL_FROM`, `DFSA_DEMO_MODE`, `DFSA_DEMO_TARGETS`, `DFSA_V03_LIVE_ENABLED`를 제거합니다. `SERPAPI_API_KEY`, `DFSA_LLM_API_KEY`, `DFSA_C_FACTCHAT_API_KEY`, `DFSA_LLM_MODEL`, `DFSA_C_FACTCHAT_MODEL`은 유지합니다. `DFSA_APPROVED_SCOPES`를 생략하면 ADSL만 허용합니다.
+4. 인스턴스와 worker는 **각 1개**로 운영합니다. 세션과 신규 분석 요청 제한은 메모리에 유지되며 재시작이나 재배포 시 초기화됩니다. 인증된 사용자의 새 분석 요청은 인스턴스 전체에서 60초에 최대 5회 허용합니다. 기존 세션의 조회·동일인 확인·재개에는 이 제한을 적용하지 않습니다. 시연 비밀번호는 접속을 제한하며 동의와 이메일 인증, 공개 프로필 귀속 검증은 별도로 적용됩니다.
 
-배포 전에 아래 명령으로 합성 데이터 기반 API 테스트를 실행합니다. Docker가 설치된 환경에서는 이미지 빌드와 기본 설정의 GUI 기동을 확인할 수 있습니다. 아래 Docker 명령은 키나 승인 대상을 주입하지 않으므로 실제 외부 분석이 비활성화됩니다.
+배포 전에 아래 명령으로 합성 데이터 기반 API 테스트를 실행합니다. Docker가 설치된 환경에서는 이미지 빌드와 기본 설정의 GUI 기동을 확인할 수 있습니다. 아래 Docker 명령은 키나 메일 설정을 주입하지 않으므로 실제 외부 분석이 비활성화됩니다.
 
 ```bash
-python -m pytest tests/e2e/test_pipeline_v03_offline.py tests/contract -q
+python -m pytest tests/e2e/test_pipeline_v03_offline.py tests/e2e/test_email_verification.py tests/contract -q
 docker build -t dfsa-v03 .
 docker run --rm -e PORT=10000 -p 127.0.0.1:8000:10000 dfsa-v03
 ```
