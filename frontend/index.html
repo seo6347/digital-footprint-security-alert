@@ -1124,6 +1124,10 @@
 			}
 		}
 	    #consentRow { flex-direction:row; gap:10px; line-height:1.6; margin:16px 0 }
+        #consentHelp { margin: 0 0 8px; line-height: 1.6 }
+        #subjectForm details { margin-bottom: 16px; line-height: 1.6 }
+        #subjectForm summary { cursor: pointer; color: #9be8fa; font-weight: 700 }
+        #subjectForm details p { margin: 8px 0 0 }
         #verifyCode { width:auto; flex-shrink:0 }
         #codeRow { margin-top:16px }
         #otpTimer { min-height:1.5em; margin:10px 0 }
@@ -1207,9 +1211,20 @@
 							placeholder="gildong@example.com">
 					</div>
 					<label class="check" id="consentRow">
-						<input type="checkbox" id="subjectConsent" required>
-						<span>본인 정보만 분석합니다. 이메일 주소와 인증번호를 EmailJS와 Gmail에 전송하는 데 동의합니다. 이름·학교를 이용한 외부 검색, 승인된 연구실 탐색과 공개 자료 발췌·검증된 사실의 외부 AI 서비스 전송에도 동의합니다.</span>
+						<input type="checkbox" id="subjectConsent" required aria-describedby="consentHelp">
+						<span>본인의 공개 정보만 분석하며, 이메일 인증과 공개 정보 검색 및 맞춤형 보안 분석에 필요한 정보의 제한적 처리에 동의합니다.</span>
 					</label>
+					<p class="form-help" id="consentHelp">입력한 이메일은 인증 및 동일인 확인에 사용됩니다. 보안 분석 과정에서는 공개 정보 중 분석에 필요한 문맥만 외부 AI 서비스를 통해 처리합니다.</p>
+					<details class="form-help">
+						<summary>개인정보 처리 안내</summary>
+						<p><strong>이메일 발송 · EmailJS 및 Gmail</strong><br>
+							인증 메일을 보내기 위해 입력한 이메일 주소와 인증번호를 두 서비스에 전송합니다. Gmail은 발송에 사용하는 서비스입니다. Gmail 주소가 없어도 본인이 메일을 받을 수 있는 학교 이메일 등으로 인증할 수 있습니다.</p>
+						<p><strong>공개 정보 검색 · SerpApi</strong><br>
+							연구실을 찾기 위해 이름과 대학교명 또는 학교 약칭을 조합한 검색어를 전송합니다. 입력한 이메일 주소는 검색어에 포함하지 않습니다.</p>
+						<p><strong>맞춤형 보안 분석 · FactChat</strong><br>
+							외부 AI를 사용할 때는 공개 정보의 문맥을 파악하기 위해 연구실 공개 페이지에서 선별한 제목과 본문 일부를 전송합니다. 위험 설명과 대응 방법을 맞춤화하기 위해 검증된 사실의 유형과 관계, 시점 정보 및 분석 안내 초안도 전송합니다.</p>
+						<p>공개 자료에는 개인을 식별할 수 있는 내용이 포함될 수 있습니다. 전송된 정보는 각 서비스의 정책에 따라 기록되거나 보관될 수 있습니다.</p>
+					</details>
 					<button class="btn" type="button" id="sendCode" disabled>이메일 인증번호 발송</button>
 					<div class="field hidden" id="codeRow">
 						<label for="otp">인증번호 6자리</label>
