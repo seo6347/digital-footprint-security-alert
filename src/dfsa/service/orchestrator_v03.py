@@ -1,5 +1,6 @@
 """Synchronous, in-memory service for the approved static v0.3 pipeline."""
 
+import logging
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from dfsa.modules.search.query_builder_v3 import ORGANIZATION_ABBREVIATIONS
 from dfsa.modules.search.runner_v3 import _is_blocked_non_lab_host, run_discovery
 
 _SCHEMA = "v0.3"
+logger = logging.getLogger("uvicorn.error.dfsa.discovery.service")
 _TTL = 15 * 60
 _APPROVAL_INPUT = TypeAdapter(ApprovalInput)
 _TERMINAL = {SessionPhase.COMPLETED, SessionPhase.CANCELLED, SessionPhase.EXPIRED}
@@ -449,6 +451,7 @@ class OrchestratorV03:
                 raise ValueError("Discovery request mismatch")
             return report
         except Exception:
+            logger.warning("discovery report_failed code=discovery_execution_failed")
             return DiscoveryReport(
                 schema_version=_SCHEMA, request_id=request.request_id,
                 status=DiscoveryStatus.FAILED, outcome=Discoverability.INDETERMINATE,

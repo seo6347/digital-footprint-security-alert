@@ -24,12 +24,13 @@ from dfsa.modules.search.normalizer import (
     normalize_url,
 )
 from dfsa.modules.search.provider import (
+    SAFE_PROVIDER_ERROR_CODES,
     SearchProviderError,
     SerpApiProvider,
 )
 from dfsa.modules.search.query_builder_v3 import build_discovery_queries
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error.dfsa.discovery.runner")
 
 _FILE_EXTENSIONS = (".html", ".htm", ".php", ".jsp", ".asp", ".aspx", ".pdf")
 
@@ -317,8 +318,10 @@ def _failed_report(
 def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
     """Entry point for v0.3 Module A (Discovery)."""
     planned_queries = _build_planned_queries(request)
+    logger.info("discovery queries_planned query_count=%d", len(planned_queries))
 
     if not planned_queries:
+        logger.warning("discovery query_plan_failed code=SEARCH_EMPTY_QUERY")
         return DiscoveryReport(
             schema_version="v0.3",
             request_id=request.request_id,
@@ -339,20 +342,21 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
 
     try:
         provider = SerpApiProvider(follow_redirects=False)
-    except SearchProviderError:
-        logger.warning("Discovery diagnostic=%s", "SERPAPI_PROVIDER_UNAVAILABLE")
+    except SearchProviderError as exc:
+        code = exc.code if exc.code in SAFE_PROVIDER_ERROR_CODES else "SERPAPI_PROVIDER_UNAVAILABLE"
+        logger.warning("discovery provider_init_failed code=%s", code)
         return _failed_report(
             request,
             planned_queries,
             ErrorDetail(
                 stage="discovery",
-                code="SERPAPI_PROVIDER_UNAVAILABLE",
+                code=code,
                 message="Search provider is currently unavailable.",
-                retryable=True,
+                retryable=exc.retryable,
             ),
         )
     except Exception:
-        logger.warning("Discovery diagnostic=%s", "SERPAPI_INIT_UNEXPECTED")
+        logger.warning("discovery provider_init_failed code=SERPAPI_INIT_UNEXPECTED")
         return _failed_report(
             request,
             planned_queries,
@@ -393,8 +397,9 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
     for query_id, text, variant in planned_queries:
         try:
             raw_items = provider.search(text)
-        except SearchProviderError:
-            logger.warning("Discovery diagnostic=%s query_id=%s", "SERPAPI_SEARCH_FAILED", query_id)
+        except SearchProviderError as exc:
+            code = exc.code if exc.code in SAFE_PROVIDER_ERROR_CODES else "SERPAPI_SEARCH_FAILED"
+            logger.warning("discovery query_failed code=%s query_id=%s", code, query_id)
             query_executions.append(
                 QueryExecution(
                     query_id=query_id,
@@ -405,14 +410,14 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
                 )
             )
             _add_error(
-                code="SERPAPI_SEARCH_FAILED",
+                code=code,
                 message="Search provider request failed.",
-                retryable=True,
+                retryable=exc.retryable,
                 query_id=query_id,
             )
             continue
         except Exception:
-            logger.warning("Discovery diagnostic=%s query_id=%s", "SERPAPI_SEARCH_UNEXPECTED", query_id)
+            logger.warning("discovery query_failed code=SERPAPI_SEARCH_UNEXPECTED query_id=%s", query_id)
             query_executions.append(
                 QueryExecution(
                     query_id=query_id,
@@ -431,6 +436,7 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
             continue
 
         successful_query_count += 1
+        logger.info("discovery query_succeeded query_id=%s provider_results=%d", query_id, len(raw_items or []))
 
         for res_idx, item in enumerate(raw_items or [], start=1):
             raw_url = getattr(item, "url", "")
@@ -501,9 +507,11 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
     all_search_results = list(results_by_url.values())
 
     scope_to_result_ids: dict[str, list[str]] = {}
+    results_without_scope = 0
     for res_obj in all_search_results:
         scope_url = _derive_candidate_scope_url(res_obj.url)
         if not scope_url:
+            results_without_scope += 1
             continue
         bucket = scope_to_result_ids.setdefault(scope_url, [])
         if res_obj.search_result_id not in bucket:
@@ -532,6 +540,13 @@ def run_discovery(request: DiscoveryRequest) -> DiscoveryReport:
         total_query_count=len(planned_queries),
         has_errors=bool(errors),
         has_candidates=bool(candidates),
+    )
+    logger.info(
+        "discovery summary status=%s successful_queries=%d failed_queries=%d unique_results=%d "
+        "results_without_scope=%d candidate_scopes=%d rejected_scopes=%d candidates=%d errors=%d",
+        status.value, successful_query_count, len(planned_queries) - successful_query_count,
+        len(all_search_results), results_without_scope, len(scope_to_result_ids),
+        len(scope_to_result_ids) - len(candidates), len(candidates), len(errors),
     )
 
     return DiscoveryReport(
