@@ -18,6 +18,9 @@ def snapshot(html, url="https://lab.example.org/people"):
 @pytest.mark.parametrize(("html", "expected"), [
     ("<p>Contact: Alice+lab@example.org.</p>", [("Alice+lab@example.org", True)]),
     ("<p>Alice&#64;example.org</p>", [("Alice@example.org", True)]),
+    ("<p>researcher_at_example.org</p>", [("researcher@example.org", True)]),
+    ("<p>first_at_last@example.org</p>", [("first_at_last@example.org", True)]),
+    ("<p>first_at_last_at_example.org</p>", []),
     ("<p>Alice@<b>example.org</b></p>", []),
     ('<a href="mailto:Alice&#64;example.org">Email</a>', [("Alice@example.org", True)]),
     ('<a href="mailto:Other%40example.org?subject=hello">Email</a>', [("Other@example.org", False)]),
@@ -125,6 +128,20 @@ def test_membership_uses_original_bound_email(body, status):
 
 
 @pytest.mark.parametrize(("body", "status"), [
+    (card("<p>Email: Alice_at_example.org</p>"), "verified"),
+    (card("<p>Other_at_example.org</p>"), "conflict"),
+    (card("<p>Lab contact: Alice_at_example.org</p>"), "needs_confirmation"),
+    (card() + card("<p>Alice_at_example.org</p>", "Bob Park"), "conflict"),
+    (card("<p>Alice@example.org</p>") + card("<p>Alice_at_example.org</p>", "Bob Park"), "conflict"),
+    (card("<p>Alice_at_example.org; office@example.org</p>"), "unverified"),
+])
+def test_obfuscated_address_requires_unique_personal_evidence(body, status):
+    result = review(roster(body))
+    assert result.status.value == status
+    assert any("_at_" in ref.quote for ref in result.evidence) == (status == "verified")
+
+
+@pytest.mark.parametrize(("body", "status"), [
     ('<p><a href="people/alice">Details</a><b>Alice</b>&#64;<u>example.org</u></p>', "verified"),
     ('<p><b>Alice@example.org</b><a href="people/alice">Details</a></p>', "verified"),
     ('<p><a href="people/alice">Details</a><b>prefix</b><u>Alice@example.org</u></p>', "conflict"),
@@ -145,6 +162,7 @@ def test_membership_keeps_exact_matching_and_contact_attribution_at_links(body, 
 
 
 @pytest.mark.parametrize("contact", [
+    "<span>Alice_at_example.org</span>",
     "<span>Alice</span>&#64;<strong>example.org</strong>",
     '<a href="mailto:Alice@example.org">Email</a>',
 ])

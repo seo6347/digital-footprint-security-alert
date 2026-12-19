@@ -24,7 +24,7 @@ from ._provenance import using_original_tags
 # Keep token spelling. The address validator is used for syntax only.
 _LOCAL = r"\w\u0300-\u036f.!#$%&'*+/=?^{}|~\x60\-"
 _DOMAIN = r"\w\u0300-\u036f.\-"
-_ADDRESS = re.compile(rf"(?<![{_LOCAL}@])([{_LOCAL}]+@[{_DOMAIN}]+)(?![{_DOMAIN}@])")
+_ADDRESS = re.compile(rf"(?<![{_LOCAL}@])([{_LOCAL}]+(?:@|_at_)[{_DOMAIN}]+)(?![{_DOMAIN}@])")
 _LOCAL_CHAR = re.compile(rf"[{_LOCAL}@]")
 _DOMAIN_CHAR = re.compile(rf"[{_DOMAIN}@]")
 _TAG_TAIL = r"""(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>"""
@@ -52,7 +52,7 @@ def _is_address(token: str) -> bool:
 
 
 def _tokens(text: str):
-    if "@" not in text:
+    if "@" not in text and "_at_" not in text:
         return
     for match in _ADDRESS.finditer(text):
         token = match[1].rstrip(".")
@@ -62,12 +62,15 @@ def _tokens(text: str):
         if ((start > 0 and category(text[start - 1]).startswith("M"))
                 or (end < len(text) and category(text[end]).startswith("M"))):
             continue
-        if _is_address(token):
-            yield token, start, start + len(token)
+        # A literal mailbox can contain _at_ in its local part. Only decode
+        # one unambiguous separator, keeping offsets in the published text.
+        address = token if "@" in token else token.replace("_at_", "@")
+        if _is_address(address):
+            yield address, start, start + len(token)
 
 
 def contains_contact(text: str) -> bool:
-    return "@" in text or "mailto:" in text.casefold() or bool(_PHONE.search(text))
+    return "@" in text or "_at_" in text or "mailto:" in text.casefold() or bool(_PHONE.search(text))
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,7 @@ class Address:
     prefix: str = field(default="", repr=False)
     link_text: str = field(default="", repr=False)
     shared_field: bool = False
+    spelling: str = field(default="", repr=False)
 
 
 class SnapshotEvidence:
@@ -316,6 +320,7 @@ class SnapshotEvidence:
                         spans.append(part)
                     offset = end
                 addresses.append(Address(token, tuple(spans), True, prefix=" ".join((*context, text[:left])),
+                                         spelling=text[left:right],
                                          shared_field=any(part.block_id in shared_blocks for part in spans)))
             # Keep surrounding prose and explicit field labels for attribution
             # across link boundaries, without borrowing navigation labels.

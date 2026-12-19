@@ -670,7 +670,7 @@ def _representation_contact_conflict(pages, addresses):
 def _safe_exact_quote(address, names):
     if len(address.refs) == 1 and address.refs[0].attribute == "href":
         return address.refs[0].quote[7:] == address.address
-    prefix, token, suffix = "".join(ref.quote for ref in address.refs).partition(address.address)
+    prefix, token, suffix = "".join(ref.quote for ref in address.refs).partition(address.spelling or address.address)
     if not token or suffix.strip(" .;•\t\r\n)>]"):
         return False
     label = _contact_prefix(prefix)
@@ -679,7 +679,7 @@ def _safe_exact_quote(address, names):
 
 def review_membership(subject, email: SecretStr, evidence_pages: Iterable[SnapshotEvidence],
                       *, inspect=None, main_snapshot_id=None,
-                       rejected=None, destination_key=None) -> MembershipReview:
+                       rejected=None, destination_key=None, inherited_contacts=None) -> MembershipReview:
     """Return an internal decision and its proof; no responses or network calls."""
     pages = {page.snapshot.snapshot_id: page for page in evidence_pages}
     main = pages.get(main_snapshot_id)
@@ -734,7 +734,14 @@ def review_membership(subject, email: SecretStr, evidence_pages: Iterable[Snapsh
     for key, region in targets.items():
         profiles = tuple(by_origin[key])
         additional = (paired[key],) if key in paired else ()
+        inherited = {}
+        if inherited_contacts is not None:
+            for link in links:
+                if link.origin.key == key and link.reviewable_destination and not link.owner_conflict:
+                    for sid in link.inheritance_snapshots:
+                        inherited.update(inherited_contacts(pages[sid], link, laboratory_name, observed[sid]))
         local = tuple(dict.fromkeys((*contacts[key], *(item for mirror in additional for item in contacts[mirror.key]),
+                                    *inherited,
                                     *(item for link in profiles
                                                        for item in contacts[link.destination.key]))))
         exact = tuple(item for item in local if item.address == address and item.exact_eligible)
@@ -756,6 +763,7 @@ def review_membership(subject, email: SecretStr, evidence_pages: Iterable[Snapsh
             )), None)
             if not _safe_exact_quote(item, region.names):
                 continue
+            proof.extend(inherited.get(item, ()))
             if link is not None:
                 proof.extend((link.href, *link.destination.name_refs))
             for mirror in additional:

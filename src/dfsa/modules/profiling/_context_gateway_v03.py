@@ -143,7 +143,7 @@ class ContextGateway:
             return GatewayResult(diagnostics=diagnostics)
         try:
             model = os.getenv("DFSA_LLM_MODEL", "").strip() or _DEFAULT_MODEL
-            tokens = int(os.getenv("DFSA_LLM_MAX_COMPLETION_TOKENS", str(DEFAULT_TOKENS)))
+            tokens = int(os.getenv("DFSA_LLM_MAX_COMPLETION_TOKENS", "").strip() or DEFAULT_TOKENS)
             session = MindlogicSession.from_env(model=model, max_completion_tokens=tokens,
                                                 transport=self.transport)
         except ValueError:

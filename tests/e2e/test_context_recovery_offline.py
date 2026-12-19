@@ -56,9 +56,9 @@ def run_recovery(monkeypatch, routes):
     c_inputs = []
     analyze = orchestrator_v03.run_analysis
 
-    def observe(request):
+    def observe(request, *, use_llm):
         c_inputs.append(request)
-        return analyze(request)
+        return analyze(request, use_llm=use_llm)
 
     with monkeypatch.context() as patch:
         patch.setattr(orchestrator_v03, "run_analysis", observe)
@@ -308,6 +308,85 @@ def test_inherited_heading_does_not_own_a_separately_headed_sibling(monkeypatch)
     result, _, _ = run_recovery(monkeypatch, routes)
     assert "MSc in computing" in result.model_dump_json()
     assert "MSc in botany" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("case", [
+    "named", "inherited", "shared", "foreign", "different", "office", "lab", "other-title",
+    "contact-only", "footer", "conflict", "institution", "unrelated-link", "duplicate",
+    "shared-heading", "multiple", "quoted", "common",
+])
+def test_generic_contact_requires_a_profile_owner(case, monkeypatch):
+    routes = recovery_site()
+    subject = (ST5["SubjectInput"](name=SUBJECT.name, organization=SUBJECT.organization, email="team@example.org")
+               if case == "common" else SUBJECT)
+    spelling = subject.email.get_secret_value().replace("@", "_at_")
+    heading = "<h1>Alex Kim</h1>" if case == "named" else ""
+    routes[PROFILE] = (
+        f'<main>{heading}<div><div><h3>Contact</h3>'
+        f'<p><code>{spelling}</code><br>Office hours</p><hr>'
+        '<h3>Short Bio</h3><p>I am an undergraduate student at Example University.</p>'
+        '<h3>Research Interests</h3><p>distributed storage</p></div></div></main>'
+        '<footer><div><p>Contact: office_at_example.org</p></div></footer>'
+    )
+    if case == "shared":
+        routes[PEOPLE] = routes[PEOPLE].replace("Research Assistant", f'<a href="{PROFILE}">Details</a>')
+    if case == "foreign":
+        routes[PEOPLE] = routes[PEOPLE].replace("Research Assistant", spelling)
+    if case == "unrelated-link":
+        routes[PEOPLE] = routes[PEOPLE].replace(">Alex Kim</a>", ">Schedule</a> Alex Kim")
+    if case in {"lab", "office", "different", "footer"}:
+        value = {"lab": "Lab contact: " + spelling, "office": "Office: " + spelling,
+                 "different": "other_at_example.org", "footer": ""}[case]
+        routes[PROFILE] = routes[PROFILE].replace(spelling, value)
+    if case in {"footer", "duplicate"}:
+        routes[PROFILE] = routes[PROFILE].replace("office_at_example.org", spelling)
+    if case == "multiple":
+        routes[PROFILE] = routes[PROFILE].replace("<hr>", "<p>other_at_example.org</p><hr>")
+    if case == "quoted":
+        routes[PROFILE] = routes[PROFILE].replace("code>", "q>")
+    if case == "shared-heading":
+        routes[PROFILE] = routes[PROFILE].replace("<h3>Contact", '<h3 aria-label="Lab contact">Contact')
+    if case == "other-title":
+        routes[PROFILE] = "<title>Jamie Lee</title>" + routes[PROFILE]
+    if case == "contact-only":
+        routes[PROFILE] = routes[PROFILE].split("<hr>")[0] + "</div></div></main>"
+    if case == "conflict":
+        routes[PROFILE] = routes[PROFILE].replace("I am an undergraduate student at Example University.",
+                                                  "I am no longer a member.")
+    if case == "institution":
+        routes[PROFILE] = routes[PROFILE].replace("<div>", '<div aria-label="Lab contact">', 1)
+    b_calls, c_calls = [], []
+    gateway = ST5["_ST4"]["gateway"](lambda _: [], b_calls, monkeypatch)
+    ST5["web_factchat"](monkeypatch, c_calls)
+    service, wire, clock = ST5["setup"](routes, gateway=gateway)
+    started = service.start(subject, owner=OWNER, discover=False, require_public_email=True,
+                            use_analysis_llm=True).state
+    running = ST5["approve"](service, started, profiling_llm_approved=True, analysis_llm_approved=True)
+    pending = ST5["drive"](service, running, clock)
+    if case in {"named", "inherited"}:
+        assert PROFILE in wire.urls and pending.phase == "completed"
+        assert b_calls and c_calls and pending.result.analysis.personal_profile
+        assert spelling not in str(b_calls) and spelling not in str(c_calls)
+        ST5["assert_contract"](pending.result)
+        context = pending.result.context
+        assert context.membership.method == "web_exact_email" and context.ownerships
+        proof, = [item for item in context.evidence if item.quote == spelling]
+        assert proof.evidence_id in context.membership.evidence_ids
+        if case == "inherited":
+            assert any(owner.snapshot_id == proof.snapshot_id for owner in context.ownerships)
+            assert {PROFILE, "Contact", "Short Bio"} <= {
+                item.quote for item in context.evidence if item.evidence_id in context.membership.evidence_ids
+            }
+        assert routes[PROFILE][proof.start:proof.end] == spelling
+        assert "office_at_example.org" not in context.model_dump_json()
+        return
+    if pending.phase == "awaiting_member_confirmation":
+        pending = ST5["drive"](service, ST5["respond"](service, pending, "confirm"), clock)
+    result = pending.result
+    assert result.context.membership.status != "verified"
+    assert not b_calls and not c_calls
+    assert not result.context.ownerships and not result.context.claims
+    assert result.analysis is None
 
 
 @pytest.mark.parametrize("bio_heading", ["Short Bio", "Jamie Lee"])
