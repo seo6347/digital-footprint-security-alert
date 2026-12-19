@@ -24,7 +24,8 @@ def test_build_discovery_queries_uses_verified_abbreviation_and_deduplicates():
 
 
 @patch("dfsa.modules.search.runner_v3.SerpApiProvider")
-def test_discovery_adsl_host_and_distinct_lab_paths(mock_provider_cls):
+def test_discovery_adsl_host_and_distinct_lab_paths(mock_provider_cls, caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error.dfsa.discovery")
     provider = MagicMock()
     mock_provider_cls.return_value = provider
     provider.search.side_effect = [
@@ -70,6 +71,7 @@ def test_discovery_adsl_host_and_distinct_lab_paths(mock_provider_cls):
     assert "https://univ.example.org/labs/beta/" in main_urls
     assert "https://univ.example.org/labs/" not in main_urls
     assert len(report.candidates) == 3
+    assert "unique_results=7 results_without_scope=3 candidate_scopes=3 rejected_scopes=0 candidates=3" in caplog.text
 
     adsl_cand = next(c for c in report.candidates if c.main_url == "https://adsl.ssu.ac.kr/")
     assert adsl_cand.search_result_ids == ["q_1_r_1", "q_1_r_2"]
@@ -121,13 +123,13 @@ def test_discovery_not_found(mock_provider_cls):
 
 @patch("dfsa.modules.search.runner_v3.SerpApiProvider")
 def test_discovery_partial_failure_without_candidates_is_indeterminate(mock_provider_cls, caplog):
-    caplog.set_level(logging.WARNING, logger="dfsa.modules.search.runner_v3")
+    caplog.set_level(logging.WARNING, logger="uvicorn.error.dfsa.discovery")
     provider = MagicMock()
     mock_provider_cls.return_value = provider
     secret = "SECRET_API_KEY_12345"
     provider.search.side_effect = [
         [],
-        SearchProviderError("SERPAPI_ERROR", secret, retryable=True),
+        SearchProviderError(secret, secret, retryable=True),
     ]
 
     req = DiscoveryRequest(
@@ -143,13 +145,15 @@ def test_discovery_partial_failure_without_candidates_is_indeterminate(mock_prov
     assert report.outcome == Discoverability.INDETERMINATE
     assert report.candidates == []
     assert len(report.errors) == 1
+    assert report.errors[0].code == "SERPAPI_SEARCH_FAILED"
+    assert "code=SERPAPI_SEARCH_FAILED" in caplog.text
     assert secret not in report.errors[0].message
     assert secret not in caplog.text
 
 
 @patch("dfsa.modules.search.runner_v3.SerpApiProvider")
 def test_discovery_total_failure_is_indeterminate(mock_provider_cls, caplog):
-    caplog.set_level(logging.WARNING, logger="dfsa.modules.search.runner_v3")
+    caplog.set_level(logging.WARNING, logger="uvicorn.error.dfsa.discovery")
     provider = MagicMock()
     mock_provider_cls.return_value = provider
     secret = "INTERNAL_TRACEBACK_TOKEN_XYZ"
@@ -168,6 +172,7 @@ def test_discovery_total_failure_is_indeterminate(mock_provider_cls, caplog):
     assert report.outcome == Discoverability.INDETERMINATE
     assert report.candidates == []
     assert len(report.errors) == 2
+    assert "code=SERPAPI_SEARCH_UNEXPECTED" in caplog.text
     for err in report.errors:
         assert secret not in err.message
     assert secret not in caplog.text

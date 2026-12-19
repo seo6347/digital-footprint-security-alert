@@ -6,14 +6,30 @@ are handled elsewhere.
 """
 
 import json
+import logging
 import os
 from dataclasses import dataclass
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
+logger = logging.getLogger("uvicorn.error.dfsa.discovery.provider")
+
+SAFE_PROVIDER_ERROR_CODES = frozenset({
+    "SEARCH_API_KEY_MISSING",
+    "SEARCH_INVALID_CONFIG",
+    "SEARCH_QUERY_INVALID",
+    "SEARCH_AUTH_ERROR",
+    "SEARCH_LIMIT_ERROR",
+    "SEARCH_HTTP_ERROR",
+    "SEARCH_TIMEOUT",
+    "SEARCH_NETWORK_ERROR",
+    "SEARCH_INVALID_RESPONSE",
+    "SEARCH_API_ERROR",
+})
 
 
 class _RejectRedirects(HTTPRedirectHandler):
@@ -85,6 +101,7 @@ class SerpApiProvider:
         self._timeout = timeout
         self._no_cache = no_cache in {"1", "true"}
         self._opener = None if follow_redirects else build_opener(_RejectRedirects()).open
+        logger.info("discovery provider_initialized provider=serpapi no_cache=%s", self._no_cache)
 
     def search(self, query: str) -> list[ProviderResult]:
         """Run one search request and return organic results.
@@ -117,11 +134,16 @@ class SerpApiProvider:
         )
 
         try:
+            logger.info("discovery http_attempt provider=serpapi no_cache=%s", self._no_cache)
             with (self._opener or urlopen)(request, timeout=self._timeout) as response:
+                status = getattr(response, "status", None)
+                logger.info("discovery http_response provider=serpapi http_status=%s",
+                            status if type(status) is int else None)
                 raw_body = response.read()
 
         except HTTPError as exc:
             status = exc.code
+            logger.warning("discovery http_response provider=serpapi http_status=%d", status)
 
             if status in (401, 403):
                 code = "SEARCH_AUTH_ERROR"
@@ -152,8 +174,8 @@ class SerpApiProvider:
                 retryable=True,
             ) from None
 
-        except URLError as exc:
-            if isinstance(exc.reason, TimeoutError):
+        except (OSError, HTTPException) as exc:
+            if isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError):
                 code = "SEARCH_TIMEOUT"
                 message = "SerpApi request timed out."
             else:

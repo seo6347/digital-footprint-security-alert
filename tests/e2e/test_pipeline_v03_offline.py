@@ -10,6 +10,7 @@ from runpy import run_path
 from secrets import token_urlsafe
 import socket
 from threading import Barrier, local
+from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPHandler, HTTPSHandler
 from urllib.response import addinfourl
@@ -73,19 +74,21 @@ def search_wire(monkeypatch):
     monkeypatch.setenv("DFSA_SERPAPI_NO_CACHE", "0")
     requests = []
 
-    def install(*, result=None, status=200, location=None):
+    def install(*, result=None, status=200, location=None, payload=None, failure=None):
         def send(self, request):
             parts = urlsplit(request.full_url)
             requests.append((parts.hostname, parts.path, parse_qs(parts.query)))
             assert (parts.scheme, parts.hostname, parts.path) == ("https", "serpapi.com", "/search.json")
+            if failure is not None:
+                raise failure
             headers = Message()
             if location:
                 headers["Location"] = location
-            payload = {
+            body = payload if payload is not None else {
                 "search_metadata": {"status": "Success"},
                 "organic_results": [{"link": result, "position": 1}] if result else [],
             }
-            response = addinfourl(BytesIO(json.dumps(payload).encode()), headers, request.full_url, status)
+            response = addinfourl(BytesIO(json.dumps(body).encode()), headers, request.full_url, status)
             response.msg = "synthetic provider response"
             return response
 
@@ -410,6 +413,7 @@ def test_v03_render_protects_host_api_and_new_session_budget(render_config, monk
         assert client.post(path, json=body, headers={"Origin": base_url}).status_code == 503
     throttled = client.post(path, json=body, headers={"Origin": base_url})
     assert throttled.status_code == 429 and int(throttled.headers["retry-after"]) > 0
+    assert throttled.json()["detail"]["code"] == "dfsa_rate_limited"
     assert client.get("/api/v03/config").status_code == 200
     assert client.post(path, json=body, headers={"Origin": base_url}).status_code == 503
 
@@ -492,7 +496,90 @@ def test_v03_demo_never_explores_without_an_approved_search_match(
         monkeypatch.delenv("SERPAPI_API_KEY")
     response = web_client().post("/api/v03/sessions", json={"subject": subject})
     assert response.status_code == (503 if missing_search else 409)
+    assert response.json()["detail"]["code"] == ("search_unavailable" if missing_search else "demo_lab_scope_mismatch")
     assert len(search) == int(not missing_search)
+
+
+@pytest.mark.parametrize(("failure", "provider_code"), [
+    (URLError(TimeoutError("private transport detail")), "SEARCH_TIMEOUT"),
+    (URLError("private transport detail"), "SEARCH_NETWORK_ERROR"),
+])
+def test_v03_demo_logs_transport_attempt_without_http_response(
+    web_environment, search_wire, monkeypatch, caplog, failure, provider_code,
+):
+    subject = configure_approved_subject(monkeypatch, MAIN)
+    requests = search_wire(failure=failure)
+    caplog.set_level("INFO", logger="uvicorn.error.dfsa.discovery")
+
+    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "demo_search_failed"
+    assert len(requests) == 1
+    assert "http_attempt" in caplog.text and "http_response" not in caplog.text
+    assert f"code={provider_code}" in caplog.text
+    assert "private transport detail" not in caplog.text + response.text
+
+
+@pytest.mark.parametrize(("status", "payload", "config", "provider_code", "api_code"), [
+    (200, None, "true", None, "demo_lab_not_found"),
+    (200, {"error": "private response"}, "false", "SEARCH_API_ERROR", "demo_search_failed"),
+    (200, {"search_metadata": {"status": "Success"}, "organic_results": "private response"},
+     "false", "SEARCH_INVALID_RESPONSE", "demo_search_failed"),
+    (401, None, "false", "SEARCH_AUTH_ERROR", "demo_search_failed"),
+    (429, None, "false", "SEARCH_LIMIT_ERROR", "serpapi_rate_limited"),
+    (200, None, "private config", "SEARCH_INVALID_CONFIG", "demo_search_failed"),
+])
+def test_v03_demo_search_diagnostics_are_safe(
+    web_environment, search_wire, monkeypatch, caplog, status, payload, config, provider_code, api_code,
+):
+    subject = configure_approved_subject(monkeypatch, MAIN)
+    requests = search_wire(status=status, payload=payload)
+    monkeypatch.setenv("DFSA_SERPAPI_NO_CACHE", config)
+    caplog.set_level("INFO", logger="uvicorn.error.dfsa.discovery")
+    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == api_code
+    assert "query_count=1" in caplog.text
+    if config == "private config":
+        assert requests == []
+        assert "http_attempt" not in caplog.text and "provider_initialized" not in caplog.text
+    else:
+        assert len(requests) == 1
+        assert requests[0][2].get("no_cache") == (["true"] if config == "true" else None)
+        for event in ("provider_initialized", "http_attempt"):
+            assert f"{event} provider=serpapi no_cache={config == 'true'}" in caplog.text
+        assert f"http_status={status}" in caplog.text
+    if provider_code:
+        assert f"code={provider_code}" in caplog.text
+    else:
+        assert "provider_results=0" in caplog.text
+        assert "unique_results=0" in caplog.text
+    assert "scope_matches=0 selectable_scope_matches=0" in caplog.text
+    for private in (SERPAPI_KEY, subject["name"], subject["organization"], EMAIL, MAIN, "private response",
+                    "private config", "https://serpapi.com", "api_key="):
+        assert private not in response.text + caplog.text
+
+
+def test_v03_demo_search_rejects_multiple_matching_candidates(web_environment, search_wire, monkeypatch):
+    from dfsa.modules.search.runner_v3 import run_discovery
+    from dfsa.service import orchestrator_v03
+
+    root = f"https://{urlsplit(MAIN).hostname}/"
+    subject = configure_approved_subject(monkeypatch, root)
+    search_wire(result=root + "people")
+
+    def discover(request):
+        report = run_discovery(request)
+        report.candidates.append(report.candidates[0].model_copy(update={"candidate_id": "another_candidate"}))
+        return report
+
+    monkeypatch.setattr(orchestrator_v03, "run_discovery", discover)
+    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "demo_lab_ambiguous"
 
 
 @pytest.mark.parametrize(("demo", "action", "deployed"), [

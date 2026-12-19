@@ -5,6 +5,7 @@ from base64 import b64encode
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+import logging
 from math import ceil
 import os
 from pathlib import Path
@@ -19,7 +20,8 @@ from pydantic import TypeAdapter
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from dfsa.contracts.v03 import (
-    ApprovalInput, ConfirmationResponse, DirectURLApproval, SearchCandidateApproval, SessionPhase, SubjectInput,
+    ApprovalInput, ConfirmationResponse, DirectURLApproval, DiscoveryStatus, SearchCandidateApproval,
+    SessionPhase, SubjectInput,
 )
 from dfsa.contracts.v03.common import ContractModel, Count
 from dfsa.contracts.v03.discovery import scope_contains
@@ -30,6 +32,7 @@ _DEFAULT_SCOPE = "https://adsl.ssu.ac.kr/"
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _START_LIMIT = 5
 _START_WINDOW = 60
+logger = logging.getLogger("uvicorn.error.dfsa.discovery.api")
 
 
 def _deployment_boundary() -> tuple[list[str], bytes | None]:
@@ -164,6 +167,10 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app):
+        render_commit = os.getenv("RENDER_GIT_COMMIT", "")
+        if re.fullmatch(r"[a-f0-9]{40}", render_commit):
+            logger.info("discovery deployment render_git_commit=%s", render_commit)
+
         async def expire_sessions():
             while True:
                 await asyncio.sleep(60)
@@ -199,8 +206,10 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
                         start_attempts.popleft()
                     if len(start_attempts) >= _START_LIMIT:
                         retry_after = ceil(start_attempts[0] + _START_WINDOW - now)
+                        logger.warning("discovery start_rejected code=dfsa_rate_limited retry_after=%d", retry_after)
                         response = JSONResponse(
-                            {"detail": {"message": "요청이 많습니다. 잠시 뒤 새 분석을 시작해 주세요."}},
+                            {"detail": {"code": "dfsa_rate_limited",
+                                        "message": "분석 시작 요청이 많습니다. 잠시 뒤 다시 시도해 주세요."}},
                             status_code=429, headers={"Retry-After": str(retry_after)},
                         )
                     else:
@@ -242,6 +251,7 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             if scope is None:
                 raise SessionError(403, "demo_scope_denied", "사전에 승인된 대상 정보만 분석할 수 있습니다.")
         if (settings.demo or body.search_approved) and not settings.search_ready:
+            logger.warning("discovery start_rejected code=SEARCH_API_KEY_MISSING")
             raise SessionError(503, "search_unavailable", "서버의 검색 서비스 설정을 확인해 주세요.")
         try:
             owner = _owner(request)
@@ -256,13 +266,35 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             use_analysis_llm=settings.analysis_ready,
         )
         if settings.demo:
-            candidates = [
-                candidate for candidate in view.state.discoverability.candidates
-                if candidate.candidate_id in view.selectable_candidate_ids and _same_scope(scope, candidate.main_url)
+            discovery = view.state.discoverability
+            scope_matches = [
+                candidate for candidate in discovery.candidates if _same_scope(scope, candidate.main_url)
             ]
+            candidates = [
+                candidate for candidate in scope_matches if candidate.candidate_id in view.selectable_candidate_ids
+            ]
+            logger.info(
+                "discovery demo_scope_check status=%s candidates=%d selectable_candidates=%d "
+                "scope_matches=%d selectable_scope_matches=%d",
+                discovery.status.value, len(discovery.candidates), len(view.selectable_candidate_ids),
+                len(scope_matches), len(candidates),
+            )
             if len(candidates) != 1:
                 service.cancel(view.state.request_id, owner=owner, revision=view.state.revision)
-                raise SessionError(409, "demo_lab_unresolved", "검색에서 승인된 연구실을 확인하지 못해 탐색을 시작하지 않았습니다.")
+                if len(candidates) > 1:
+                    code, message = "demo_lab_ambiguous", "승인 범위와 일치하는 연구실 후보가 여러 개입니다."
+                elif any(error.code == "SEARCH_LIMIT_ERROR" for error in discovery.errors):
+                    code, message = "serpapi_rate_limited", "검색 서비스의 요청 한도에 도달했습니다."
+                elif discovery.status == DiscoveryStatus.FAILED or any(
+                    query.status == "failed" for query in discovery.queries
+                ):
+                    code, message = "demo_search_failed", "검색 서비스 호출을 완료하지 못했습니다."
+                elif discovery.candidates:
+                    code, message = "demo_lab_scope_mismatch", "검색 후보 중 승인된 탐색 범위로 선택할 수 있는 연구실이 없습니다."
+                else:
+                    code, message = "demo_lab_not_found", "검색에서 연구실 후보를 찾지 못했습니다."
+                logger.warning("discovery demo_start_rejected code=%s", code)
+                raise SessionError(409, code, message)
             view = service.approve(
                 view.state.request_id,
                 SearchCandidateApproval(origin="search_candidate", candidate_id=candidates[0].candidate_id,
