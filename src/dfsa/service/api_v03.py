@@ -4,7 +4,7 @@ import asyncio
 from base64 import b64encode
 from collections import deque
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import logging
 from math import ceil
 import os
@@ -13,10 +13,10 @@ import re
 from secrets import compare_digest, token_urlsafe
 from time import monotonic
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import TypeAdapter
+from pydantic import Field, StrictBool, TypeAdapter
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from dfsa.contracts.v03 import (
@@ -25,6 +25,7 @@ from dfsa.contracts.v03 import (
 )
 from dfsa.contracts.v03.common import ContractModel, Count
 from dfsa.contracts.v03.discovery import scope_contains
+from dfsa.service.email_verification import EmailVerification
 from dfsa.service.orchestrator_v03 import OrchestratorV03, SessionError, SessionView
 
 _COOKIE = "dfsa_v03_owner"
@@ -60,63 +61,46 @@ def _deployment_boundary() -> tuple[list[str], bytes | None]:
     return hosts, b64encode(f"dfsa:{password}".encode("ascii"))
 
 
-class DemoTarget(ContractModel):
-    subject: SubjectInput
-    scope_url: str
-
-
-def _identity(subject: SubjectInput) -> tuple[str, str, str]:
-    return subject.name, subject.organization, subject.email.get_secret_value()
-
-
 def _same_scope(first: str, second: str) -> bool:
     return scope_contains(first, second) and scope_contains(second, first)
 
 
 @dataclass(frozen=True)
 class Settings:
-    demo: bool
-    live: bool
     search_ready: bool
     profiling_ready: bool
     analysis_ready: bool
     scopes: tuple[str, ...]
-    targets: dict[tuple[str, str, str], str] = field(repr=False)
 
     @classmethod
     def from_env(cls):
-        legacy_mode = os.getenv("DFSA_DEMO_MODE", "").strip()
-        advanced = os.getenv("DFSA_V03_LIVE_ENABLED") == "1"
-        configured_targets = os.getenv("DFSA_DEMO_TARGETS", "").strip()
-        use_approved_targets = legacy_mode == "1" or (not legacy_mode and not advanced and bool(configured_targets))
-        targets = {}
-        if use_approved_targets:
-            try:
-                approved = TypeAdapter(list[DemoTarget]).validate_json(configured_targets or "[]")
-                for target in approved:
-                    scope = DirectURLApproval(origin="direct_url", scope_url=target.scope_url).scope_url
-                    identity = _identity(target.subject)
-                    if identity in targets:
-                        raise ValueError("Duplicate demo target")
-                    targets[identity] = scope
-                if not targets and legacy_mode == "1":
-                    raise ValueError("Missing demo targets")
-            except ValueError:
-                raise RuntimeError("DFSA_DEMO_TARGETS must contain unique approved subjects and valid HTTPS scopes.") from None
-        demo = bool(targets)
-        scopes = tuple(dict.fromkeys(targets.values())) if demo else (_DEFAULT_SCOPE,)
+        raw = os.getenv("DFSA_APPROVED_SCOPES", "").strip()
+        try:
+            urls = TypeAdapter(list[str]).validate_json(raw) if raw else [_DEFAULT_SCOPE]
+            scopes = []
+            for url in urls:
+                scope = DirectURLApproval(origin="direct_url", scope_url=url).scope_url
+                if not any(_same_scope(scope, previous) for previous in scopes):
+                    scopes.append(scope)
+            if not scopes:
+                raise ValueError
+        except ValueError:
+            raise RuntimeError("DFSA_APPROVED_SCOPES requires reviewed HTTPS laboratory URLs.") from None
         return cls(
-            demo, demo or advanced,
             bool(os.getenv("SERPAPI_API_KEY", "").strip()),
             bool(os.getenv("DFSA_LLM_API_KEY", "").strip()),
             bool(os.getenv("DFSA_C_FACTCHAT_API_KEY", "").strip()),
-            scopes, targets,
+            tuple(scopes),
         )
 
 
 class StartInput(ContractModel):
     subject: SubjectInput
-    search_approved: bool = False
+    consent: StrictBool
+
+
+class VerifyInput(StartInput):
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False, exclude=True)
 
 
 class RevisionInput(ContractModel):
@@ -136,6 +120,24 @@ def _owner(request: Request) -> str:
     return owner
 
 
+def _diagnostic(discovery, candidates):
+    if discovery.status == DiscoveryStatus.NOT_RUN:
+        return "search_unavailable", "서버의 검색 서비스 설정을 확인해 주세요."
+    if len(candidates) > 1:
+        code, message = "demo_lab_ambiguous", "승인 범위와 일치하는 연구실 후보가 여러 개입니다."
+    elif any(error.code == "SEARCH_LIMIT_ERROR" for error in discovery.errors):
+        code, message = "serpapi_rate_limited", "검색 서비스의 요청 한도에 도달했습니다."
+    elif discovery.status == DiscoveryStatus.FAILED or any(
+        query.status == "failed" for query in discovery.queries
+    ):
+        code, message = "demo_search_failed", "검색 서비스 호출을 완료하지 못했습니다."
+    elif discovery.candidates:
+        code, message = "demo_lab_scope_mismatch", "검색 후보 중 승인된 탐색 범위로 선택할 수 있는 연구실이 없습니다."
+    else:
+        code, message = "demo_lab_not_found", "검색에서 연구실 후보를 찾지 못했습니다."
+    return code, message
+
+
 def _view(view: SessionView, settings: Settings) -> dict:
     state = view.state
     data = {
@@ -148,7 +150,9 @@ def _view(view: SessionView, settings: Settings) -> dict:
             for candidate in state.discoverability.candidates if candidate.candidate_id in view.selectable_candidate_ids
             for scope in settings.scopes if _same_scope(scope, candidate.main_url)
         ]
-        data["direct_scopes"] = settings.scopes
+        data["direct_scopes"] = () if data["candidates"] else settings.scopes
+        code, message = _diagnostic(state.discoverability, data["candidates"])
+        data["diagnostic"] = {"code": code, "message": message}
     if state.confirmation is not None:
         data["confirmation"] = state.confirmation.model_dump(mode="json")
     if state.result is not None:
@@ -159,6 +163,7 @@ def _view(view: SessionView, settings: Settings) -> dict:
 def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
     allowed_hosts, deployment_token = _deployment_boundary()
     settings = Settings.from_env()
+    email = EmailVerification.from_env()
     if service is None:
         try:
             service = OrchestratorV03(approved_scopes=settings.scopes)
@@ -175,6 +180,8 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             while True:
                 await asyncio.sleep(60)
                 await asyncio.to_thread(service.expire_due)
+                if email:
+                    email.expire_due()
 
         task = asyncio.create_task(expire_sessions())
         try:
@@ -234,75 +241,78 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
     @app.get("/api/v03/config")
     def config():
         return {
-            "mode": "demo" if settings.demo else "normal" if settings.live else "disabled",
-            "ready": settings.live and (not settings.demo or settings.search_ready),
+            "mode": "email" if email else "disabled",
+            "ready": email is not None,
             "search_available": settings.search_ready,
             "profiling_llm_available": settings.profiling_ready,
             "analysis_llm_available": settings.analysis_ready,
         }
 
-    @app.post("/api/v03/sessions")
-    def start(body: StartInput, request: Request, response: Response):
-        scope = None
-        if not settings.live:
-            raise SessionError(503, "live_disabled", "이 서버에서는 실제 분석이 꺼져 있습니다.")
-        if settings.demo:
-            scope = settings.targets.get(_identity(body.subject))
-            if scope is None:
-                raise SessionError(403, "demo_scope_denied", "사전에 승인된 대상 정보만 분석할 수 있습니다.")
-        if (settings.demo or body.search_approved) and not settings.search_ready:
-            logger.warning("discovery start_rejected code=SEARCH_API_KEY_MISSING")
-            raise SessionError(503, "search_unavailable", "서버의 검색 서비스 설정을 확인해 주세요.")
+    def require_consent(body):
+        if not email:
+            raise SessionError(503, "mail_unavailable", "서버의 이메일 인증 설정을 확인해 주세요.")
+        if not body.consent:
+            raise SessionError(403, "consent_required", "본인 분석 및 외부 전송 동의가 필요합니다.")
+
+    @app.post("/api/v03/email/send")
+    def send(body: StartInput, request: Request):
+        require_consent(body)
         try:
             owner = _owner(request)
         except SessionError:
             owner = token_urlsafe(32)
-            response.set_cookie(
-                _COOKIE, owner, httponly=True, samesite="strict",
-                secure=deployment_token is not None or request.url.scheme == "https",
-            )
-        view = service.start(
-            body.subject, owner=owner, discover=settings.demo or body.search_approved,
-            use_analysis_llm=settings.analysis_ready,
+        try:
+            email.send(owner, body.subject)
+            response = JSONResponse({"expires_in": 300, "resend_after": 60})
+        except SessionError as error:
+            # Bind even a failed delivery to the same browser's attempt budget.
+            response = JSONResponse({"detail": {"code": error.code, "message": error.message}},
+                                    status_code=error.status_code)
+        response.set_cookie(
+            _COOKIE, owner, httponly=True, samesite="strict",
+            secure=deployment_token is not None or request.url.scheme == "https",
         )
-        if settings.demo:
-            discovery = view.state.discoverability
-            scope_matches = [
-                candidate for candidate in discovery.candidates if _same_scope(scope, candidate.main_url)
-            ]
-            candidates = [
-                candidate for candidate in scope_matches if candidate.candidate_id in view.selectable_candidate_ids
-            ]
-            logger.info(
-                "discovery demo_scope_check status=%s candidates=%d selectable_candidates=%d "
-                "scope_matches=%d selectable_scope_matches=%d",
-                discovery.status.value, len(discovery.candidates), len(view.selectable_candidate_ids),
-                len(scope_matches), len(candidates),
-            )
-            if len(candidates) != 1:
-                service.cancel(view.state.request_id, owner=owner, revision=view.state.revision)
-                if len(candidates) > 1:
-                    code, message = "demo_lab_ambiguous", "승인 범위와 일치하는 연구실 후보가 여러 개입니다."
-                elif any(error.code == "SEARCH_LIMIT_ERROR" for error in discovery.errors):
-                    code, message = "serpapi_rate_limited", "검색 서비스의 요청 한도에 도달했습니다."
-                elif discovery.status == DiscoveryStatus.FAILED or any(
-                    query.status == "failed" for query in discovery.queries
-                ):
-                    code, message = "demo_search_failed", "검색 서비스 호출을 완료하지 못했습니다."
-                elif discovery.candidates:
-                    code, message = "demo_lab_scope_mismatch", "검색 후보 중 승인된 탐색 범위로 선택할 수 있는 연구실이 없습니다."
-                else:
-                    code, message = "demo_lab_not_found", "검색에서 연구실 후보를 찾지 못했습니다."
-                logger.warning("discovery demo_start_rejected code=%s", code)
-                raise SessionError(409, code, message)
-            view = service.approve(
-                view.state.request_id,
-                SearchCandidateApproval(origin="search_candidate", candidate_id=candidates[0].candidate_id,
-                                        scope_url=scope),
-                owner=owner, revision=view.state.revision,
-                profiling_llm_approved=settings.profiling_ready, analysis_llm_approved=settings.analysis_ready,
-            )
-        return _view(view, settings)
+        return response
+
+    @app.post("/api/v03/email/verify")
+    def verify(body: VerifyInput, request: Request):
+        require_consent(body)
+        email.verify(_owner(request), body.subject, body.code)
+        return {"verified": True, "expires_in": 600}
+
+    @app.post("/api/v03/sessions")
+    def start(body: StartInput, request: Request):
+        require_consent(body)
+        owner = request.cookies.get(_COOKIE, "")
+        email.consume(owner, body.subject)
+        if not settings.search_ready:
+            logger.warning("discovery start_rejected code=SEARCH_API_KEY_MISSING")
+        view = service.start(
+            body.subject, owner=owner, discover=settings.search_ready,
+            use_analysis_llm=settings.analysis_ready, require_public_email=True,
+        )
+        discovery = view.state.discoverability
+        matches = [(candidate, scope) for candidate in discovery.candidates for scope in settings.scopes
+                   if _same_scope(scope, candidate.main_url)]
+        candidates = [(c, s) for c, s in matches if c.candidate_id in view.selectable_candidate_ids]
+        logger.info(
+            "discovery demo_scope_check status=%s candidates=%d selectable_candidates=%d "
+            "scope_matches=%d selectable_scope_matches=%d",
+            discovery.status.value, len(discovery.candidates), len(view.selectable_candidate_ids),
+            len(matches), len(candidates),
+        )
+        if len(candidates) != 1:
+            code, _ = _diagnostic(discovery, candidates)
+            logger.warning("discovery demo_start_rejected code=%s", code)
+            return _view(view, settings)
+        candidate, scope = candidates[0]
+        return _view(service.approve(
+            view.state.request_id,
+            SearchCandidateApproval(origin="search_candidate", candidate_id=candidate.candidate_id,
+                                    scope_url=scope),
+            owner=owner, revision=view.state.revision,
+            profiling_llm_approved=settings.profiling_ready, analysis_llm_approved=settings.analysis_ready,
+        ), settings)
 
     @app.get("/api/v03/sessions/{request_id}")
     def state(request_id: str, request: Request):
@@ -310,8 +320,14 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
 
     @app.post("/api/v03/sessions/{request_id}/approve")
     def approve(request_id: str, body: ApproveInput, request: Request):
-        if settings.demo:
-            raise SessionError(403, "server_approval_only", "승인된 탐색 범위는 서버에서 관리합니다.")
+        view = service.get_state(request_id, owner=_owner(request))
+        offered = _view(view, settings)
+        if body.approval.origin == "direct_url":
+            allowed = body.approval.scope_url in offered.get("direct_scopes", ())
+        else:
+            allowed = body.approval.model_dump(mode="json") in offered.get("candidates", ())
+        if not allowed:
+            raise SessionError(403, "scope_denied", "서버가 제시한 연구실만 선택할 수 있습니다.")
         return _view(service.approve(
             request_id, body.approval, owner=_owner(request), revision=body.revision,
             profiling_llm_approved=body.profiling_llm_approved and settings.profiling_ready,

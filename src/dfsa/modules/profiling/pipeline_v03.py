@@ -76,7 +76,8 @@ class ProfilingState:
 
     def __init__(self, subject_input: SubjectInput, subject: SubjectRef, approval: LaboratoryApproval, *,
                  exploration: ExplorationSession, gateway: ContextGateway | None = None,
-                 organization_only_on_reject: bool = False):
+                 organization_only_on_reject: bool = False, require_public_email: bool = False):
+        self._require_public_email = require_public_email
         self._subject = SubjectRef.model_validate(subject)
         self._approval = LaboratoryApproval.model_validate(approval)
         if (subject_input.name, subject_input.organization) != (self._subject.name, self._subject.organization):
@@ -294,6 +295,12 @@ class ProfilingState:
                     membership = self._membership(MembershipStatus.VERIFIED, MembershipMethod.USER_CONFIRMED,
                                                   "user_confirmed", records)
                     accepted = _Accepted(publication, key, membership, records)
+                # Keep the accepted evidence for resume, but never grant ownership
+                # solely on a click. Re-evaluate the unique public match on every pass.
+                if self._require_public_email and selected is None:
+                    limited = replace(review, status=MembershipStatus.UNVERIFIED, reason="public_email_required",
+                                      evidence=(), offer_candidates=())
+                    return _Decision(limited, None, None, (), accepted)
                 kept = tuple(dict.fromkeys((*confirmed, *(candidate.evidence if candidate.exact else ()))))
                 return _Decision(replace(review, status=MembershipStatus.VERIFIED, reason="user_confirmed"),
                                  candidate, MembershipMethod.USER_CONFIRMED, kept, accepted)
@@ -456,6 +463,8 @@ def _context_input(state):
 def _enrich(state, request, base, *, use_gateway=False):
     if base.candidate_offer is not None:
         return base, request
+    if state._require_public_email and base.context.membership.status != MembershipStatus.VERIFIED:
+        return base, request
     pages, owned, prepared = _context_input(state)
     if use_gateway and state._gateway is not None and state._gateway_result is None:
         try:
@@ -470,6 +479,8 @@ def _enrich(state, request, base, *, use_gateway=False):
         request = state.request()
         base = _resolve_membership(request, state)
         if base.candidate_offer is not None:
+            return base, request
+        if state._require_public_email and base.context.membership.status != MembershipStatus.VERIFIED:
             return base, request
         pages, owned, prepared = _context_input(state)
     gateway = state._gateway_result if use_gateway and state._gateway_result is not None else GatewayResult()

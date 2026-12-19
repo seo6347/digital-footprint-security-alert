@@ -1123,7 +1123,12 @@
 				gap: 6px;
 			}
 		}
-	</style>
+	    #consentRow { flex-direction:row; gap:10px; line-height:1.6; margin:16px 0 }
+        #verifyCode { width:auto; flex-shrink:0 }
+        #codeRow { margin-top:16px }
+        #otpTimer { min-height:1.5em; margin:10px 0 }
+        #subjectForm button:disabled { opacity:.55; cursor:not-allowed }
+    </style>
 </head>
 
 <body>
@@ -1201,11 +1206,19 @@
 						<input id="email" name="email" type="email" required="" maxlength="254" autocomplete="email"
 							placeholder="gildong@example.com">
 					</div>
-					<p class="form-help">이메일은 형식만 확인하며 실제 소유 여부는 인증하지 않습니다.</p>
-					<label class="check hidden" id="consentRow">
-						<input type="checkbox" id="subjectConsent">
-						<span>본인 또는 검사에 동의한 대상의 정보만 입력합니다.</span>
+					<label class="check" id="consentRow">
+						<input type="checkbox" id="subjectConsent" required>
+						<span>본인 정보만 분석합니다. 이메일 주소와 인증번호를 EmailJS와 Gmail에 전송하는 데 동의합니다. 이름·학교를 이용한 외부 검색, 승인된 연구실 탐색과 공개 자료 발췌·검증된 사실의 외부 AI 서비스 전송에도 동의합니다.</span>
 					</label>
+					<button class="btn" type="button" id="sendCode" disabled>이메일 인증번호 발송</button>
+					<div class="field hidden" id="codeRow">
+						<label for="otp">인증번호 6자리</label>
+						<div class="email-row">
+							<input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+							<button class="btn" type="button" id="verifyCode">인증 확인</button>
+						</div>
+					</div>
+					<p class="form-help" id="otpTimer" role="status"></p>
 					<button class="btn" type="submit" disabled>분석 시작 →</button>
 					<p class="form-help" id="formNotice" role="status"></p>
 					<p class="form-help" id="formError" role="alert"></p>

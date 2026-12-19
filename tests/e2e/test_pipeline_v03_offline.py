@@ -307,7 +307,8 @@ def test_independent_hybrid_approval_survives_confirmation(
 
 @pytest.fixture
 def web_environment(monkeypatch):
-    for key in ("DFSA_DEMO_MODE", "DFSA_DEMO_TARGETS", "DFSA_V03_LIVE_ENABLED",
+    for key in ("DFSA_EMAILJS_PUBLIC_KEY", "DFSA_EMAILJS_PRIVATE_KEY", "DFSA_OTP_SECRET", "DFSA_APPROVED_SCOPES",
+                "DFSA_DEMO_MODE", "DFSA_DEMO_TARGETS", "DFSA_V03_LIVE_ENABLED",
                 "SERPAPI_API_KEY", "DFSA_LLM_API_KEY", "DFSA_C_FACTCHAT_API_KEY",
                 "RENDER", "RENDER_EXTERNAL_HOSTNAME", "DFSA_ALLOWED_HOSTS", "DFSA_DEPLOYMENT_PASSWORD"):
         monkeypatch.delenv(key, raising=False)
@@ -331,10 +332,107 @@ def render_config(monkeypatch, web_environment):
     return "https://dfsa.example.onrender.com", ("dfsa", password)
 
 
-def configure_approved_subject(monkeypatch, scope):
+def configure_mail(monkeypatch):
+    from dfsa.service import email_verification
+    monkeypatch.setenv("DFSA_EMAILJS_PUBLIC_KEY", "synthetic")
+    monkeypatch.setenv("DFSA_EMAILJS_PRIVATE_KEY", "synthetic-private")
+    monkeypatch.setenv("DFSA_OTP_SECRET", token_urlsafe(32))
+    monkeypatch.setattr(email_verification, "emailjs_sender", lambda *_: lambda address, code: None)
+    monkeypatch.setattr(email_verification, "randbelow", lambda _: 42)
+
+
+def authenticate(client, subject):
+    body = {"subject": subject, "consent": True}
+    sent = client.post("/api/v03/email/send", json=body)
+    assert sent.status_code == 200 and "httponly" in sent.headers["set-cookie"].lower()
+    assert client.post("/api/v03/email/verify", json={**body, "code": "000042"}).status_code == 200
+    return sent
+
+
+def verified_start(client, subject):
+    authenticate(client, subject)
+    return client.post("/api/v03/sessions", json={"subject": subject, "consent": True})
+
+
+def configure_web_scope(monkeypatch, scope):
     subject = {**SUBJECT.model_dump(), "email": EMAIL}
-    monkeypatch.setenv("DFSA_DEMO_TARGETS", json.dumps([{"subject": subject, "scope_url": scope}]))
+    monkeypatch.setenv("DFSA_APPROVED_SCOPES", json.dumps([scope]))
+    configure_mail(monkeypatch)
     return subject
+
+
+def test_owner_subject_consent_and_one_time_grant(web_environment, monkeypatch, caplog):
+    configure_mail(monkeypatch)
+    body = {"subject": {**SUBJECT.model_dump(), "email": EMAIL}, "consent": True}
+    send, verify, start = "/api/v03/email/send", "/api/v03/email/verify", "/api/v03/sessions"
+    for key in ("DFSA_DEMO_MODE", "DFSA_DEMO_TARGETS", "DFSA_V03_LIVE_ENABLED"):
+        monkeypatch.setenv(key, "1")
+    a, b = web_client(), web_client()
+    assert a.post(start, json=body).status_code == 403
+    assert a.post(start, json={**body, "search_approved": False}).status_code == 422
+    assert a.post(send, json={**body, "consent": False}).status_code == 403
+    sent = a.post(send, json=body)
+    assert sent.status_code == 200
+    address, code = EMAIL, "000042"
+    payload = {**body, "code": code}
+    assert b.post(verify, json=payload).status_code == 404
+    assert a.post(start, json=body).status_code == 403
+    checked = a.post(verify, json=payload)
+    assert checked.status_code == 200
+    assert a.post(verify, json=payload).status_code == 403
+    assert b.post(start, json=body).status_code == 403
+    for field, value in (("email", "other@example.org"), ("name", "Taylor"), ("organization", "Other")):
+        assert a.post(start, json={**body, "subject": {**body["subject"], field: value}}).status_code == 403
+    assert a.post(start, json={**body, "consent": False}).status_code == 403
+    started = a.post(start, json=body)
+    assert started.status_code == 200
+    assert a.post(start, json=body).status_code == 403
+    assert b.get(start + "/" + started.json()["request_id"]).status_code == 404
+    for secret in (address, code):
+        assert secret not in sent.text + checked.text + caplog.text
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+def test_recover_search_failure_only_with_offered_scope(web_environment, monkeypatch, search_wire, status):
+    subject = configure_web_scope(monkeypatch, MAIN)
+    requests = search_wire(status=status)
+    service, wire, clock = setup()
+    client = web_client(service)
+    pending = verified_start(client, subject).json()
+    assert pending["direct_scopes"] == [MAIN] and not wire.urls
+    path = f'/api/v03/sessions/{pending["request_id"]}/approve'
+    def choose(url):
+        return client.post(path, json={"revision": pending["revision"],
+                                      "approval": {"origin": "direct_url", "scope_url": url}})
+    assert choose("https://other.example.org/").status_code == 403 and not wire.urls
+    current = choose(MAIN).json()
+    final = DFSAResult.model_validate(drive_web(client, current, clock)["result"])
+    assert final.approval.origin == "direct_url" and not final.affiliated_laboratory_discovered
+    assert final.context.membership.method == "web_exact_email"
+    assert len(requests) == 1 and wire.urls
+
+
+@pytest.mark.parametrize("foreign_owner", [False, True])
+def test_web_conflict_never_calls_gateways(web_environment, monkeypatch, foreign_owner):
+    subject = configure_web_scope(monkeypatch, MAIN)
+    routes = _ST4["site"](address="other@example.org")
+    if foreign_owner:
+        routes[PEOPLE] += f'<section><h2>Jamie Lee</h2><a href="mailto:{EMAIL}">Email</a></section>'
+    b_calls, c_calls = [], []
+    gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
+    web_factchat(monkeypatch, c_calls)
+    service, _, clock = setup(routes, gateway=gateway)
+    client = web_client(service)
+    pending = verified_start(client, subject).json()
+    path = f'/api/v03/sessions/{pending["request_id"]}/approve'
+    running = client.post(path, json={
+        "revision": pending["revision"], "approval": {"origin": "direct_url", "scope_url": MAIN},
+        "profiling_llm_approved": True, "analysis_llm_approved": True,
+    }).json()
+    result = DFSAResult.model_validate(drive_web(client, running, clock)["result"])
+    assert result.context.membership.status != "verified"
+    assert not result.context.ownerships and not result.context.claims
+    assert not b_calls and not c_calls and result.analysis is None
 
 
 def drive_web(client, session, clock):
@@ -363,7 +461,7 @@ def test_v03_web_requires_operator_configuration_and_hides_local_files(web_envir
     assert client.get("/.env").status_code == 404
     assert client.get("/api/v03/config", headers={"Host": "external.example.org"}).status_code == 400
     subject = {**SUBJECT.model_dump(), "email": EMAIL}
-    result = client.post("/api/v03/sessions", json={"subject": subject, "search_approved": True})
+    result = client.post("/api/v03/sessions", json={"subject": subject, "consent": True})
     assert result.status_code == 503
     assert result.headers["cache-control"] == "no-store"
     invalid = client.post("/api/v03/sessions", json={"subject": subject, "demo": True})
@@ -405,7 +503,7 @@ def test_v03_render_protects_host_api_and_new_session_budget(render_config, monk
         assert auth[1] not in response.text and SERPAPI_KEY not in response.text
         assert response.status_code == (404 if path == "/.env" else 200)
 
-    body = {"subject": {**SUBJECT.model_dump(), "email": EMAIL}}
+    body = {"consent": True, "subject": {**SUBJECT.model_dump(), "email": EMAIL}}
     path = "/api/v03/sessions"
     denied = client.post(path, json=body, headers={"Origin": "https://other.example.org"})
     assert denied.status_code == 403 and EMAIL not in denied.text
@@ -438,7 +536,7 @@ def test_v03_demo_http_uses_approved_search_and_preserves_fallback(
     web_environment, search_wire, monkeypatch, hybrid, legacy_flag,
 ):
     root = f"https://{urlsplit(MAIN).hostname}/"
-    subject = configure_approved_subject(monkeypatch, root)
+    subject = configure_web_scope(monkeypatch, root)
     if legacy_flag:
         monkeypatch.setenv("DFSA_DEMO_MODE", "1")
     search = search_wire(result=root + "people")
@@ -449,11 +547,10 @@ def test_v03_demo_http_uses_approved_search_and_preserves_fallback(
     routes = {url.replace(MAIN, root, 1): html for url, html in _ST4["site"]().items()}
     service, wire, clock = setup(routes, scope=root, gateway=gateway)
     client = web_client(service)
-    denied = client.post("/api/v03/sessions", json={"subject": {**subject, "email": "other@example.org"}})
+    denied = client.post("/api/v03/sessions", json={"consent": True, "subject": {**subject, "email": "other@example.org"}})
     assert denied.status_code == 403 and not search and not wire.urls
-    started = client.post("/api/v03/sessions", json={"subject": subject})
+    started = verified_start(client, subject)
     assert started.status_code == 200 and len(search) == 1 and not wire.urls
-    assert "httponly" in started.headers["set-cookie"].lower()
     path = f'/api/v03/sessions/{started.json()["request_id"]}'
     assert web_client(service).get(path).status_code == 404
     assert client.post(path + "/approve", json={"revision": 1, "approval": {
@@ -472,9 +569,9 @@ def test_v03_demo_http_uses_approved_search_and_preserves_fallback(
     assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness) == hybrid
 
 
-@pytest.mark.parametrize(("legacy_mode", "advanced", "expected"), [("0", False, "disabled"), ("", True, "normal")])
-def test_v03_web_retains_server_mode_overrides(web_environment, monkeypatch, legacy_mode, advanced, expected):
-    configure_approved_subject(monkeypatch, MAIN)
+@pytest.mark.parametrize(("legacy_mode", "advanced", "expected"), [("0", False, "email"), ("", True, "email"), ("1", True, "email")])
+def test_v03_web_ignores_legacy_mode_overrides(web_environment, monkeypatch, legacy_mode, advanced, expected):
+    configure_web_scope(monkeypatch, MAIN)
     monkeypatch.setenv("DFSA_DEMO_MODE", legacy_mode)
     if advanced:
         monkeypatch.setenv("DFSA_V03_LIVE_ENABLED", "1")
@@ -485,7 +582,7 @@ def test_v03_web_retains_server_mode_overrides(web_environment, monkeypatch, leg
 def test_v03_demo_never_explores_without_an_approved_search_match(
     web_environment, search_wire, monkeypatch, missing_search,
 ):
-    subject = configure_approved_subject(monkeypatch, MAIN)
+    subject = configure_web_scope(monkeypatch, MAIN)
     other_scope = "https://otherlab.example.org/"
     monkeypatch.setenv("DFSA_DEMO_TARGETS", json.dumps([
         {"subject": subject, "scope_url": MAIN},
@@ -494,9 +591,9 @@ def test_v03_demo_never_explores_without_an_approved_search_match(
     search = search_wire(result=other_scope + "people")
     if missing_search:
         monkeypatch.delenv("SERPAPI_API_KEY")
-    response = web_client().post("/api/v03/sessions", json={"subject": subject})
-    assert response.status_code == (503 if missing_search else 409)
-    assert response.json()["detail"]["code"] == ("search_unavailable" if missing_search else "demo_lab_scope_mismatch")
+    response = verified_start(web_client(), subject)
+    assert response.status_code == 200 and response.json()["direct_scopes"] == [MAIN]
+    assert response.json()["diagnostic"]["code"] == ("search_unavailable" if missing_search else "demo_lab_scope_mismatch")
     assert len(search) == int(not missing_search)
 
 
@@ -507,14 +604,14 @@ def test_v03_demo_never_explores_without_an_approved_search_match(
 def test_v03_demo_logs_transport_attempt_without_http_response(
     web_environment, search_wire, monkeypatch, caplog, failure, provider_code,
 ):
-    subject = configure_approved_subject(monkeypatch, MAIN)
+    subject = configure_web_scope(monkeypatch, MAIN)
     requests = search_wire(failure=failure)
     caplog.set_level("INFO", logger="uvicorn.error.dfsa.discovery")
 
-    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+    response = verified_start(web_client(), subject)
 
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "demo_search_failed"
+    assert response.status_code == 200
+    assert response.json()["diagnostic"]["code"] == "demo_search_failed"
     assert len(requests) == 1
     assert "http_attempt" in caplog.text and "http_response" not in caplog.text
     assert f"code={provider_code}" in caplog.text
@@ -533,14 +630,15 @@ def test_v03_demo_logs_transport_attempt_without_http_response(
 def test_v03_demo_search_diagnostics_are_safe(
     web_environment, search_wire, monkeypatch, caplog, status, payload, config, provider_code, api_code,
 ):
-    subject = configure_approved_subject(monkeypatch, MAIN)
+    subject = configure_web_scope(monkeypatch, MAIN)
     requests = search_wire(status=status, payload=payload)
     monkeypatch.setenv("DFSA_SERPAPI_NO_CACHE", config)
     caplog.set_level("INFO", logger="uvicorn.error.dfsa.discovery")
-    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+    response = verified_start(web_client(), subject)
 
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == api_code
+    assert response.status_code == 200
+    assert response.json()["diagnostic"]["code"] == api_code
+    assert MAIN not in caplog.text
     assert "query_count=1" in caplog.text
     if config == "private config":
         assert requests == []
@@ -557,17 +655,17 @@ def test_v03_demo_search_diagnostics_are_safe(
         assert "provider_results=0" in caplog.text
         assert "unique_results=0" in caplog.text
     assert "scope_matches=0 selectable_scope_matches=0" in caplog.text
-    for private in (SERPAPI_KEY, subject["name"], subject["organization"], EMAIL, MAIN, "private response",
+    for private in (SERPAPI_KEY, subject["name"], subject["organization"], EMAIL, "private response",
                     "private config", "https://serpapi.com", "api_key="):
         assert private not in response.text + caplog.text
 
 
-def test_v03_demo_search_rejects_multiple_matching_candidates(web_environment, search_wire, monkeypatch):
+def test_v03_demo_search_requires_selection_for_multiple_matching_candidates(web_environment, search_wire, monkeypatch):
     from dfsa.modules.search.runner_v3 import run_discovery
     from dfsa.service import orchestrator_v03
 
     root = f"https://{urlsplit(MAIN).hostname}/"
-    subject = configure_approved_subject(monkeypatch, root)
+    subject = configure_web_scope(monkeypatch, root)
     search_wire(result=root + "people")
 
     def discover(request):
@@ -576,10 +674,18 @@ def test_v03_demo_search_rejects_multiple_matching_candidates(web_environment, s
         return report
 
     monkeypatch.setattr(orchestrator_v03, "run_discovery", discover)
-    response = web_client().post("/api/v03/sessions", json={"subject": subject})
+    client = web_client()
+    response = verified_start(client, subject)
 
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "demo_lab_ambiguous"
+    assert response.status_code == 200
+    assert response.json()["diagnostic"]["code"] == "demo_lab_ambiguous"
+    pending = response.json()
+    assert not pending["direct_scopes"] and len(pending["candidates"]) == 2
+    path = f'/api/v03/sessions/{pending["request_id"]}/approve'
+    assert client.post(path, json={"revision": pending["revision"],
+                                   "approval": {"origin": "direct_url", "scope_url": root}}).status_code == 403
+    assert client.post(path, json={"revision": pending["revision"],
+                                   "approval": pending["candidates"][0]}).json()["phase"] == "running"
 
 
 @pytest.mark.parametrize(("demo", "action", "deployed"), [
@@ -594,14 +700,16 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
     b_calls, c_calls = [], []
     gateway = None
     if demo:
-        configure_approved_subject(monkeypatch, root)
+        configure_web_scope(monkeypatch, root)
         search = search_wire(result=root + "people")
         gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
         web_factchat(monkeypatch, c_calls)
     else:
         monkeypatch.setenv("DFSA_V03_LIVE_ENABLED", "1")
+        monkeypatch.delenv("SERPAPI_API_KEY", raising=False)
         monkeypatch.setattr(api_v03, "_DEFAULT_SCOPE", root)
     service, wire, clock = setup(routes, scope=root, gateway=gateway)
+    configure_mail(monkeypatch)
     options = {}
     if deployed:
         base_url, auth = request.getfixturevalue("render_config")
@@ -612,11 +720,12 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
         assert not search and not wire.urls
         # The proxy forwards over HTTP while the browser sees the HTTPS origin.
         proxy_url = base_url.replace("https:", "http:", 1)
-        started = client.post(proxy_url + "/api/v03/sessions", json={"subject": subject}, headers={"Origin": base_url})
-        cookie = started.headers["set-cookie"].lower()
+        sent = authenticate(client, subject)
+        started = client.post("/api/v03/sessions", json={"subject": subject, "consent": True}, headers={"Origin": base_url})
+        cookie = sent.headers["set-cookie"].lower()
         assert all(attribute in cookie for attribute in ("secure", "httponly", "samesite=strict"))
     else:
-        started = client.post("/api/v03/sessions", json={"subject": subject})
+        started = verified_start(client, subject)
     assert started.status_code == 200
     current = started.json()
     path = f'/api/v03/sessions/{current["request_id"]}'
@@ -655,19 +764,14 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
         item.snapshot_id: item for item in final.exploration.snapshots
     }.items()
     assert tuple(wire.urls[:len(before)]) == before and len(set(wire.urls)) == len(wire.urls)
-    if action == "confirm":
-        assert final.context.membership.method == "user_confirmed"
-        assert final.context.ownerships and final.analysis.personal_profile
-    else:
-        assert final.context.membership.reason == "user_rejected"
-        assert not final.context.ownerships and final.analysis.personal_profile is None
+    assert final.context.membership.reason == ("public_email_required" if action == "confirm" else "user_rejected")
+    assert not final.context.ownerships and final.analysis is None
+    assert not b_calls and not c_calls
     if demo:
         assert len(search) == 1
-        expected_scopes = ["personal", "organization"] if action == "confirm" else ["organization"]
-        assert [payload["scope"] for _, payload in b_calls] == expected_scopes
-        if action == "confirm":
-            assert len(c_calls) == 1
-            assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness)
+    else:
+        assert final.approval.origin == "direct_url"
+        assert not final.affiliated_laboratory_discovered
     calls = len(b_calls), len(c_calls)
     assert client.post(path + "/advance", json={"revision": completed["revision"]}).status_code == 409
     assert (len(b_calls), len(c_calls)) == calls
