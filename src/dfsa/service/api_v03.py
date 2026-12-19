@@ -109,8 +109,8 @@ class RevisionInput(ContractModel):
 
 class ApproveInput(RevisionInput):
     approval: ApprovalInput
-    profiling_llm_approved: bool = False
-    analysis_llm_approved: bool = False
+    profiling_llm_approved: StrictBool = False
+    analysis_llm_approved: StrictBool = False
 
 
 def _owner(request: Request) -> str:
@@ -157,6 +157,7 @@ def _view(view: SessionView, settings: Settings) -> dict:
         data["confirmation"] = state.confirmation.model_dump(mode="json")
     if state.result is not None:
         data["result"] = state.result.model_dump(mode="json")
+        data["module_c_outcome"] = view.module_c_outcome
     return data
 
 
@@ -287,9 +288,12 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
         email.consume(owner, body.subject)
         if not settings.search_ready:
             logger.warning("discovery start_rejected code=SEARCH_API_KEY_MISSING")
+        # The same verified consent covers both selection paths within these reviewed scopes.
+        allow_b = body.consent and settings.profiling_ready
+        allow_c = body.consent and settings.analysis_ready
         view = service.start(
             body.subject, owner=owner, discover=settings.search_ready,
-            use_analysis_llm=settings.analysis_ready, require_public_email=True,
+            use_analysis_llm=allow_c, require_public_email=True,
         )
         discovery = view.state.discoverability
         matches = [(candidate, scope) for candidate in discovery.candidates for scope in settings.scopes
@@ -302,6 +306,9 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             len(matches), len(candidates),
         )
         if len(candidates) != 1:
+            service._remember_web_approvals(
+                view.state.request_id, owner=owner, revision=view.state.revision, profiling=allow_b, analysis=allow_c,
+            )
             code, _ = _diagnostic(discovery, candidates)
             logger.warning("discovery demo_start_rejected code=%s", code)
             return _view(view, settings)
@@ -311,7 +318,7 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             SearchCandidateApproval(origin="search_candidate", candidate_id=candidate.candidate_id,
                                     scope_url=scope),
             owner=owner, revision=view.state.revision,
-            profiling_llm_approved=settings.profiling_ready, analysis_llm_approved=settings.analysis_ready,
+            profiling_llm_approved=allow_b, analysis_llm_approved=allow_c,
         ), settings)
 
     @app.get("/api/v03/sessions/{request_id}")
@@ -328,10 +335,15 @@ def create_app(*, service: OrchestratorV03 | None = None) -> FastAPI:
             allowed = body.approval.model_dump(mode="json") in offered.get("candidates", ())
         if not allowed:
             raise SessionError(403, "scope_denied", "서버가 제시한 연구실만 선택할 수 있습니다.")
+        # Omission retains the initial grant. Explicit refusals always take precedence.
+        allow_b, allow_c = view.web_approvals
+        if "profiling_llm_approved" in body.model_fields_set:
+            allow_b = allow_b and body.profiling_llm_approved
+        if "analysis_llm_approved" in body.model_fields_set:
+            allow_c = allow_c and body.analysis_llm_approved
         return _view(service.approve(
             request_id, body.approval, owner=_owner(request), revision=body.revision,
-            profiling_llm_approved=body.profiling_llm_approved and settings.profiling_ready,
-            analysis_llm_approved=body.analysis_llm_approved and settings.analysis_ready,
+            profiling_llm_approved=allow_b, analysis_llm_approved=allow_c,
         ), settings)
 
     @app.post("/api/v03/sessions/{request_id}/advance")

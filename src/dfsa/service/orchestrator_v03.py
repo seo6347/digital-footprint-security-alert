@@ -27,6 +27,7 @@ from dfsa.modules.explorer.transport import SiteScope
 from dfsa.modules.profiling._context_gateway_v03 import ContextGateway
 from dfsa.modules.profiling.pipeline_v03 import ProfilingState, advance_profiling_v03
 from dfsa.modules.risk.analysis_v03 import run_analysis
+from dfsa.modules.risk.hybrid_v03 import HybridDiagnostics, observe_hybrid
 from dfsa.modules.search.query_builder_v3 import ORGANIZATION_ABBREVIATIONS
 from dfsa.modules.search.runner_v3 import _is_blocked_non_lab_host, run_discovery
 
@@ -52,6 +53,8 @@ class SessionView:
     state: SessionState
     selectable_candidate_ids: tuple[str, ...] = ()
     retry_after_seconds: float | None = None
+    web_approvals: tuple[bool, bool] = (False, False)
+    module_c_outcome: str = "skipped"
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,9 @@ class _Session:
     require_public_email: bool = False
     use_analysis_llm: bool = False
     analysis_llm_approved: bool = False
+    web_approvals: tuple[bool, bool] = (False, False)
+    profiling_llm_approved: bool = False
+    module_c: HybridDiagnostics = field(default_factory=HybridDiagnostics)
     lock: Lock = field(default_factory=Lock, repr=False)
     profiling: ProfilingState | None = field(default=None, repr=False)
     reply: ConfirmationResponse | None = field(default=None, repr=False)
@@ -211,6 +217,12 @@ class OrchestratorV03:
         with self._locked(request_id, owner) as entry:
             return self._view(entry)
 
+    def _remember_web_approvals(self, request_id, *, owner, revision, profiling, analysis):
+        """Bind verified web consent to this owner and pending selection only."""
+        with self._locked(request_id, owner) as entry:
+            self._require_phase(entry, revision, SessionPhase.AWAITING_LABORATORY_APPROVAL)
+            entry.web_approvals = (profiling is True, analysis is True and entry.use_analysis_llm)
+
     def approve(
         self, request_id: str, approval: ApprovalInput, *, owner: str, revision: int,
         profiling_llm_approved: bool | None = None, analysis_llm_approved: bool = False,
@@ -262,6 +274,7 @@ class OrchestratorV03:
             except Exception:
                 raise SessionError(500, "setup_failed", "The analysis session could not be initialized") from None
             entry.subject_input = None
+            entry.profiling_llm_approved = gateway is not None
             entry.analysis_llm_approved = analysis_llm_approved is True
             entry.approval_wait_seconds = now - entry.approval_wait_at
             entry.deadline = now + _TTL
@@ -435,7 +448,8 @@ class OrchestratorV03:
         if state.phase == SessionPhase.AWAITING_LABORATORY_APPROVAL:
             candidates = tuple(item.candidate_id for item in state.discoverability.candidates if self._reviewed(item.main_url))
         delay = None if entry.retry_at is None else entry.retry_at - self._clock()
-        return SessionView(state, candidates, delay if delay is not None and delay > 0 else None)
+        return SessionView(state, candidates, delay if delay is not None and delay > 0 else None,
+                           entry.web_approvals, entry.module_c.outcome)
 
     @staticmethod
     def _next_state(entry, phase, **updates):
@@ -506,11 +520,19 @@ class OrchestratorV03:
                 ])
                 return
             try:
-                analysis = AnalysisResponse.model_validate(run_analysis(
-                    request, use_llm=entry.use_analysis_llm and entry.analysis_llm_approved,
-                ))
+                enabled = entry.use_analysis_llm and entry.analysis_llm_approved
+                entry.module_c.outcome = "rule_no_call" if enabled else (
+                    "not_approved" if entry.use_analysis_llm else "disabled"
+                )
+                with observe_hybrid(entry.module_c):
+                    analysis = AnalysisResponse.model_validate(run_analysis(request, use_llm=enabled))
                 analysis.validate_against(request)
+                if enabled and analysis.errors and not entry.module_c.attempts:
+                    entry.module_c.outcome = "rule_fallback"
+                    entry.module_c.error_category = "analysis"
             except Exception:
+                entry.module_c.outcome = "failed"
+                entry.module_c.error_category = "analysis"
                 analysis = AnalysisResponse(
                     schema_version=_SCHEMA, request_id=entry.state.request_id, status=Status.FAILED,
                     errors=[_error("analysis", "analysis_execution_failed", "Analysis could not complete")],
@@ -549,6 +571,51 @@ class OrchestratorV03:
         )
         now = self._clock()
         entry.diagnostics = self._diagnostics(entry, result, now)
+        if entry.require_public_email:
+            c = entry.module_c
+            # Only fixed categories, counters and enums. Never log provider messages or identifiers.
+            known = {
+                "invalid_configuration", "execution_failed", "authentication", "permission", "timeout",
+                "network_error", "rate_limit", "server_error", "http_error", "invalid_request",
+                "insufficient_credits", "model_unavailable", "invalid_response", "response_too_large",
+                "invalid_json", "schema_error", "truncated", "refused", "empty_response",
+                "call_limit", "request_too_large", "invalid_schema",
+            }
+            b_errors = {error.code.removeprefix("gateway_") for error in result.profiling_errors}
+            categories = sorted(code if code in known else "other" for code in b_errors)
+            logger.info(
+                "discovery_status=%s discovery_outcome=%s approval_origin=%s "
+                "module_b_approval=%s module_b_gateway_attempts=%s module_b_error_category=%s "
+                "module_c_llm_enabled=%s module_c_approval=%s module_c_gateway_attempts=%s "
+                "module_c_structured_response=%s module_c_validation_completed=%s "
+                "module_c_outcome=%s module_c_error_category=%s "
+                "exploration=%s profiling=%s analysis=%s final_result_status=%s",
+                result.discoverability.status.value, result.discoverability.outcome.value, result.approval.origin,
+                entry.profiling_llm_approved, entry.diagnostics.gateway_calls, ",".join(categories) or "none",
+                entry.use_analysis_llm, entry.analysis_llm_approved, c.attempts, c.structured_response,
+                c.validation_completed, c.outcome, c.error_category,
+                stages.exploration.value, stages.profiling.value, stages.analysis.value, status.value,
+            )
+        if entry.require_public_email and context is not None and not context.has_context():
+            # No context means _analyze never entered Module C. Do not infer calls from HTTP status.
+            diag = entry.diagnostics
+            reason = context.membership.reason
+            safe_reasons = {
+                "public_email_required", "user_rejected", "competing_email_owner", "different_public_email",
+                "membership_contradiction", "ambiguous_membership", "no_verified_candidate",
+                "confirmation_no_longer_supported", "offer_no_longer_supported",
+            }
+            logger.info(
+                "acquired_documents=%s acquired_snapshots=%s membership_status=%s membership_method=%s "
+                "membership_hold_reason=%s public_email_candidates_count=%s unique_email_match=%s "
+                "ownership_status=%s personal_claims=%s organization_claims=%s evidence_count=%s "
+                "module_b_gateway_attempts=%s module_c_gateway_attempts=0 module_c_outcome=%s final_result_status=%s",
+                diag.acquired_documents, diag.acquired_snapshots, diag.membership_status, diag.membership_method,
+                reason if reason in safe_reasons else "other", entry.profiling.public_email_candidates_count,
+                entry.profiling.unique_email_match, "verified" if context.ownerships else "not_established",
+                diag.personal_claims, diag.organization_claims, diag.evidence, diag.gateway_calls,
+                stages.analysis.value, status.value,
+            )
         entry.state = completed
         self._release(entry, now)
 

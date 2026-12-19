@@ -5,7 +5,9 @@
 
 # Python caches & virtual environments
 __pycache__/
+**/__pycache__/
 *.py[cod]
+**/*.py[cod]
 *$py.class
 *.egg-info/
 .pytest_cache/
@@ -37,6 +39,8 @@ Thumbs.db
 .idea/
 
 # Local data, logs & temporary artifacts
+.codex-local/
+**/.codex-local/
 *.log
 *.sqlite
 *.sqlite3

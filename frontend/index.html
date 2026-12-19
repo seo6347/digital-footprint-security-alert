@@ -76,16 +76,16 @@
 			background: var(--orange);
 			color: #ffffff;
 			font-weight: 750;
-			border: none !important;
+			border: none;
 			cursor: pointer;
 			transition: background-color 0.2s, transform 0.1s;
 		}
 
-		.btn:hover {
+		.btn:enabled:hover {
 			background: #e0792a;
 		}
 
-		.btn:active {
+		button:not(.brand):enabled:active {
 			transform: scale(0.98);
 		}
 
@@ -94,15 +94,32 @@
 			font-size: 13px;
 		}
 
-		.btn.secondary {
-			background: rgba(255, 255, 255, 0.94);
-			border: 1px solid #cbdfe8 !important;
-			color: #163847;
+		.btn, .textbtn, .close, .claim-evidence {
+			min-height: 44px;
+			overflow-wrap: anywhere;
+			font-weight: 700;
+			transition: background-color .18s, transform .1s;
 		}
 
-		.btn.secondary:hover {
-			background: #ffffff;
+		.btn.secondary {
+			background: rgba(255, 255, 255, .09);
+			border: 1px solid rgba(235, 247, 255, .7);
+			color: #fff;
 		}
+
+		.btn.secondary:enabled:hover { background: rgba(255, 255, 255, .2); }
+		.textbtn {
+			padding: 9px 16px;
+			border-radius: 999px;
+			background: transparent;
+			color: var(--muted);
+			font-size: 14px;
+		}
+		.textbtn:enabled:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+		.profile-card .textbtn, .graph-card .textbtn { color: #15657d; }
+		.profile-card .textbtn:enabled:hover, .graph-card .textbtn:enabled:hover,
+		.close:enabled:hover { color: #103042; background: #d5edf5; }
+		button:disabled { opacity: .55; cursor: not-allowed; }
 
 		.btn.danger {
 			background: rgba(214, 72, 72, 0.92);
@@ -467,32 +484,166 @@
 			text-align: center;
 		}
 
-		.spinner {
-			width: 56px;
-			height: 56px;
-			border: 5px solid rgba(255, 255, 255, 0.25);
+		#loading { --card-sub-bg: rgba(12, 46, 70, .84); }
+
+		#loading.active {
+			display: grid;
+			align-items: center;
+			min-height: calc(100svh - 100px);
+			padding-block: 20px;
+		}
+
+		#analysisProgress {
+			width: 100%;
+			max-width: 660px;
+			margin: auto;
+			word-break: keep-all;
+			overflow-wrap: anywhere;
+			background: linear-gradient(var(--card-sub-bg), var(--card-sub-bg)), var(--card-bg);
+		}
+
+		#analysisProgress h1 { font-size: clamp(23px, 4vw, 30px); margin: 12px 0 8px; text-wrap: balance; }
+		#analysisProgress .sub { font-size: 14px; text-wrap: balance; }
+		.analysis-state {
+			display: inline-flex;
+			align-items: center;
+			gap: 9px;
+			font-size: 14px;
+			font-weight: 700;
+			color: #9be8fa;
+		}
+
+		.analysis-state::before, .progress-list .current::before {
+			content: "";
+			width: 16px;
+			height: 16px;
+			border: 2px solid rgba(126, 227, 247, .3);
 			border-top-color: #7ee3f7;
 			border-radius: 50%;
-			animation: spin 1s linear infinite;
-			margin: 24px auto;
+			animation: spin 1.4s linear infinite;
 		}
 
-		.progress-list {
-			list-style: none;
+		.analysis-guide {
+			background: rgba(16, 48, 66, .48);
+			border: 1px solid rgba(126, 227, 247, .25);
+			border-radius: 16px;
+			padding: 14px 20px;
 			text-align: left;
-			padding: 0;
-			margin: 26px 0 0;
 		}
 
+		.analysis-guide h2 small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+		.analysis-guide h2 { font-size: 13px; color: #9be8fa; margin: 0 0 6px; }
+		.progress-list { list-style: none; padding: 0; margin: 0; counter-reset: step; }
 		.progress-list li {
-			padding: 13px;
-			border-bottom: 1px solid var(--line);
-			color: rgba(235, 247, 255, 0.72);
+			counter-increment: step;
+			position: relative;
+			padding: 8px 0 8px 44px;
+			color: var(--muted);
+			font-size: 13px;
+			line-height: 1.45;
 		}
 
-		.progress-list li.current {
-			color: #7ee3f7;
-			font-weight: 750;
+		.progress-list li::before {
+			content: counter(step);
+			position: absolute;
+			left: 0;
+			top: 11px;
+			display: grid;
+			place-items: center;
+			width: 28px;
+			height: 28px;
+			border: 1px solid var(--line);
+			border-radius: 50%;
+			font-weight: 700;
+		}
+
+		.progress-list li:not(:last-child)::after {
+			content: "";
+			position: absolute;
+			left: 14px;
+			top: 45px;
+			bottom: -6px;
+			border-left: 1px solid var(--line);
+		}
+
+		.progress-list strong { display: block; font-size: 15px; }
+		.progress-list .done { color: #9be8fa; }
+		.progress-list .current::before { width: 26px; height: 26px; }
+		.progress-list .done::before { content: "✓"; background: #7ee3f7; color: #103042; }
+		.progress-list span { margin-left: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+		.progress-list .current { color: #fff; }
+		.progress-list .limited { color: #ffe1b5; }
+		.progress-list .limited::before { content: "–"; border-color: currentColor; }
+		#analysisProgress.finished .analysis-state::before,
+		#analysisProgress.finished .analysis-tips,
+		#analysisProgress.finished .form-help,
+		#analysisProgress.finished small { display: none; }
+		.analysis-tips { display: grid; margin: 16px 0 6px; font-size: 14px; }
+		.analysis-tips span {
+			grid-area: 1 / 1;
+			align-self: center;
+			opacity: 0;
+			animation: guide-tip 40s calc(var(--order) * 5s - .4s) infinite;
+		}
+		@keyframes guide-tip {
+			0%, 12.5%, 100% { opacity: 0; }
+			1%, 11.5% { opacity: 1; }
+		}
+		#analysisProgress .form-help { margin: 0; }
+		@media (prefers-reduced-motion: reduce) {
+			.analysis-state::before, .progress-list .current::before, .analysis-tips span { animation: none; }
+			.analysis-tips span:first-child { opacity: 1; }
+		}
+		@media (max-width: 800px) {
+			body:has(#loading.active) header .nav { display: none; }
+			header .brand { white-space: nowrap; }
+			body:not(:has(#loading.active)) header .wrap { justify-content: space-between; }
+			body:not(:has(#loading.active)) .brand { position: static; transform: none; }
+			.nav { gap: 6px; }
+			.nav .btn { font-size: 13px; padding: 8px 12px; white-space: nowrap; }
+		}
+		@media (max-width: 430px) {
+			body:not(:has(#loading.active)) header { height: auto; }
+			body:not(:has(#loading.active)) header .wrap { flex-direction: column; padding-top: 12px; gap: 8px; }
+			.nav .btn { padding-inline: 20px; }
+		}
+		@media (max-width: 600px) {
+			#analysisProgress { padding: 18px 14px; }
+			.analysis-guide { padding: 12px; }
+			.progress-list li { padding-left: 39px; font-size: 12px; }
+			.analysis-tips { font-size: 13px; }
+		}
+
+		#result {
+			overflow-wrap: anywhere;
+		}
+
+		@media (prefers-reduced-motion: no-preference) {
+			#result.active { animation: reveal-result .2s ease-out; }
+			@keyframes reveal-result { from { opacity: .6; } to { opacity: 1; } }
+		}
+
+		#result .intro, .tabs {
+			background: rgba(12, 46, 70, .86);
+			border-radius: var(--radius);
+		}
+
+		#result .intro { padding: 22px 26px; word-break: keep-all; }
+		#result h1 { text-wrap: balance; }
+		#result .intro .btn { flex-shrink: 0; color: #122c40; }
+		#subjectLabel { margin: 0; font-weight: 600; }
+		#resultNotice { font-size: 15px; }
+
+		.risk-notice, .guide-notice {
+			background: #e6f6fc;
+			color: #153c52;
+			border-left: 4px solid #2786a1;
+			border-radius: 10px;
+			padding: 11px 16px;
+			margin-bottom: 16px;
+			font-size: 15px;
+			line-height: 1.6;
+			word-break: keep-all;
 		}
 
 		.intro {
@@ -525,25 +676,22 @@
 
 		.stats {
 			display: grid;
-			grid-template-columns: repeat(4, 1fr);
+			grid-template-columns: repeat(3, minmax(0, 1fr));
 			gap: 16px;
 			margin-bottom: 26px;
 		}
 
-		.stat {
-			padding: 20px 22px;
-		}
-
 		.stat span {
-			font-size: 13px;
-			color: var(--muted);
+			font-size: 15px;
+			font-weight: 700;
+			color: #15657d;
 		}
 
 		.stat strong {
 			display: block;
 			font-size: 30px;
 			margin-top: 4px;
-			color: #ffffff;
+			color: inherit;
 		}
 
 		.section-block {
@@ -559,8 +707,10 @@
 			flex-wrap: wrap;
 		}
 
+		:where(#result) .card,
 		.profile-card,
-		.graph-card {
+		.graph-card,
+		dialog {
 			background: rgba(255, 255, 255, 0.96);
 			color: #163847;
 			border: 2px solid #cbe2ec;
@@ -569,11 +719,17 @@
 			box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
 		}
 
-		.profile-card h2,
-		.profile-card h3 {
-			color: #163847;
+		:where(#result, dialog) :is(h2, h3) {
+			color: inherit;
 			text-shadow: none;
 		}
+
+		.stat { padding: 20px 22px; }
+		#resultPanel > article { line-height: 1.75; word-break: keep-all; }
+		#resultPanel > article h2 { line-height: 1.45; margin-bottom: 8px; }
+		#resultPanel > article ul { margin-top: 12px; padding-inline-start: 22px; }
+		#resultPanel > article li + li { margin-top: 6px; }
+		#resultPanel > article :last-child { margin-bottom: 0; }
 
 		.profile-header {
 			display: flex;
@@ -588,7 +744,7 @@
 
 		.profile-grid {
 			display: grid;
-			grid-template-columns: repeat(2, 1fr);
+			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 14px;
 		}
 
@@ -710,15 +866,15 @@
 		.profile-research-list { margin: 0; padding-inline-start: 20px; }
 		.profile-research-list li + li { margin-top: 5px; }
 		.profile-research-list .textbtn { margin-inline-start: 8px; }
-		.graph-card h2 { color: inherit; text-shadow: none; }
 		.graph-inspector p { margin: 0 0 8px; }
 		.graph-inspector ul { margin: 8px 0 0; padding-inline-start: 22px; max-height: 260px; overflow: auto; }
-		.profile-card .textbtn, .graph-card .textbtn { padding-inline: 0; }
+		.profile-item > .textbtn { margin-left: -10px; }
 
 		.tabs {
 			display: flex;
+			padding: 0 18px;
 			border-bottom: 1px solid rgba(255, 255, 255, 0.28);
-			gap: 24px;
+			gap: 0 24px;
 			margin-bottom: 24px;
 			flex-wrap: wrap;
 		}
@@ -726,10 +882,11 @@
 		.tab {
 			padding: 12px 2px;
 			background: none;
-			color: rgba(235, 247, 255, 0.8);
+			color: #eff9ff;
+			white-space: nowrap;
 			border-bottom: 3px solid transparent;
 			font-size: 15px;
-			font-weight: 600;
+			font-weight: 700;
 		}
 
 		.tab[aria-selected="true"] {
@@ -948,23 +1105,13 @@
 		}
 
 		dialog {
-			border: 1px solid #cbdfe8;
-			border-radius: 20px;
-			padding: 28px;
 			width: min(620px, calc(100% - 32px));
-			color: #163847;
-			background: #ffffff;
+			overflow-wrap: anywhere;
 			max-height: 85vh;
 		}
 
 		dialog::backdrop {
 			background: rgba(12, 34, 48, 0.58);
-		}
-
-		dialog h2,
-		dialog h3 {
-			color: #163847;
-			text-shadow: none;
 		}
 
 		.modal-head {
@@ -975,6 +1122,7 @@
 		}
 
 		.close {
+			flex-shrink: 0;
 			background: #edf5f8;
 			border-radius: 8px;
 			padding: 7px 12px;
@@ -990,6 +1138,8 @@
 			margin: 12px 0;
 		}
 
+		.source-block blockquote { margin-inline: 0; overflow-wrap: anywhere; }
+
 		.source-block {
 			border-top: 1px solid #dcebf2;
 			padding-top: 16px;
@@ -997,17 +1147,100 @@
 		}
 
 		.source-block a {
-			color: var(--sea);
-			font-size: 12px;
+			color: #15657d;
+			font-size: 14px;
 			overflow-wrap: anywhere;
 		}
 
+		#sessionPrompt {
+			width: 100%;
+			max-width: 600px;
+			margin: auto;
+			padding: clamp(18px, 4vw, 32px);
+			background: linear-gradient(var(--card-sub-bg), var(--card-sub-bg)), var(--card-bg);
+			word-break: keep-all;
+			overflow-wrap: anywhere;
+		}
+		#progressTitle {
+			font-size: clamp(21px, 3.6vw, 26px);
+			line-height: 1.35;
+			letter-spacing: -.6px;
+			margin-bottom: 10px;
+			text-wrap: balance;
+		}
+		#progressDetail { text-wrap: balance; margin: 0 auto 22px; }
+		.lab-choice {
+			padding: 18px 14px;
+			border-radius: 16px;
+			border: 1px solid rgba(155, 232, 250, .32);
+			background: rgba(16, 48, 66, .52);
+			min-width: 0;
+		}
+		.lab-choice h2 { font-size: 18px; margin: 0 0 4px; text-wrap: balance; }
+		.lab-choice p { font-size: 15px; color: #9be8fa; overflow-wrap: anywhere; }
+		.lab-choice .btn { width: 100%; padding-inline: 12px; }
+		.member-card {
+			background: rgba(16, 48, 66, .52);
+			border: 1px solid rgba(155, 232, 250, .32);
+			border-radius: 18px;
+			padding: 22px;
+		}
+		.member-summary h2 { font-size: clamp(25px, 5vw, 31px); margin: 0; line-height: 1.3; }
+		.member-alias { margin: 4px 0 0; font-size: 15px; color: var(--muted); }
+		.member-role {
+			display: inline-block;
+			margin-top: 12px;
+			padding: 3px 13px;
+			border-radius: 999px;
+			background: rgba(126, 227, 247, .15);
+			color: #aeefff;
+			font-size: 13px;
+			font-weight: 700;
+		}
+		.member-evidence { margin-top: 8px; }
+		.member-evidence summary {
+			width: fit-content;
+			margin: auto;
+			color: #9be8fa;
+			font-size: 14px;
+			font-weight: 700;
+			padding: 11px;
+			cursor: pointer;
+		}
+		.member-evidence summary:hover { text-decoration: underline; }
+		.member-evidence blockquote {
+			text-align: left;
+			margin: 4px 0;
+			padding: 5px 12px;
+			border-left: 2px solid #7ee3f7;
+			font-size: 14px;
+			white-space: pre-wrap;
+		}
+		.member-choices {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 12px;
+			margin-top: 14px;
+			padding-top: 18px;
+			border-top: 1px solid rgba(215, 231, 239, .24);
+		}
+		.member-choices .btn { padding: 12px 10px; font-size: 15px; }
+		.member-note { margin: 6px 0 0; font-size: 13px; color: var(--muted); text-wrap: balance; }
+		.member-footer { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+		#sessionActions > .btn { white-space: normal; }
+		#otp { min-width: 0; }
+		.close { flex-shrink: 0; }
+		@media (max-width: 520px) {
+			.member-choices { grid-template-columns: 1fr; gap: 10px; }
+			.member-card { padding: 18px 14px; }
+			#progressDetail { font-size: 14px; margin-bottom: 16px; }
+			#verifyCode { padding-inline: 16px; }
+		}
 		#sessionActions {
 			display: grid;
 			gap: 12px;
 		}
-		#sessionActions .check { text-align: left; }
-		#formError:not(:empty) { color: #9f351c; }
+		#formError:not(:empty) { color: #85351f; background: #fff4eb; border-radius: 10px; padding: 10px 14px; }
 		#resultPanel article { margin-bottom: 12px; overflow-wrap: anywhere; }
 
 		.claim-grid {
@@ -1096,12 +1329,21 @@
 				text-align: left;
 			}
 
-			.stats {
-				grid-template-columns: repeat(2, 1fr);
-			}
+			.stats { gap: 10px; }
+			.stat { padding: 14px; }
+			.tabs { gap: 0 16px; justify-content: center; }
 		}
 
 		@media (max-width: 600px) {
+			#resultPanel > article, .profile-card, .graph-card, dialog { padding: 18px 16px; }
+			#resultPanel > article h2, .profile-card h2, .graph-card h2, dialog h2 { font-size: 18px; }
+			#result .intro { padding: 18px; gap: 12px; }
+			#result h1 { font-size: 26px; }
+			.stats { grid-template-columns: 1fr; }
+			.stat { display: flex; align-items: center; justify-content: space-between; padding: 8px 18px; }
+			.stat strong { margin: 0; }
+			.tabs { padding: 0 10px; gap: 0 12px; }
+			.tab { font-size: 14px; padding-block: 10px; }
 			.wrap {
 				padding: 0 18px;
 			}
@@ -1131,7 +1373,7 @@
         #verifyCode { width:auto; flex-shrink:0 }
         #codeRow { margin-top:16px }
         #otpTimer { min-height:1.5em; margin:10px 0 }
-        #subjectForm button:disabled { opacity:.55; cursor:not-allowed }
+
     </style>
 </head>
 
@@ -1147,7 +1389,7 @@
 			</button>
 			<nav class="nav" aria-label="주 메뉴">
 				<button class="btn" data-go="home">서비스 소개</button>
-				<button class="btn" data-go="input">검사 시작</button>
+				<button class="btn" data-go="input">분석 시작</button>
 			</nav>
 		</div>
 	</header>
@@ -1164,28 +1406,28 @@
 						되지 않도록.
 					</h1>
 					<p class="muted">
-						인터넷에 공개된 내 소속과 문맥 정보를 살펴보고,<br>
-						정보의 연결이 만드는 잠재적 사칭 위험을 확인하세요.
+						인터넷에 공개된 내 소속과 활동을 살펴보고,<br>
+						어떤 정보가 사칭에 이용될 수 있는지 확인해 보세요.
 					</p>
 					<button class="btn" data-go="input">내 공개 정보 확인하기 →</button>
-					<p class="form-help" style="margin-top:14px">대학교 연구실 구성원을 위한 소속·문맥 기반 공개 정보 점검</p>
+					<p class="form-help" style="margin-top:14px">대학 연구실 구성원을 위한 공개 정보 점검</p>
 				</div>
 			</div>
 			<div class="steps-grid">
 				<article class="card">
 					<div class="step-number">01 / 연구실 찾기</div>
-					<h2>승인된 연구실 찾기</h2>
-					<p class="sub">이름과 학교로 연구실을 검색하고 승인된 범위에서 공개 정보를 확인합니다.</p>
+					<h2>연구실 검색하기</h2>
+					<p class="sub">이름과 학교명으로 연구실을 찾고, 지원 대상 연구실의 공개 정보만 살펴봅니다.</p>
 				</article>
 				<article class="card">
-					<div class="step-number">02 / 소속 확인 및 재개</div>
-					<h2>구성원 소속 확인 및 문맥 분리</h2>
-					<p class="sub">필요 시 구성원 후보와 근거를 직접 확인하고, 개인·기관 문맥을 구분합니다.</p>
+					<div class="step-number">02 / 프로필 확인</div>
+					<h2>내 공개 프로필 확인하기</h2>
+					<p class="sub">공개 프로필이 본인의 것인지 확인하고, 개인 정보와 연구실 정보를 구분합니다.</p>
 				</article>
 				<article class="card">
-					<div class="step-number">03 / 프로필·그래프·경로</div>
-					<h2>프로필·관계 그래프 및 대응 확인</h2>
-					<p class="sub">수집된 프로필과 관계 그래프를 확인하고 잠재적 사칭 경로에 대비합니다.</p>
+					<div class="step-number">03 / 보안 가이드</div>
+					<h2>사칭 위험에 대비하기</h2>
+					<p class="sub">공개 정보가 어떻게 연결되는지 살펴보고, 나에게 맞는 보안 수칙을 확인합니다.</p>
 				</article>
 			</div>
 		</section>
@@ -1194,21 +1436,22 @@
 			<div class="card form-card">
 
 				<h1 style="margin-top:18px">내 공개 정보 확인하기</h1>
-				<p class="sub">이름, 공식 대학교명, 연구실에서 사용하는 이메일을 입력해 주세요.</p>
+				<p class="sub">나의 공개 정보와 보안 위험을 확인해 보세요.</p>
 				<form id="subjectForm">
 					<div class="field">
-						<label for="name">이름 *</label>
+						<label for="name">이름</label>
 						<input id="name" name="name" required="" maxlength="80" autocomplete="name" placeholder="홍길동">
 					</div>
 					<div class="field">
-						<label for="organization">공식 대학교명 *</label>
+						<label for="organization">공식 대학교명</label>
 						<input id="organization" name="organization" required="" maxlength="120"
 							autocomplete="organization" placeholder="예시대학교">
 					</div>
 					<div class="field">
-						<label for="email">이메일 *</label>
+						<label for="email">연구실 등록 이메일</label>
 						<input id="email" name="email" type="email" required="" maxlength="254" autocomplete="email"
-							placeholder="gildong@example.com">
+							placeholder="gildong@example.com" aria-describedby="emailHelp">
+						<p class="form-help" id="emailHelp">연구실 공개 프로필에 등록된 이메일 주소를 입력해 주세요.</p>
 					</div>
 					<label class="check" id="consentRow">
 						<input type="checkbox" id="subjectConsent" required aria-describedby="consentHelp">
@@ -1225,24 +1468,49 @@
 							외부 AI를 사용할 때는 공개 정보의 문맥을 파악하기 위해 연구실 공개 페이지에서 선별한 제목과 본문 일부를 전송합니다. 위험 설명과 대응 방법을 맞춤화하기 위해 검증된 사실의 유형과 관계, 시점 정보 및 분석 안내 초안도 전송합니다.</p>
 						<p>공개 자료에는 개인을 식별할 수 있는 내용이 포함될 수 있습니다. 전송된 정보는 각 서비스의 정책에 따라 기록되거나 보관될 수 있습니다.</p>
 					</details>
-					<button class="btn" type="button" id="sendCode" disabled>이메일 인증번호 발송</button>
+					<button class="btn" type="button" id="sendCode" disabled>인증번호 받기</button>
 					<div class="field hidden" id="codeRow">
 						<label for="otp">인증번호 6자리</label>
 						<div class="email-row">
 							<input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
-							<button class="btn" type="button" id="verifyCode">인증 확인</button>
+							<button class="btn" type="button" id="verifyCode">인증하기</button>
 						</div>
 					</div>
 					<p class="form-help" id="otpTimer" role="status"></p>
-					<button class="btn" type="submit" disabled>분석 시작 →</button>
+					<button class="btn" type="submit" disabled>내 공개 정보 분석하기</button>
 					<p class="form-help" id="formNotice" role="status"></p>
 					<p class="form-help" id="formError" role="alert"></p>
 				</form>
 			</div>
 		</section>
 		<section class="page" id="loading">
-			<div class="card loading-card">
-				<div class="spinner" id="progressSpinner" aria-hidden="true"></div>
+			<div class="card loading-card hidden" id="analysisProgress">
+				<div class="analysis-state" role="status" id="analysisState"></div>
+				<h1>나의 디지털 발자국을 분석하고 있어요</h1>
+				<p class="sub">공개된 정보를 바탕으로 나의 디지털 발자국과 잠재적인 보안 위험을 확인하고 있습니다.</p>
+				<div class="analysis-guide">
+					<h2>전체 분석 과정 <small>실시간 진행 단계와 다를 수 있어요.</small></h2>
+					<ol class="progress-list">
+						<li id="searchStep"><strong>공개 정보 검색<span id="searchNote"></span></strong>이름과 학교를 기반으로 공개 정보를 검색합니다.</li>
+						<li><strong>연구실 정보 확인<span></span></strong>연구실 홈페이지와 공개 프로필을 확인합니다.</li>
+						<li><strong>공개 정보 분석<span></span></strong>확인된 공개 정보에서 주요 문맥을 분석합니다.</li>
+						<li><strong>관계 및 보안 위험 분석<span></span></strong>공개 정보 간의 관계와 잠재적 위험을 파악합니다.</li>
+						<li><strong>보안 가이드 생성<span></span></strong>확인된 정보에 따라 보안 대응 방법을 정리합니다.</li>
+					</ol>
+				</div>
+				<div class="analysis-tips" aria-label="분석 과정 안내" aria-live="off">
+					<span style="--order:0">공개된 연구실 정보를 확인하는 과정입니다.</span>
+					<span style="--order:1">공개 프로필과 소속 정보를 살펴봅니다.</span>
+					<span style="--order:2">개인 정보와 기관 정보를 구분합니다.</span>
+					<span style="--order:3">연구 관심사와 공개 정보의 문맥을 분석합니다.</span>
+					<span style="--order:4">공개 정보 사이의 관계를 파악합니다.</span>
+					<span style="--order:5">공개 정보가 사칭 및 피싱에 악용될 가능성을 분석합니다.</span>
+					<span style="--order:6">나에게 맞는 보안 대응 방법을 정리합니다.</span>
+					<span style="--order:7">분석 결과와 원문 근거를 정리합니다.</span>
+				</div>
+				<p class="form-help">분석에는 약 1분 내외가 소요될 수 있습니다.</p>
+			</div>
+			<div class="card loading-card" id="sessionPrompt">
 				<h1 id="progressTitle" role="status"></h1>
 				<p class="sub" id="progressDetail"></p>
 				<div id="sessionActions"></div>
@@ -1251,7 +1519,7 @@
 		<section class="page" id="result">
 			<div class="intro">
 				<div>
-					<h1>공개 정보 분석 결과</h1>
+					<h1>나의 디지털 발자국 분석 결과</h1>
 					<p id="subjectLabel"></p>
 				</div>
 				<button class="btn" data-go="input">새 분석</button>
@@ -1262,8 +1530,8 @@
 				<button class="tab" id="tab-profile" role="tab" aria-controls="resultPanel" data-tab="profile">공개 프로필</button>
 				<button class="tab" id="tab-graph" role="tab" aria-controls="resultPanel" data-tab="graph">관계 그래프</button>
 				<button class="tab" id="tab-claims" role="tab" aria-controls="resultPanel" data-tab="claims">공개 정보</button>
-				<button class="tab" id="tab-risk" role="tab" aria-controls="resultPanel" data-tab="risk">위험 설명</button>
-				<button class="tab" id="tab-actions" role="tab" aria-controls="resultPanel" data-tab="actions">대응 권고</button>
+				<button class="tab" id="tab-risk" role="tab" aria-controls="resultPanel" data-tab="risk">잠재적 보안 위험</button>
+				<button class="tab" id="tab-actions" role="tab" aria-controls="resultPanel" data-tab="actions">나를 위한 보안 가이드</button>
 			</div>
 			<div id="resultPanel" role="tabpanel"></div>
 		</section>

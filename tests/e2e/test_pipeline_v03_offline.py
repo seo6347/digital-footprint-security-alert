@@ -531,6 +531,118 @@ def web_factchat(monkeypatch, calls):
     monkeypatch.setattr(FactChatAdapter, "from_env", lambda: adapter)
 
 
+@pytest.mark.parametrize("late_profile", [False, True])
+def test_strict_obfuscated_profile_uses_original_evidence(monkeypatch, late_profile):
+    from dfsa.modules.profiling.pipeline_v03 import ProfilingState
+
+    spelling = EMAIL.replace("@", "_at_")
+    routes = _ST4["site"](address=None)
+    routes[PROFILE] = routes[PROFILE].replace(
+        "</h1>", f"</h1><section><h2>Contact me</h2><p>{spelling}</p></section>",
+    )
+    b_calls, c_calls = [], []
+    gateway = _ST4["gateway"](lambda _: [], b_calls, monkeypatch)
+    web_factchat(monkeypatch, c_calls)
+    service, _, clock = setup(routes, gateway=gateway)
+    state = service.start(SUBJECT, owner=OWNER, discover=False, use_analysis_llm=True,
+                          require_public_email=True).state
+    running = approve(service, state, profiling_llm_approved=True, analysis_llm_approved=True)
+    if late_profile:
+        # Simulate the linked profile becoming available only on re-review.
+        pages = ProfilingState._pages
+        with monkeypatch.context() as patch:
+            patch.setattr(ProfilingState, "_pages", lambda self: {
+                sid: page for sid, page in pages(self).items() if page.document.final_url != PROFILE
+            })
+            pending = drive(service, running, clock)
+        assert pending.phase == "awaiting_member_confirmation" and not b_calls and not c_calls
+        running = respond(service, pending, "confirm")
+    result = drive(service, running, clock).result
+    assert_contract(result)
+    context = result.context
+    assert context.membership.status == "verified"
+    assert context.membership.method == ("user_confirmed" if late_profile else "web_exact_email")
+    claim, = [item for item in context.claims if item.content.value == EMAIL]
+    assert claim.ownership_ids and claim.owner_id == result.subject.subject_id
+    evidence, = [item for item in context.evidence if item.quote == spelling]
+    assert evidence.evidence_id in context.membership.evidence_ids
+    assert evidence.evidence_id in claim.evidence_ids
+    assert routes[PROFILE][evidence.start:evidence.end] == spelling
+    assert b_calls and c_calls and result.analysis.personal_profile
+    assert spelling not in str(b_calls) and spelling not in str(c_calls)
+
+
+@pytest.mark.parametrize(("overrides", "tokens", "b_error", "c_mode"), [
+    ({}, " ", None, "applied"),
+    ({"profiling_llm_approved": False}, "", None, "applied"),
+    ({"analysis_llm_approved": False}, "", None, "not_approved"),
+    ({"profiling_llm_approved": False, "analysis_llm_approved": False}, "", None, "not_approved"),
+    ({}, "invalid", "invalid_configuration", "applied"),
+    ({}, "", "authentication", "timeout"),
+    ({}, "", None, "response"),
+    ({}, "", None, "validation"),
+])
+def test_direct_recovery_preserves_grants_and_reports_gateway_outcomes(
+    web_environment, search_wire, monkeypatch, caplog, overrides, tokens, b_error, c_mode,
+):
+    from dfsa.modules.risk.llm_adapter_v03 import FactChatAdapter, LLMTimeoutError
+
+    caplog.set_level("INFO", logger="uvicorn.error.dfsa.discovery.service")
+    subject = configure_web_scope(monkeypatch, MAIN)
+    search_wire(status=429)
+    b_calls, c_calls = [], []
+    gateway = _ST4["gateway"](lambda _: 401 if b_error == "authentication" else [], b_calls, monkeypatch)
+    monkeypatch.setenv("DFSA_LLM_MAX_COMPLETION_TOKENS", tokens)
+    monkeypatch.setenv("DFSA_C_FACTCHAT_API_KEY", "synthetic-demo-factchat")
+    monkeypatch.setenv("DFSA_C_FACTCHAT_MODEL", "synthetic-model")
+
+    def post(adapter, payload):
+        c_calls.append(True)
+        if c_mode == "timeout":
+            raise LLMTimeoutError("private-provider-text")
+        if c_mode == "response":
+            return {"choices": []}
+        items = []
+        for item in json.loads(payload["messages"][1]["content"])["items"]:
+            ref = "F999" if c_mode == "validation" else "F1"
+            body = f"[[{ref}]] 관련 연락을 확인하세요."
+            text = ({"description": body} if item["output_type"] == "recommendation"
+                    else {"explanation": body, "safety_checks": ["발신자를 확인하세요."]})
+            items.append(dict(output_id=item["output_id"], output_type=item["output_type"],
+                              title="공개 정보 점검", fact_refs=[ref], **text))
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"items": items})}}]}
+
+    monkeypatch.setattr(FactChatAdapter, "_post", post)
+    service, wire, clock = setup(gateway=gateway)
+    client = web_client(service)
+    pending = verified_start(client, subject).json()
+    path = f'/api/v03/sessions/{pending["request_id"]}'
+    pending = client.get(path).json()
+    assert pending["direct_scopes"] == [MAIN] and not wire.urls and not b_calls and not c_calls
+    running = client.post(path + "/approve", json={
+        "revision": pending["revision"], "approval": {"origin": "direct_url", "scope_url": MAIN}, **overrides,
+    }).json()
+    end = drive_web(client, running, clock)
+    final = DFSAResult.model_validate(end["result"])
+    assert final.approval.origin == "direct_url" and not final.affiliated_laboratory_discovered
+    assert final.context.claims and final.analysis.security_recommendations
+    assert bool(b_calls) == (overrides.get("profiling_llm_approved", True) and tokens != "invalid")
+    assert [e.code for e in final.profiling_errors] == (["gateway_" + b_error] if b_error else [])
+    assert final.status == final.stages.profiling == ("partial_success" if b_error else "success")
+    assert len(c_calls) == int(c_mode != "not_approved")
+    outcome = c_mode if c_mode in {"applied", "not_approved"} else "rule_fallback"
+    assert end["module_c_outcome"] == client.get(path).json()["module_c_outcome"] == outcome
+    assert (final.analysis.security_recommendations[0].title == "공개 정보 점검") == (outcome == "applied")
+    log, = [r.getMessage() for r in caplog.records if r.msg.startswith("discovery_status=")]
+    assert f"module_b_gateway_attempts={len(b_calls)} module_b_error_category={b_error or 'none'}" in log
+    assert f"module_c_gateway_attempts={len(c_calls)}" in log
+    assert f"module_c_structured_response={c_mode in ('applied', 'validation')}" in log
+    assert f"module_c_validation_completed={outcome == 'applied'}" in log
+    assert f"module_c_outcome={outcome} module_c_error_category={c_mode if outcome == 'rule_fallback' else 'none'}" in log
+    assert all(value not in log for value in (EMAIL, SUBJECT.name, MAIN, pending["request_id"], "000042"))
+    assert all(value not in caplog.text for value in ("private-provider-text", "synthetic-demo-factchat", "test-st4-credential"))
+
+
 @pytest.mark.parametrize(("hybrid", "legacy_flag"), [(True, False), (False, False), (True, True)])
 def test_v03_demo_http_uses_approved_search_and_preserves_fallback(
     web_environment, search_wire, monkeypatch, hybrid, legacy_flag,
@@ -564,6 +676,7 @@ def test_v03_demo_http_uses_approved_search_and_preserves_fallback(
     assert final.analysis.relationship_graph.edges and final.analysis.security_risk_awareness
     assert all(urlsplit(url).hostname == urlsplit(root).hostname for url in wire.urls)
     assert bool(b_calls) == hybrid and len(c_calls) == int(hybrid)
+    assert end["module_c_outcome"] == ("applied" if hybrid else "disabled")
     assert EMAIL not in repr(search) and EMAIL not in repr(c_calls)
     assert "synthetic-demo-factchat" not in repr(end)
     assert any(item.title == "개인화된 공개 정보 점검" for item in final.analysis.security_risk_awareness) == hybrid
@@ -691,7 +804,10 @@ def test_v03_demo_search_requires_selection_for_multiple_matching_candidates(web
 @pytest.mark.parametrize(("demo", "action", "deployed"), [
     (True, "confirm", False), (True, "reject", False), (False, "confirm", False), (True, "confirm", True),
 ])
-def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monkeypatch, request, demo, action, deployed):
+def test_v03_web_resumes_reviewed_membership(
+    web_environment, search_wire, monkeypatch, request, demo, action, deployed, caplog,
+):
+    caplog.set_level("INFO", logger="uvicorn.error.dfsa.discovery.service")
     from dfsa.service import api_v03
 
     root = f"https://{urlsplit(MAIN).hostname}/"
@@ -766,6 +882,14 @@ def test_v03_web_resumes_reviewed_membership(web_environment, search_wire, monke
     assert tuple(wire.urls[:len(before)]) == before and len(set(wire.urls)) == len(wire.urls)
     assert final.context.membership.reason == ("public_email_required" if action == "confirm" else "user_rejected")
     assert not final.context.ownerships and final.analysis is None
+    summaries = [record.getMessage() for record in caplog.records if record.msg.startswith("acquired_documents=")]
+    assert len(summaries) == 1
+    summary = summaries[0]
+    assert f"membership_hold_reason={final.context.membership.reason}" in summary
+    assert "public_email_candidates_count=0 unique_email_match=False" in summary
+    assert "personal_claims=0 organization_claims=0 evidence_count=0" in summary
+    assert "module_b_gateway_attempts=0 module_c_gateway_attempts=0 module_c_outcome=skipped" in summary
+    assert all(value not in summary for value in (EMAIL, SUBJECT.name, SUBJECT.organization, owner, root))
     assert not b_calls and not c_calls
     if demo:
         assert len(search) == 1

@@ -25,7 +25,7 @@ from ._context_v03 import (
 from ._evidence_v03 import EvidenceLedger, SnapshotEvidence, Span
 from ._structure import _normalize
 from .membership_v03 import Candidate, MembershipReview, review_membership
-from .ownership_v03 import OwnedRegion, resolve_ownership, validate_region_evidence
+from .ownership_v03 import OwnedRegion, inherited_contact_proof, resolve_ownership, validate_region_evidence
 
 _SCHEMA = "v0.3"
 
@@ -102,6 +102,8 @@ class ProfilingState:
         self._gateway = gateway
         self._gateway_result: GatewayResult | None = None
         self._context_diagnostics = ContextDiagnostics()
+        self.public_email_candidates_count: int | None = None
+        self.unique_email_match: bool | None = None
         self._organization_only_on_reject = organization_only_on_reject
         self._organization_only = False
 
@@ -264,6 +266,7 @@ class ProfilingState:
         return review_membership(
             self._subject, self._email, pages.values(), rejected=rejected_candidate, main_snapshot_id=main,
             inspect=inspect, destination_key=self.exploration.link_destination_key,
+            inherited_contacts=inherited_contact_proof if self._require_public_email else None,
         )
 
     def _candidate(self, review, pages, key):
@@ -441,6 +444,12 @@ def _resolve_membership(request: ProfilingRequest, state: ProfilingState) -> Pro
     offered = response.candidate_offer.evidence if response.candidate_offer else []
     if not state._current_records(current_pages, (*response.context.evidence, *offered)):
         raise ValueError("Profiling output lost its original evidence")
+    # Count only contacts attributed to candidate regions, never page-wide addresses.
+    if state._require_public_email and not state._organization_only:
+        state.public_email_candidates_count = len({
+            address.address for candidate in decision.review.candidates for address in candidate.addresses
+        })
+        state.unique_email_match = decision.review.selected is not None
     state._accepted = decision.accepted
     state._rejected = rejected
     state._draft = draft

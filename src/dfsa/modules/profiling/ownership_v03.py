@@ -10,7 +10,7 @@ from .identity_v2 import index_document
 from .membership_v03 import (
     Candidate, _NONMEMBER_SECTION, _PAST, _ROSTER, _Target, _institutional_heading, _lab_statements,
     _labeled_heading_section, _labeled_institutional_blocks, _membership_contradiction, _named_anchors,
-    heading_section, personal_section, shared_profile_block,
+    _private_contact, heading_section, personal_section, shared_profile_block,
 )
 
 _PERSONAL_SECTION = re.compile(
@@ -171,6 +171,51 @@ def _inherited_profile_regions(page, link, laboratory_name):
     ) if all(page.validate(ref) for ref in statement.refs))
     if not _membership_contradiction((link.origin, replace(link.origin, lab_statements=statements))):
         yield from output
+
+
+def inherited_contact_proof(page, link, laboratory_name, addresses):
+    """Review a contact field without publishing its paragraph as personal context."""
+    if page.snapshot.snapshot_id not in link.inheritance_snapshots or not addresses:
+        return
+    regions = tuple(_inherited_profile_regions(page, link, laboratory_name))
+    if not regions:
+        return
+    tree = index_document(page.document)
+    headings = [unit for unit in tree.units if tree.blocks[unit.block_id].tag in _HEADINGS
+                and unit.value == "contact"]
+    if len(headings) != 1:
+        return
+    heading, = headings
+    bid = heading.block_id
+    parent = tree.blocks[bid].parent_id
+    paragraph = tree.next_siblings.get(bid)
+    if (paragraph is None or tree.blocks[paragraph].tag != "p"
+            or page.has_inline_exclusions(heading.indices)
+            or any(_labeled_institutional_blocks(tree, tree.paths[bid]))):
+        return
+    # Generic Contact is excluded from claims. Require a separately proven
+    # personal section in this same container, not just a link to a contact page.
+    peer = next((ref for region in regions for ref in region.ownership_refs
+                 if ref.snapshot_id == page.snapshot.snapshot_id
+                 and tree.blocks[ref.block_id].parent_id == parent
+                 and personal_section(_normalize(ref.quote)) in {"bio", "interest", "education"}), None)
+    if peer is None:
+        return
+    blocks = frozenset(tree.descendants[paragraph])
+    if not blocks.isdisjoint(_excluded_blocks(tree, blocks, paragraph)):
+        return
+    refs = tuple(page.text(i) for i in heading.indices if page.document.texts[i].raw_text.strip())
+    if not refs or not all(page.validate(ref) for ref in (*refs, peer)):
+        return
+    region = replace(link.origin, blocks=blocks, name_refs=refs)
+    section = heading_section(tree, bid)
+    local = [item for item in addresses if any(ref.block_id in section for ref in item.refs)]
+    if len(local) != 1:
+        return
+    item, = local
+    if (_private_contact(item, region) and all(page.validate(ref) for ref in item.refs)
+            and not any(other is not item and other.address == item.address for other in addresses)):
+        yield item, (link.href, *refs, peer)
 
 
 def _card_ownership(card, page):

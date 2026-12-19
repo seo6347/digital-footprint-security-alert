@@ -98,6 +98,8 @@ v0.2 Integration 테스트는 Contract를 만족하는 합성 Mock을 사용합�
 
 ## v0.3 Render 배포
 
+본인이 수신할 수 있고 승인된 연구실의 공개 프로필에서도 동일인에게 귀속된 것으로 확인되는 이메일이 필요합니다. 분석 결과는 공개 정보로부터 추정한 잠재적 보안 위험과 대응 가이드를 제공하며, 실제 공격이나 침해 여부를 탐지하는 기능은 제공하지 않습니다.
+
 1. Render에서 GitHub 저장소를 연결해 **Web Service**를 만들고 런타임을 **Docker**로 선택합니다. 저장소 루트의 `Dockerfile`을 사용하고 **Docker Command**는 비워 둡니다. 컨테이너는 `dfsa.service.api_v03:create_app`을 `0.0.0.0:$PORT`에서 실행하며, 로컬 Docker의 기본 포트는 8000입니다. **Health Check Path**를 비워 기본 TCP 상태 확인을 사용합니다. [Render Docker 설정](https://render.com/docs/docker) · [포트 및 HTTPS](https://render.com/docs/web-services) · [상태 확인](https://render.com/docs/health-checks)
 2. Render 환경변수에 `DFSA_DEPLOYMENT_PASSWORD`를 등록합니다. `python -c "import secrets; print(secrets.token_urlsafe(32))"`로 임의의 값을 생성해 운영자와 승인받은 시연 참가자에게만 전달합니다. HTTPS 주소에서 브라우저의 로그인 창에 사용자명 `dfsa`와 이 비밀번호를 입력합니다. API와 GUI 모두 로그인 후 제공됩니다. Render가 설정하는 `RENDER_EXTERNAL_HOSTNAME`은 자동 허용됩니다. 커스텀 도메인을 연결했다면 `DFSA_ALLOWED_HOSTS`에 호스트 이름을 쉼표로 구분해 추가합니다. [Render 기본 환경변수](https://render.com/docs/environment-variables)
 3. [메일 및 탐색 범위 설정 안내](docs/v03-demo-mode.md)에 따라 `DFSA_EMAILJS_PUBLIC_KEY`, `DFSA_EMAILJS_PRIVATE_KEY`, `DFSA_OTP_SECRET`을 추가합니다. EmailJS는 Server-side 모드와 Private Key 필수 설정을 유지합니다. 기존 `DFSA_EMAIL_API_KEY`, `DFSA_EMAIL_FROM`, `DFSA_DEMO_MODE`, `DFSA_DEMO_TARGETS`, `DFSA_V03_LIVE_ENABLED`를 제거합니다. `SERPAPI_API_KEY`, `DFSA_LLM_API_KEY`, `DFSA_C_FACTCHAT_API_KEY`, `DFSA_LLM_MODEL`, `DFSA_C_FACTCHAT_MODEL`은 유지합니다. `DFSA_APPROVED_SCOPES`를 생략하면 ADSL만 허용합니다.
