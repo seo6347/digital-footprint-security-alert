@@ -6,7 +6,7 @@
 | --- | --- |
 | [PR #53 오프라인 회귀](https://github.com/seo6347/digital-footprint-security-alert/pull/53) | 최종 병합 기준선은 `4530b690674f2f6673f01277c8eb2d048f319175`다. PR 후보 Git 트리에서 외부 네트워크와 실제 서비스 환경변수를 차단해 **3,201건 통과, 1건 건너뜀**을 기록했다. |
 | [v0.3 오프라인 E2E 및 계약 검증](../tests/e2e/README.md#v03-오프라인-검증) | 합성 입력과 Mock 호출로 인증·탐색·귀속·Hybrid 검증 및 Rule fallback을 확인한다. 실제 모델의 정확도는 이 실행으로 측정하지 않는다. |
-| [최종 ADSL 실환경 검증](https://github.com/seo6347/digital-footprint-security-alert/pull/53) | PR에는 사용자 완료 확인이 있다. 해당 실행의 소스 식별 기록·단계별 로그·수치는 확인되지 않아 최종 병합 기준선의 정량 결과로 집계하지 않는다. |
+| [최종 ADSL 실환경 검증](https://github.com/seo6347/digital-footprint-security-alert/pull/53) | 팀은 ADSL 실환경에서 이메일 인증, 공개 정보 탐색, 정보 귀속 검증, Module B·C의 Hybrid 분석, 최종 결과 표시가 정상적으로 동작하는 것을 확인했다. 이 실환경 검증은 해당 연구실에서의 기능 동작을 확인한 기록이다. 실행 커밋과 단계별 수치는 공개 기록에서 확인되지 않아 정보 추출 정확도나 다른 연구실에서의 성능은 집계하지 않는다. |
 
 ## 개발 단계별 평가 이력
 

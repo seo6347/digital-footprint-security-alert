@@ -1,6 +1,6 @@
 # DFSA v0.3 이메일 인증 및 운영 가이드
 
-[PR #53](https://github.com/seo6347/digital-footprint-security-alert/pull/53) 기준의 최종 v0.3 웹 서비스 설정을 설명한다. 환경변수 이름은 [`.env.example`](../.env.example), 컨테이너 실행 명령은 [Dockerfile](../Dockerfile)을 기준으로 확인한다.
+[PR #53](https://github.com/seo6347/digital-footprint-security-alert/pull/53) 기준의 최종 v0.3 웹 서비스 설정을 안내한다. Render 배포를 완료했으며, 실제 운영 검증과 최종 시연은 숭실대학교 ADSL 연구실을 중심으로 진행했다. 서버의 기본 분석 범위는 ADSL이다. 환경변수 이름은 [`.env.example`](../.env.example), 컨테이너 실행 명령은 [Dockerfile](../Dockerfile)을 기준으로 확인한다.
 
 ## 운영 준비
 
@@ -11,6 +11,8 @@
 5. 오프라인 검증 결과를 검토한 뒤 승인받아 코드와 환경변수를 함께 전환한다. 구 버전에서 먼저 목록을 제거하지 않는다. 장애 시 이전 배포와 그에 맞는 환경 설정을 함께 복원한다. 프로젝트 종료 시 서비스와 키를 폐기한다.
 
 ## Render 배포
+
+아래는 현재 배포에 적용한 구성과 운영 설정이다.
 
 1. Render에서 이 저장소를 **Docker Web Service**로 설정한다. 루트 `Dockerfile`을 사용하고 Docker Command를 비운다. 컨테이너는 Uvicorn을 `0.0.0.0:$PORT`에 바인딩하며 로컬 Docker 기본 포트는 8000이다. Health Check Path를 비워 TCP 상태 확인을 사용한다. [Docker 설정](https://render.com/docs/docker) · [포트와 HTTPS](https://render.com/docs/web-services) · [상태 확인](https://render.com/docs/health-checks)
 2. Environment에 `DFSA_DEPLOYMENT_PASSWORD`를 URL 안전 문자로 된 무작위 값 32자 이상으로 등록한다. HTTPS 주소의 Basic Auth 로그인에서 사용자명 `dfsa`를 사용한다. GUI와 API에 같은 접근 보호가 적용된다. Render가 제공하는 `RENDER_EXTERNAL_HOSTNAME`은 자동 허용한다. 커스텀 도메인은 `DFSA_ALLOWED_HOSTS`에 스킴과 포트 없이 쉼표로 구분해 추가한다. [Render 환경변수](https://render.com/docs/environment-variables)
@@ -56,6 +58,6 @@ python -m uvicorn dfsa.service.api_v03:create_app --factory --app-dir src --env-
 - 접속 비밀번호는 시연 접근을 제한한다. 본인 분석과 외부 전송에 동의한 뒤 이메일로 받은 6자리를 입력한다. EmailJS와 Gmail이 수신 주소와 인증번호를 처리한다. 검색에는 이름과 학교만 사용한다.
 - 번호는 5분, 인증 후 새 분석 시작 권한은 10분 동안 유효하다. 동일 브라우저의 새 발송은 이전 인증을 대체한다. 입력을 바꾸면 재인증한다. 시작 시 1회 소비하며 같은 분석의 후보 선택과 확인·보류·재개에는 다시 요구하지 않는다.
 - 재발송 간격은 60초, 이메일별·브라우저 세션별 15분당 5회, 프로세스 전체 초당 1회 및 최근 31일간 150회다. 계정의 다른 요청과 테스트를 위해 50회를 남긴다. 로컬과 Render 간 집계는 공유되지 않으므로 재시작 전후 EmailJS 대시보드에서 실제 잔여량을 확인한다. 실패한 발송도 집계한다. 15분 내 5회 오입력 시 마지막 실패부터 15분간 잠근다. 재발송으로 실패 횟수가 초기화되지 않는다. 재시작하면 서버 메모리의 인증·분석 세션과 제한 기록이 사라진다.
-- 선택 가능한 승인 후보가 하나면 자동 진행하고 여러 개면 직접 선택한다. 검색 키 누락, 공급자 오류·한도, 후보 없음, 범위 불일치는 원인을 표시하고 등록한 URL만 직접 승인할 수 있다. DFSA 자체 요청 제한은 복구 대상에서 제외한다. 직접 분석은 검색 성공으로 표시하지 않는다. robots, HTTPS, redirect, SSRF와 탐색 예산 규칙은 양쪽에 동일하게 적용한다.
+- 선택 가능한 승인 후보가 하나면 자동 진행하고 여러 개면 직접 선택한다. 검색 키 누락, 공급자 오류·한도, 후보 없음, 범위 불일치 시에는 원인을 안내한다. 선택 가능한 검색 후보가 없으면 서버에 등록된 연구실 URL을 선택해 직접 분석할 수 있다. 별도 설정이 없으면 기본 범위인 ADSL을 선택할 수 있다. DFSA 자체 요청 제한은 복구 대상에서 제외한다. 직접 분석은 검색 성공으로 표시하지 않는다. robots, HTTPS, redirect, SSRF와 탐색 예산 규칙은 양쪽에 동일하게 적용한다.
 - 이메일 인증은 수신함 접근을 확인한다. Membership과 Ownership은 공개 프로필과 자료 귀속을 별도로 검증한다. 법적 실명이나 국가 신원을 증명하지 않는다. 과거 ADSL에서 user_confirmed로 복구된 개인 정보도 유일한 공개 이메일 일치가 없으면 보류된다. 이때 웹 경로에서는 B Gateway와 C 분석을 건너뛰므로 기관 문맥도 제한될 수 있다. 귀속 검증을 통과하면 기존 B/C Hybrid와 키 누락·오류 시 Rule fallback을 사용한다.
 - 실제 메일은 별도 승인된 본인 주소로 1회만 검증한다. ADSL Live Test도 별도 승인 후 1회만 진행한다. 재발송 없이 같은 인증으로 분석하려면 두 승인을 미리 받고 10분 안에 시작한다. 실서비스에는 기관 SSO 등 추가 인증, 영속적인 요청 제한, 메일 사업자를 포함한 개인정보 보관 정책 및 모니터링 검토가 필요하다.
