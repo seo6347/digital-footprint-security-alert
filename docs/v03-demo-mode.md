@@ -1,6 +1,6 @@
 # DFSA v0.3 이메일 인증 및 운영 가이드
 
-[PR #53](https://github.com/seo6347/digital-footprint-security-alert/pull/53) 기준의 최종 v0.3 웹 서비스 설정을 안내한다. Render 배포를 완료했으며, 실제 운영 검증과 최종 시연은 숭실대학교 ADSL 연구실을 중심으로 진행했다. 서버의 기본 분석 범위는 ADSL이다. 환경변수 이름은 [`.env.example`](../.env.example), 컨테이너 실행 명령은 [Dockerfile](../Dockerfile)을 기준으로 확인한다.
+[PR #53](https://github.com/seo6347/digital-footprint-security-alert/pull/53) 기준의 최종 v0.3 웹 서비스 설정을 안내한다. Render 배포와 숭실대학교 ADSL 연구실의 실환경 검증을 마쳤다. 최종 시연 영상 촬영과 발표는 예정되어 있다. 서버의 기본 분석 범위는 ADSL이다. 환경변수 이름은 [`.env.example`](../.env.example), 컨테이너 실행 명령은 [Dockerfile](../Dockerfile)을 기준으로 확인한다.
 
 ## 운영 준비
 
