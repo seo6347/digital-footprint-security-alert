@@ -8,7 +8,7 @@
 
 ## 1. Source of Truth
 
-v0.3 개발 목표, Architecture, Public Contract 및 팀 결정의 기준은 `docs/team-development-spec-v0.3.md`다. v0.3 공유 계약 변경은 ST0 기준선 확정 후 담당자 리뷰를 거친다.
+v0.3 개발 목표, Architecture, Public Contract 및 팀 결정의 기준은 `docs/team-development-spec-v0.3.md`다. 최종 제품 기준선은 PR #53 병합 커밋 `4530b690674f2f6673f01277c8eb2d048f319175`이며 v0.3 Feature Freeze 상태다. v0.3 공유 계약 변경은 담당자 리뷰를 거친다.
 
 `docs/team-development-spec-v0.1.md`와 `docs/team-development-spec-v0.2.md`는 버전별 실행과 개발 이력의 기준으로 보존한다. v0.2 구현·평가 기준선은 `baseline/dfsa-v0.2-freeze` 및 PR #26이다. 신규 v0.3 구현은 `dfsa.contracts.v03`를 사용한다.
 
@@ -55,6 +55,8 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `AGENTS.md`                          | Repository 구조, Ownership, 수정 정책, Agent 작업 방식이 바뀔 때 갱신 | 🟡       |
 | `docs/team-development-spec-v0.3.md` | 활성 Architecture, Public Contract, Pipeline 및 개발 순서 | 🔴 |
 | `docs/team-development-spec-v0.2.md` | v0.2 Architecture, Contract, 책임, Pipeline의 역사적 기준 | 🔴 |
+| `docs/v03-demo-mode.md` | 최종 v0.3 이메일 인증, 로컬 실행과 배포 운영 | 🟡 |
+| `docs/legacy-execution-guide.md` | 이전 README의 v0.2 실행 및 ST3 파일럿 이력 | 🟡 |
 | `docs/team-development-spec-v0.1.md` | 기존 구현 및 구조 분리 단계의 계약, 개발 이력 | 🔴 |
 | `README.md`                          | 프로젝트 소개 및 주요 문서 안내                                    | 🟡       |
 | `CONTRIBUTING.md`                    | 팀원 계정·이름 등 협업 정보 관리                                   | 🟡       |
@@ -114,7 +116,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `src/dfsa/service/__init__.py`       | Public `run_pipeline` import 진입점                      | 🟡       |
 | `src/dfsa/service/orchestrator.py`   | 요청 변환, 호출·상태 제어, 오류·결과 조합 및 Module callable 연결 | 🟡       |
 | `src/dfsa/service/orchestrator_v03.py` | ST5-A 정적 분석 서비스, 승인·확인·재개·만료와 실제 A/Explorer/B/C 연계 | 🟡 |
-| `src/dfsa/service/api.py` | 기존 로컬 HTTP API — 정유채 담당. v0.3 UI/API 전환은 ST5 | 🟡 |
+| `src/dfsa/service/api.py` | 레거시 로컬 HTTP API — 정유채 담당 | 🟡 |
 | `src/dfsa/service/api_v03.py` | v0.3 GUI, 인증된 세션과 승인 URL 복구 API — UI/API 담당 | 🟡 |
 | `src/dfsa/service/email_verification.py` | EmailJS 전송, 메모리 OTP 검증 및 제한 | 🟡 |
 | `src/dfsa/_v01/` | 임시 v0.1 실행 및 회귀 검증용 계약과 Orchestrator | 🟡 |
@@ -132,7 +134,7 @@ README는 프로젝트 소개용, CONTRIBUTING은 팀원 정보 관리용이다.
 | `tests/e2e/live_llm_pilot.py` | Identity·Extraction 독립 평가용 합성 Gateway 파일럿 v4 | 🟡 |
 | `tests/e2e/batch_llm_pilot.py` | 합성 Gateway 파일럿 전체 모델 비교 및 사례별 재개 | 🟡 |
 | `experiments/profiling_architecture/` | R-ST1 고정 기준선과 합성 A/B/C 비교 실행기 및 결과 | 🟡 |
-| `evaluation/README.md`               | v0.1 평가 준비 이력과 v0.2 검증 범위 | 🟡       |
+| `evaluation/README.md`               | v0.3 검증 자료와 v0.1·v0.2 평가 이력 | 🟡       |
 | `evaluation/module_a/`               | Module A 품질 평가 위치 — 정유채 담당                    | 🟡       |
 | `evaluation/module_b/`               | Module B 품질 평가 위치 — 서동균 담당                    | 🟡       |
 | `evaluation/module_c/`               | Module C 품질 평가 위치 — 강영림 담당                    | 🟡       |
@@ -145,20 +147,17 @@ Contract가 변경되면 관련 `tests/contract/`와 `tests/fixtures/`도 함께
 
 ---
 
-## 4. 현재 구현 상태 및 전환 범위
+## 4. 최종 구현 상태
 
-| 영역 | 기준선과 전환 범위 |
+| 영역 | v0.3 최종 기준선 |
 | --- | --- |
-| A/B/C | v0.2 callable 구현을 보존하며 v0.1 회귀도 유지한다. v0.3 호출 경계의 전환은 담당자별 후속 PR로 진행한다. |
-| Orchestrator | v0.2 `run_pipeline`과 독립된 v0.3 `OrchestratorV03` 진입점을 사용한다. ST5-A 세션에서 확인을 거부하면 같은 요청의 기관 문맥만 분석한다. |
-| Offline E2E | v0.1 실제 모듈 회귀 검증 유지. |
-| Explorer | 승인 범위 내 다중 페이지 탐색과 ST2B-A 합성 DOM 근거 통합. Production과 단계별 Live Runner가 HTTPS 정책을 공유한다. 실제 Chromium과 Resource Broker 검증은 ST2B-B에서 진행한다. |
-| Frontend / UI | 기존 UI/API 코드가 있다. API 기본 기동 연결 오류와 v0.3 결과 연동은 ST5 담당 PR에서 다룬다. |
-| Evaluation | v0.2 Freeze 기록을 보존하고 ST6에서 v0.3 합성 비교와 승인된 통합을 검증한다. |
+| A/B/C | SerpApi 검색, Membership·Ownership과 검증 정보 추출, 관계·위험 분석을 연결했다. B/C는 승인된 FactChat 경로와 Rule fallback을 지원한다. |
+| Orchestrator | `OrchestratorV03`가 승인 범위, 소유자·revision, 확인·재개, `DFSAResult`를 관리한다. v0.1·v0.2 호출 경로는 회귀 검증용으로 보존한다. |
+| Explorer | 승인된 HTTPS 범위에서 정적 다중 페이지를 탐색한다. ST2B-A 합성 DOM 근거는 오프라인에서 검증한다. 실제 브라우저 렌더링은 제품에 미연동 상태다. |
+| Frontend / UI | `dfsa.service.api_v03:create_app`이 동의·EmailJS 인증, 승인 URL 직접 분석, 진행 UI와 반응형 결과 화면을 제공한다. |
+| Evaluation | [평가 안내](evaluation/README.md)에 PR #53 오프라인 검증과 이전 평가 이력을 기록한다. |
 
-v0.2 실행은 [README의 Module 연결 안내](README.md#v02-orchestrator-사용-및-module-연결), v0.3 전환 순서는 [v0.3 명세 §7](docs/team-development-spec-v0.3.md#7-pr-순서와-완료-기준)을 따른다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
-v0.3 세션 상태, API 연결 예시와 진단은 [ST5-A 서비스 인계](docs/st5-a-service-handoff.md)를 참조한다.
-최종 시연 GUI의 기동과 이메일 인증 및 연구실 범위 설정은 [v0.3 시연 실행](docs/v03-demo-mode.md)을 참조한다.
+현재 기동은 [v0.3 운영 가이드](docs/v03-demo-mode.md), 이전 버전 실행은 [개발 이력 안내](docs/legacy-execution-guide.md#v02-orchestrator-사용-및-module-연결)를 따른다. [v0.3 명세 §7](docs/team-development-spec-v0.3.md#7-pr-순서와-완료-기준)은 개발 당시 단계와 완료 기준을 보존한다. 구조 및 Contract 변경 후 Repository Map을 갱신한다.
 
 ---
 

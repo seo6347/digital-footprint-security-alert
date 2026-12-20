@@ -1,19 +1,36 @@
-# v0.3 제한 시연과 이메일 인증
+# DFSA v0.3 이메일 인증 및 운영 가이드
+
+[PR #53](https://github.com/seo6347/digital-footprint-security-alert/pull/53) 기준의 최종 v0.3 웹 서비스 설정을 설명한다. 환경변수 이름은 [`.env.example`](../.env.example), 컨테이너 실행 명령은 [Dockerfile](../Dockerfile)을 기준으로 확인한다.
 
 ## 운영 준비
 
-1. Render의 기존 Docker 서비스, 단일 인스턴스와 단일 worker를 유지한다. 호스트, HTTPS, Basic Auth 설정은 [README](../README.md)의 Render 절을 따른다.
-2. EmailJS 대시보드에서 Gmail을 연결하고 서비스 ID를 `dfsa_email_service`로 설정한다. 템플릿 ID는 `dfsa_email_verification`, To Email은 `{{to_email}}`, 본문은 “DFSA 인증번호는 {{otp_code}}입니다. 5분 안에 입력해 주세요.”로 지정한다. 제목에는 번호를 넣지 않고 CC, BCC, 자동 회신은 비운다. [템플릿 변수](https://www.emailjs.com/docs/user-guide/dynamic-variables-templates/)와 아래의 기록 설정을 먼저 확인한다. 연결 중 테스트 전송 옵션은 별도 승인 전까지 끈다.
-3. EmailJS Account → Security에서 [비브라우저 요청](https://github.com/emailjs-com/emailjs-nodejs)과 [Private Key 인증](https://www.emailjs.com/docs/sdk/options/)을 활성화한다. Render의 기존 Web Service → Environment에서 EmailJS Account의 Public Key와 Private Key를 각각 `DFSA_EMAILJS_PUBLIC_KEY`, `DFSA_EMAILJS_PRIVATE_KEY`에 등록한다. 기존 `DFSA_OTP_SECRET`은 유지하고 없을 때만 비밀번호 관리자로 독립적인 무작위 값(32자 이상)을 생성한다. 기존 `DFSA_EMAIL_API_KEY`, `DFSA_EMAIL_FROM`은 제거한다. Gmail 비밀번호나 OAuth 토큰은 DFSA에 저장하지 않는다. 두 키 모두 서버 전용이며 누락 시 인증을 비활성화한다.
-4. `DFSA_DEMO_TARGETS`, `DFSA_DEMO_MODE`, `DFSA_V03_LIVE_ENABLED`를 제거한다. 남아 있어도 v0.3 HTTP 인증 정책을 바꾸지 않는다. 기존 비밀번호, 허용 호스트, SerpApi, B/C 키와 모델 설정은 유지한다.
-5. `DFSA_APPROVED_SCOPES` 미설정 시 숭실대 ADSL만 허용한다. 설정 시 전체 목록을 JSON 배열로 대체한다. 예시는 `["https://adsl.ssu.ac.kr/","https://lab.example.org/"]`이다. 두 번째 주소는 합성 예시다. 실제 추가 전에 기관 공식 연구실 여부, 정확한 HTTPS 경로, robots 및 구성원 페이지 구조를 검토한다. 다른 기관의 검색·추출 성공은 보장하지 않는다.
-6. 오프라인 검증 결과를 검토한 뒤 승인받아 코드와 환경변수를 함께 전환한다. 구 버전에서 먼저 목록을 제거하지 않는다. 장애 시 이전 배포와 그에 맞는 환경 설정을 함께 복원한다. 프로젝트 종료 시 서비스와 키를 폐기한다.
+1. EmailJS 대시보드에서 Gmail을 연결하고 서비스 ID를 `dfsa_email_service`로 설정한다. 템플릿 ID는 `dfsa_email_verification`, To Email은 `{{to_email}}`, 본문은 “DFSA 인증번호는 {{otp_code}}입니다. 5분 안에 입력해 주세요.”로 지정한다. 제목에는 번호를 넣지 않고 CC, BCC, 자동 회신은 비운다. [템플릿 변수](https://www.emailjs.com/docs/user-guide/dynamic-variables-templates/)와 아래의 기록 설정을 먼저 확인한다. 연결 중 테스트 전송 옵션은 별도 승인 전까지 끈다.
+2. EmailJS Account → Security에서 [비브라우저 요청](https://github.com/emailjs-com/emailjs-nodejs)과 [Private Key 인증](https://www.emailjs.com/docs/sdk/options/)을 활성화한다. Render의 기존 Web Service → Environment에서 EmailJS Account의 Public Key와 Private Key를 각각 `DFSA_EMAILJS_PUBLIC_KEY`, `DFSA_EMAILJS_PRIVATE_KEY`에 등록한다. 기존 `DFSA_OTP_SECRET`은 유지하고 없을 때만 비밀번호 관리자로 독립적인 무작위 값(32자 이상)을 생성한다. 기존 `DFSA_EMAIL_API_KEY`, `DFSA_EMAIL_FROM`은 제거한다. Gmail 비밀번호나 OAuth 토큰은 DFSA에 저장하지 않는다. 두 키 모두 서버 전용이며 누락 시 인증을 비활성화한다.
+3. `DFSA_DEMO_TARGETS`, `DFSA_DEMO_MODE`, `DFSA_V03_LIVE_ENABLED`를 제거한다. 남아 있어도 v0.3 HTTP 인증 정책을 바꾸지 않는다. 기존 비밀번호, 허용 호스트, SerpApi, B/C 키와 모델 설정은 유지한다.
+4. `DFSA_APPROVED_SCOPES` 미설정 시 숭실대 ADSL만 허용한다. 설정 시 전체 목록을 JSON 배열로 대체한다. 예시는 `["https://adsl.ssu.ac.kr/","https://lab.example.org/"]`이다. 두 번째 주소는 합성 예시다. 실제 추가 전에 기관 공식 연구실 여부, 정확한 HTTPS 경로, robots 및 구성원 페이지 구조를 검토한다. 다른 기관의 검색·추출 성공은 보장하지 않는다.
+5. 오프라인 검증 결과를 검토한 뒤 승인받아 코드와 환경변수를 함께 전환한다. 구 버전에서 먼저 목록을 제거하지 않는다. 장애 시 이전 배포와 그에 맞는 환경 설정을 함께 복원한다. 프로젝트 종료 시 서비스와 키를 폐기한다.
+
+## Render 배포
+
+1. Render에서 이 저장소를 **Docker Web Service**로 설정한다. 루트 `Dockerfile`을 사용하고 Docker Command를 비운다. 컨테이너는 Uvicorn을 `0.0.0.0:$PORT`에 바인딩하며 로컬 Docker 기본 포트는 8000이다. Health Check Path를 비워 TCP 상태 확인을 사용한다. [Docker 설정](https://render.com/docs/docker) · [포트와 HTTPS](https://render.com/docs/web-services) · [상태 확인](https://render.com/docs/health-checks)
+2. Environment에 `DFSA_DEPLOYMENT_PASSWORD`를 URL 안전 문자로 된 무작위 값 32자 이상으로 등록한다. HTTPS 주소의 Basic Auth 로그인에서 사용자명 `dfsa`를 사용한다. GUI와 API에 같은 접근 보호가 적용된다. Render가 제공하는 `RENDER_EXTERNAL_HOSTNAME`은 자동 허용한다. 커스텀 도메인은 `DFSA_ALLOWED_HOSTS`에 스킴과 포트 없이 쉼표로 구분해 추가한다. [Render 환경변수](https://render.com/docs/environment-variables)
+3. [운영 준비](#운영-준비)에 따라 EmailJS 키와 OTP 시크릿을 등록한다. 검색에는 `SERPAPI_API_KEY`를, B Gateway에는 `DFSA_LLM_API_KEY`를, C Gateway에는 `DFSA_C_FACTCHAT_API_KEY`를 사용한다. 모델은 각각 `DFSA_LLM_MODEL`, `DFSA_C_FACTCHAT_MODEL`로 선택할 수 있다. `DFSA_LLM_MAX_COMPLETION_TOKENS`는 빈 값이면 기본값을 사용한다.
+4. 인스턴스와 worker를 각각 1개로 유지한다. 신규 분석은 프로세스 전체에서 60초에 최대 5회로 제한된다. 기존 세션 조회·확인·재개는 이 신규 분석 제한을 적용받지 않는다. 인증 및 분석 세션과 요청 제한은 재시작 시 초기화된다.
+
+아래 Docker 명령은 외부 서비스 키 없이 이미지와 GUI 시작을 확인하는 용도다.
+
+```bash
+docker build -t dfsa-v03 .
+docker run --rm -e PORT=10000 -p 127.0.0.1:8000:10000 dfsa-v03
+```
 
 ## 발송 데이터 및 보관 한계
 
 - 서버만 [EmailJS REST API](https://www.emailjs.com/docs/rest-api/send/)를 호출한다. JSON의 user_id와 accessToken은 각각 Public Key와 Private Key다. service_id와 template_id는 서버에 고정하며 template_params에는 to_email과 6자리 문자열 otp_code만 전달한다. 이름·학교·분석 정보는 보내지 않는다. HTTP 200과 OK는 요청 접수만 뜻한다. 실제 수신은 별도로 확인한다.
 - [무료 플랜](https://www.emailjs.com/pricing/)은 월 200건이며 대시보드 상세 이력과 입력 변수 보관 기간은 7일이다. 수신 주소와 인증번호도 기록될 수 있으므로 발송 전 **템플릿 Settings에서 이메일 이력 저장을 끄고** [Save Contacts](https://www.emailjs.com/docs/user-guide/collecting-contacts/)도 해제한다. [개인정보 처리방침](https://www.emailjs.com/legal/privacy-policy/)은 활성 계정 데이터 보관 기간을 30일로 설명하고 요청 메타데이터를 Events에 기록한다고 명시한다. 이력 비활성화가 모든 기록 삭제를 보장하지 않는다.
 - DFSA는 OTP 원문을 저장하거나 로그로 출력하지 않는다. 5분 만료는 서버 검증에만 적용된다. Gmail 보낸편지함과 수신자 사서함에 주소와 코드가 남을 수 있다. 전용 계정을 사용하고 시연 후 발신 계정의 불필요한 인증 메일과 잔여 EmailJS 이력을 정리한다. [Gmail 휴지통](https://support.google.com/mail/answer/7401?hl=ko)에서는 삭제 후 최대 30일 동안 남을 수 있다. 수신자의 사본은 DFSA가 삭제할 수 없다.
+
+- SerpApi에는 이름과 학교명 또는 학교 약칭을 포함한 검색어를 보낸다. FactChat에는 B가 선별한 공개 페이지 발췌와 C의 검증된 사실·관계·시점 참조, 위험 설명·대응 초안이 각 분석 단계에 따라 전달될 수 있다. 검증된 정보 값의 최종 렌더링은 로컬에서 수행한다. SerpApi는 검색 데이터의 기본 보관 기간을 31일로 안내한다. FactChat 보관 범위는 학교 Gateway의 사용 조건을 확인한다. [SerpApi 데이터 보관 및 삭제 정책](https://serpapi.com/legal)
 
 ## 로컬 실행
 
@@ -26,7 +43,7 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 python -m uvicorn dfsa.service.api_v03:create_app --factory --app-dir src --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-http://127.0.0.1:8000 에서 확인한다. 로컬에서도 실제 발송과 분석에는 사용자 승인이 필요하다. 합성 발송기는 테스트에서만 주입한다.
+<http://127.0.0.1:8000>에서 확인한다. 키를 비워 두면 화면을 열고 인증 설정 미완료 상태를 확인할 수 있다. 로컬에서도 실제 발송과 분석에는 사용자 승인이 필요하다. 합성 발송기는 테스트에서만 주입한다.
 
 ## EmailJS 서버 진단과 승인 후 1회 발송
 
